@@ -857,6 +857,7 @@ class SectionPage(QWidget):
         self.win = win
         self.by_cat = {}
         self.cats = []
+        self.cat_map = {}
         self.items = None
 
         self.cat_panel = QFrame()
@@ -886,11 +887,17 @@ class SectionPage(QWidget):
     def specials(self):
         return [(ALL, "ALL"), (FAV, "FAV")]
 
-    def set_data(self, order, items):
+    def set_data(self, order, items, cat_map=None):
         self.by_cat = {}
+        cat_map = cat_map or {}
+        self.cat_map = cat_map
         for it in items:
+            shown = []
             for c in it.extra.get("cats") or [it.cat]:
-                self.by_cat.setdefault(c, []).append(it)
+                c = cat_map.get(c, c)
+                if c not in shown:
+                    shown.append(c)
+                    self.by_cat.setdefault(c, []).append(it)
         self.items = items
         names = [n for n in order if n in self.by_cat] + [n for n in self.by_cat if n not in order]
         self.refresh_cats(names)
@@ -1305,12 +1312,12 @@ class InfoCard(QFrame):
         self.btn_sched.setVisible(it is not None and self.win.client_kind() == "xtream")
         self.btn_sched.setText("  البرامج والأرشيف" if it is not None and it.extra.get("archive") else "  جدول البرامج")
         self.name.setText(it.name if it else "المعاينة")
-        cat = it.cat if it else "اختر قناة من القائمة وتبدأ المعاينة هنا"
+        cat = getattr(self.win.live, "cat_map", {}).get(it.cat, it.cat) if it else "اختر قناة من القائمة وتبدأ المعاينة هنا"
         vs = it.extra.get("variants", []) if it else []
         if len(vs) > 1:
-            labels = [core.quality_label(core.claimed_quality(v.name)) or "؟" for v in vs]
-            cat += f"   ·   {len(vs)} نسخ: " + " · ".join(labels)
-        self.cat.setText(cat)
+            labels = [core.variant_label(v) or core.quality_label(core.claimed_of(v)) or "نسخة" for v in vs]
+            cat += f"   ·   {len(vs)} نسخ: " + "\u2066" + " / ".join(labels) + "\u2069"   # isolate Latin tags from RTL
+        self.cat.setText("\u200f\u2068" + cat.replace("   ·   ", "\u2069   ·   ", 1) + ("" if "   ·   " in cat else "\u2069"))
         pm = self.win.images.get(it.logo, 46, 46) if it else None
         self.logo.setPixmap(pm if pm else svg_pixmap("tv", MUTED, 28))
         self.show_epg(it)
@@ -2102,6 +2109,10 @@ class AccountPage(QWidget):
         self.cb_merge.setChecked(win.settings.get("merge", True))
         self.cb_merge.toggled.connect(self._merge)
         c2.addWidget(self.cb_merge)
+        self.cb_mcat = QCheckBox("دمج التصنيفات المتكررة (مثل THMANYAH ᴮᴱ و THMANYAH F و THMANYAH ⁸ᴷ) في تصنيف واحد")
+        self.cb_mcat.setChecked(win.settings.get("merge_cats", True))
+        self.cb_mcat.toggled.connect(self._merge_cats)
+        c2.addWidget(self.cb_mcat)
         self.cb_up = QCheckBox("تحسين الصورة بكرت الشاشة — Super Resolution (تجريبي: NVIDIA RTX و Intel)")
         self.cb_up.setChecked(win.settings.get("upscale", False))
         self.cb_up.toggled.connect(self._upscale)
@@ -2142,6 +2153,11 @@ class AccountPage(QWidget):
 
     def _merge(self, on):
         self.win.settings["merge"] = bool(on)
+        self.win.save()
+        self.win.rebuild_live()
+
+    def _merge_cats(self, on):
+        self.win.settings["merge_cats"] = bool(on)
         self.win.save()
         self.win.rebuild_live()
 
@@ -2645,18 +2661,25 @@ class MainWindow(QMainWindow):
         if "live" not in self.data:
             return
         order, items = self.data["live"]
+        cat_map = {}
+        if self.settings.get("merge_cats", True):   # "X ᴮᴱ", "X F", "X ⁸ᴷ" ... -> one category "X"
+            order, cat_map = core.merge_categories(order)
         if self.settings.get("merge", True):
             groups = core.merge_variants(items, self.quality)
             self.group_of = {}
             for g in groups:
+                if g.extra.get("variants"):
+                    old = "grp:" + str(g.id)[4:].split("/", 1)[-1]   # group key used by earlier versions
+                    if old in self.favs:
+                        self.favs.add(g.key)
                 for v in g.extra.get("variants", []):
                     self.group_of[v.key] = g
                     if v.key in self.favs:          # keep favourites made before merging
                         self.favs.add(g.key)
-            self.live.set_data(order, groups)
+            self.live.set_data(order, groups, cat_map)
         else:
             self.group_of = {}
-            self.live.set_data(order, items)
+            self.live.set_data(order, items, cat_map)
 
     def apply_live_format(self):
         if isinstance(self.client, core.XtreamClient):
@@ -2692,7 +2715,7 @@ class MainWindow(QMainWindow):
         vs = it.extra.get("variants") or [it]
         best = core.sort_variants(vs, self.quality)[0] if len(vs) > 1 else it
         real = self.quality.get(best.key, 0)
-        claimed = core.claimed_quality(best.name)
+        claimed = core.claimed_of(best)
         if real:
             bad = claimed and real < claimed * 0.8
             out.append((f"⚠ {real}p" if bad else f"{real}p", GOLD if bad else "#3ecf8e",
@@ -2716,9 +2739,10 @@ class MainWindow(QMainWindow):
         menu.addAction(a)
         menu.addSeparator()
         for v in core.sort_variants(vs, self.quality):
-            claimed = core.claimed_quality(v.name)
+            claimed = core.claimed_of(v)
             real = self.quality.get(v.key)
-            txt = f"{core.quality_label(claimed) or '؟'}   {v.name}"
+            tag = core.variant_label(v)
+            txt = f"{tag or core.quality_label(claimed) or 'نسخة'}   {v.name}"
             if real:
                 txt += f"   —   الحقيقي {real}p" + ("  ⚠" if claimed and real < claimed * 0.8 else "  ✓")
             if self.variant is not None and v.key == self.variant.key:
@@ -2747,7 +2771,7 @@ class MainWindow(QMainWindow):
         q = self.player.video_info()
         if not q["h"]:
             return
-        claimed = core.claimed_quality(self.variant.name)
+        claimed = core.claimed_of(self.variant)
         bad = claimed and q["h"] < claimed * 0.8
         c = self.live.controls
         c.q_lbl.setObjectName("qbad" if bad else "qok")
@@ -2864,7 +2888,7 @@ class MainWindow(QMainWindow):
             self.set_theater(True)
         self.variant = variant or (self.resolve(item, self.tried) if item.kind == "live" else item)
         if item.kind == "live" and self.live.controls.btn_q.isVisible():
-            self.live.controls.btn_q.setText(core.quality_label(core.claimed_quality(self.variant.name)) or "الجودة")
+            self.live.controls.btn_q.setText(core.quality_label(core.claimed_of(self.variant)) or core.variant_label(self.variant) or "الجودة")
         self.player.play(self.variant.url, start_ms / 1000, int(self.settings.get("buffer", 1500)), record_to,
                          self.play_opts())
         if self.player.aspect:
@@ -3082,7 +3106,7 @@ class MainWindow(QMainWindow):
                 self.tried.add(self.variant.key)
             nxt = self.resolve(self.current, self.tried) if vs else None
             if nxt is not None and nxt.key not in self.tried:   # this copy failed: switch to the next one
-                lbl = core.quality_label(core.claimed_quality(nxt.name)) or nxt.name
+                lbl = core.quality_label(core.claimed_of(nxt)) or core.variant_label(nxt) or nxt.name
                 msg.setText(f"النسخة ما اشتغلت — جاري تجربة نسخة {lbl}…")
                 self.live.controls.sub.setText(f"تجربة نسخة {lbl}…")
                 cur = self.current

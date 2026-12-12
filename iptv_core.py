@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import unicodedata
 import urllib.parse
 import urllib.request
 
@@ -107,31 +108,149 @@ def quality_label(h):
     return "SD"
 
 
+def _is_tag_char(ch):
+    """Superscript / modifier letters providers use for tags: ᴮᴱ ᴿᴬᵂ ⁸ᴷ ⱽᴵᴾ ᶠᴴᴰ ..."""
+    return unicodedata.category(ch) in ("Lm", "No") and unicodedata.normalize("NFKC", ch) != ch
+
+
+def split_tags(name):
+    """(name without superscript tags, tags in plain letters) — "THMANYAH ᴮᴱ ⱽᴵᴾ" -> ("THMANYAH  ", ["BE", "VIP"])."""
+    out, tags, cur = [], [], ""
+    for ch in name or "":
+        if _is_tag_char(ch):
+            cur += unicodedata.normalize("NFKC", ch)
+            continue
+        if cur and not ch.isspace():
+            tags.append(cur)
+            cur = ""
+        elif cur:
+            tags.append(cur)
+            cur = ""
+        out.append(ch)
+    if cur:
+        tags.append(cur)
+    return "".join(out), [t.upper() for t in tags]
+
+
+# plain-text source/quality tags providers append to a name ("SHASHA SPORT F", "... F & RAW")
+_TRAIL_TAGS = {"f", "fhd", "hd", "sd", "uhd", "4k", "8k", "raw", "be", "vip", "nm", "tk", "m", "backup", "bk",
+               "hevc", "h265", "h.265", "h264", "hq", "lq", "&", "+", "and", "-", "|"}
+
+
+def _strip_trailing(text):
+    """Drop tag words at the end of each part ("A ▸ B" parts), keep at least one word. Returns (text, dropped)."""
+    parts, dropped = [], []
+    for part in re.split(r"([▸►▶•])", text):
+        if part in "▸►▶•":
+            parts.append(part)
+            continue
+        words = part.split()
+        while len(words) > 1 and words[-1].lower().strip("()[]") in _TRAIL_TAGS:
+            dropped.insert(0, words.pop().strip("()[]"))
+        parts.append(" ".join(words))
+    return " ".join(p for p in parts if p).strip(), [d.upper() for d in dropped if d not in "&+-|" and d.lower() != "and"]
+
+
+def _no_symbols(text):
+    return "".join(" " if unicodedata.category(ch) in ("So", "Sk", "Cs") or ch in "▸►▶" else ch for ch in text)
+
+
 def clean_name(name):
-    """Channel name without quality/codec tags, for display."""
-    out = name or ""
+    """Channel name without quality/codec/source tags, for display."""
+    out, _ = split_tags(name or "")
     for _, rx in _Q_RE:
         out = rx.sub(" ", out)
     out = _NOISE_RE.sub(" ", out)
     out = re.sub(r"[\(\[]\s*[\)\]]", " ", out)
-    out = re.sub(r"\s*[|\-•◉]+\s*$", "", re.sub(r"\s+", " ", out)).strip(" |-•")
+    out, _ = _strip_trailing(re.sub(r"\s+", " ", out))
+    out = re.sub(r"\s*[|\-•◉&+]+\s*$", "", out).strip(" |-•&+")
     return out or (name or "").strip()
 
 
 def base_key(name):
     """Normalised name used to recognise copies of the same channel."""
-    return re.sub(r"\s+", " ", _PUNCT_RE.sub(" ", clean_name(name).lower())).strip()
+    k = _no_symbols(clean_name(name)).strip()
+    k = re.sub(r"^[A-Za-z]{2,3}\s*[:|\-]\s*(?=\S)", "", k)   # "AR: ", "AR| ", "KSA - " country prefix
+    return re.sub(r"\s+", " ", _PUNCT_RE.sub(" ", k.lower())).strip()
+
+
+def source_tags(name):
+    """Tags that tell copies apart: superscripts plus trailing words ("F", "RAW", "8K", "BE"...)."""
+    rest, tags = split_tags(name or "")
+    _, dropped = _strip_trailing(rest)
+    seen = []
+    for t in tags + dropped:
+        for x in re.split(r"[\s&+]+", t):
+            if x and x not in seen:
+                seen.append(x)
+    return seen
+
+
+def category_display(name):
+    rest, _ = split_tags(name or "")
+    rest, _ = _strip_trailing(re.sub(r"\s+", " ", rest))
+    return re.sub(r"\s*[&+|\-]+\s*$", "", rest).strip() or (name or "").strip()
+
+
+def category_key(name):
+    """Categories that differ only by source/quality tags share this key ("AR| THMANYAH ᴮᴱ" ~ "◉ AR| THMANYAH F")."""
+    rest, _ = split_tags(name or "")
+    rest, _ = _strip_trailing(re.sub(r"\s+", " ", _no_symbols(rest)))
+    return re.sub(r"\s+", " ", _PUNCT_RE.sub(" ", rest.lower())).strip() or (name or "")
+
+
+def merge_categories(order):
+    """-> (new category order, {original name: shown name}). Only categories with siblings get renamed."""
+    groups, keys = {}, []
+    for c in order:
+        k = category_key(c)
+        if k not in groups:
+            groups[k] = []
+            keys.append(k)
+        groups[k].append(c)
+    out, cmap = [], {}
+    for k in keys:
+        cs = groups[k]
+        if len(cs) == 1:
+            out.append(cs[0])
+            continue
+        shown = min((category_display(c) for c in cs),
+                    key=lambda d: (sum(unicodedata.category(ch) == "So" for ch in d), len(d)))
+        if shown in out:
+            shown += " "
+        out.append(shown)
+        for c in cs:
+            cmap[c] = shown
+    return out, cmap
+
+
+def claimed_of(item):
+    """Resolution a copy promises, from its name or its category's tags (e.g. category "SPORT ⁸ᴷ & ⁴ᴷ")."""
+    q = claimed_quality(item.name)
+    if not q:
+        tags = " ".join(source_tags(item.name) + source_tags(item.cat))
+        q = claimed_quality(tags)
+    return q
+
+
+def variant_label(item):
+    """Short label for one copy in the quality menu: its tags, else its category."""
+    tags = []
+    for t in source_tags(item.name) + source_tags(item.cat):
+        if t not in tags:
+            tags.append(t)
+    return " · ".join(tags)
 
 
 def merge_variants(items, measured=None):
-    """Group copies of the same channel (SD/HD/FHD/4K...). Channels with one copy are returned as they are;
-    a channel with several copies becomes one group Item whose extra["variants"] lists them best-first."""
+    """Group copies of the same channel (SD/HD/FHD/4K, or the same channel in "X ᴮᴱ" and "X F" categories).
+    Copies are matched by (category family, channel name). One copy is returned as it is; several become one
+    group Item whose extra["variants"] lists them best-first."""
     measured = measured or {}
     groups, order = {}, []
     for it in items:
         k = base_key(it.name)
-        if not k:
-            k = it.key
+        k = category_key(it.cat) + "/" + k if k else it.key
         if k not in groups:
             groups[k] = []
             order.append(k)
@@ -156,7 +275,7 @@ def sort_variants(vs, measured=None):
     measured = measured or {}
 
     def score(v):
-        claimed = claimed_quality(v.name)
+        claimed = claimed_of(v)
         real = measured.get(v.key, 0)
         return (real or claimed, claimed)
     return sorted(vs, key=score, reverse=True)

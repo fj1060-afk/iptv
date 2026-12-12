@@ -124,8 +124,11 @@ class XtreamClient:
                 sid = s.get("stream_id")
                 if sid is None:
                     continue
+                archive = str(s.get("tv_archive") or "0") == "1"
                 items.append(Item("live", s.get("name"), f"{self.server}/live/{self._u}/{self._p}/{sid}.ts",
-                                  cat, s.get("stream_icon"), sid, s.get("num") or i + 1))
+                                  cat, s.get("stream_icon"), sid, s.get("num") or i + 1,
+                                  extra={"archive": archive, "archive_days": _int(s.get("tv_archive_duration"))
+                                         if archive else 0}))
             elif kind == "vod":
                 sid = s.get("stream_id")
                 if sid is None:
@@ -221,6 +224,35 @@ class XtreamClient:
             out.append({"title": _b64(e.get("title")), "desc": _b64(e.get("description")),
                         "start": start, "stop": stop})
         return out
+
+
+    def epg_table(self, item):
+        """Full schedule for a channel (past and coming), with catch-up availability."""
+        d = self._api(timeout=30, action="get_simple_data_table", stream_id=item.id) or {}
+        out = []
+        for e in (d.get("epg_listings") or []) if isinstance(d, dict) else []:
+            try:
+                start = int(e.get("start_timestamp") or 0)
+                stop = int(e.get("stop_timestamp") or 0)
+            except (TypeError, ValueError):
+                continue
+            out.append({"title": _b64(e.get("title")), "desc": _b64(e.get("description")),
+                        "start": start, "stop": stop, "start_str": str(e.get("start") or ""),
+                        "archive": str(e.get("has_archive") or "0") == "1"})
+        out.sort(key=lambda e: e["start"])
+        return out
+
+    def catchup_item(self, channel, prog):
+        """An Item that plays a past program from the provider's archive (timeshift)."""
+        minutes = max(1, (prog["stop"] - prog["start"]) // 60)
+        st = prog.get("start_str") or ""
+        if len(st) >= 16:  # server local time "YYYY-MM-DD HH:MM:SS" -> "YYYY-MM-DD:HH-MM"
+            start = st[:10] + ":" + st[11:16].replace(":", "-")
+        else:
+            import datetime
+            start = datetime.datetime.fromtimestamp(prog["start"]).strftime("%Y-%m-%d:%H-%M")
+        url = f"{self.server}/timeshift/{self._u}/{self._p}/{minutes}/{start}/{channel.id}.ts"
+        return Item("catchup", f"{channel.name} — {prog['title']}", url, channel.name, channel.logo, channel.id)
 
 
 # ---------------------------------------------------------------- M3U

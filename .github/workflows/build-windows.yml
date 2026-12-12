@@ -1,0 +1,55 @@
+name: Build Windows
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      VLC_VERSION: "3.0.21"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Install dependencies
+        run: pip install pyinstaller -r requirements.txt
+
+      - name: Build exe
+        run: pyinstaller --noconfirm --windowed --name LiteIPTV app.py
+
+      - name: Bundle VLC (no separate install needed)
+        shell: pwsh
+        run: |
+          $zip = "vlc.zip"
+          curl.exe -L --fail -o $zip "https://get.videolan.org/vlc/$env:VLC_VERSION/win64/vlc-$env:VLC_VERSION-win64.zip"
+          Expand-Archive $zip -DestinationPath vlc_tmp
+          $src = Get-ChildItem vlc_tmp -Directory | Select-Object -First 1
+          $dst = "dist/LiteIPTV/vlc"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "$($src.FullName)/libvlc.dll", "$($src.FullName)/libvlccore.dll" $dst
+          Copy-Item "$($src.FullName)/plugins" $dst -Recurse
+          # not needed when VLC is embedded
+          Remove-Item "$dst/plugins/gui", "$dst/plugins/visualization" -Recurse -Force -ErrorAction SilentlyContinue
+          Compress-Archive dist/LiteIPTV/* LiteIPTV-win64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteIPTV-win64
+          path: dist/LiteIPTV
+
+      - name: Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LiteIPTV-win64.zip

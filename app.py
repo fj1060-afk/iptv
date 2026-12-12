@@ -28,9 +28,10 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, Q
     QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, \
-    QLineEdit, QListView, QMainWindow, QProgressBar, QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, \
-    QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
+from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, \
+    QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, \
+    QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 
 import iptv_core as core
 
@@ -95,6 +96,18 @@ QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px;
 QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACC}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
 #controls {{ background: {SURF}; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }}
+QMenu {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px; }}
+QMenu::item {{ padding: 7px 26px 7px 18px; border-radius: 7px; }}
+QMenu::item:selected {{ background: {ACC}; color: white; }}
+QMenu::item:disabled {{ color: {DIM}; }}
+QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
+QMenu::indicator {{ width: 14px; height: 14px; }}
+QDialog {{ background: {SURF}; }}
+QScrollArea, #scrollinner {{ background: {BG}; border: none; }}
+#mvcell {{ background: #000; border: 2px solid {LINE}; border-radius: 12px; }}
+#mvcell[active="true"] {{ border-color: {ACC}; }}
+#mvhead {{ background: {SURF}; border-top-left-radius: 10px; border-top-right-radius: 10px; }}
+QLabel#rec {{ background: {RED}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
 #loginbg {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #10131c, stop:0.6 #0c0e13, stop:1 #171035); }}
 #logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
 """
@@ -121,6 +134,13 @@ ICONS = {
     "clock": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     "logout": '<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
     "tv": '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
+    "rec": '<circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/>',
+    "gear": '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+    "close": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "list": '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>',
+    "archive": '<path d="M3.5 12a8.5 8.5 0 108.5-8.5c-2.6 0-4.6 1-6.2 2.7"/><path d="M5 3v4h4"/><path d="M12 8v4l2.5 1.5"/>',
+    "multi": '<rect x="2.5" y="4" width="8.5" height="7" rx="1.5"/><rect x="13" y="4" width="8.5" height="7" rx="1.5"/><rect x="2.5" y="13" width="8.5" height="7" rx="1.5"/><rect x="13" y="13" width="8.5" height="7" rx="1.5"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
     "grid": '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>'
             '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
 }
@@ -174,6 +194,32 @@ def fmt_ms(ms):
 
 def hhmm(ts):
     return datetime.datetime.fromtimestamp(ts).strftime("%H:%M")
+
+
+def recordings_dir():
+    d = os.path.join(os.path.expanduser("~"), "Videos", APP_NAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def safe_name(s):
+    return "".join(c if c.isalnum() or c in " -_" else "_" for c in s).strip()[:60] or "channel"
+
+
+def account_key(acc):
+    if acc.get("mode") == "xtream":
+        x = acc["xtream"]
+        return f"x|{x['server'].lower().rstrip('/')}|{x['username']}"
+    return f"m|{acc.get('m3u', '')}"
+
+
+def account_name(acc):
+    if acc.get("mode") == "xtream":
+        x = acc["xtream"]
+        host = x["server"].split("//")[-1].split("/")[0]
+        return f"{x['username']} @ {host}"
+    src = acc.get("m3u", "")
+    return "M3U · " + (os.path.basename(src) if not src.lower().startswith("http") else src.split("//")[-1][:40])
 
 
 def repolish(w):
@@ -404,7 +450,7 @@ class ChannelDelegate(QStyledItemDelegate):
 
         x = 100
         fav = it.key in self.win.favs
-        tw = r.width() - x - (34 if fav else 12)
+        tw = r.width() - x - (34 if fav else 12) - (22 if it.extra.get("archive") else 0)
         now = self.win.epg_now(it)
         bold = _font(opt.font, bold=True)
         p.setFont(bold)
@@ -418,6 +464,9 @@ class ChannelDelegate(QStyledItemDelegate):
                        QFontMetrics(small).elidedText(now["title"], Qt.ElideRight, tw))
         if fav:
             p.drawPixmap(box(r.width() - 28, (r.height() - 16) // 2, 16, 16), svg_pixmap("starf", GOLD, 16))
+        if it.extra.get("archive"):
+            p.drawPixmap(box(r.width() - (50 if fav else 28), (r.height() - 15) // 2, 15, 15),
+                         svg_pixmap("archive", DIM, 15))
         p.restore()
 
 
@@ -552,6 +601,7 @@ def make_list(delegate, grid=False):
 # ------------------------------------------------------------------ player
 class VideoWidget(QFrame):
     double_clicked = Signal()
+    clicked = Signal()
 
     def __init__(self):
         super().__init__()
@@ -570,20 +620,44 @@ class VideoWidget(QFrame):
     def mouseDoubleClickEvent(self, e):
         self.double_clicked.emit()
 
+    def mousePressEvent(self, e):
+        self.clicked.emit()
+
+
+_VLC = {"inst": None, "error": ""}
+
+
+def vlc_instance():
+    """One libVLC instance shared by every player (main + multi-view)."""
+    if _VLC["inst"] is None and not _VLC["error"]:
+        if vlc is None:
+            _VLC["error"] = "مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org"
+        else:
+            try:
+                _VLC["inst"] = vlc.Instance(["--no-video-title-show", "--quiet", "--http-reconnect",
+                                             f"--http-user-agent={core.USER_AGENT}"])
+                if _VLC["inst"] is None:
+                    raise RuntimeError("libVLC")
+            except Exception as e:  # noqa: BLE001
+                _VLC["inst"] = None
+                _VLC["error"] = f"تعذر تشغيل VLC:\n{e}"
+    return _VLC["inst"]
+
 
 class Player(QObject):
     state = Signal(str)
+    ASPECTS = [(None, "تلقائي"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9 سينما"), ("fill", "ملء الشاشة (تمديد)")]
 
     def __init__(self):
         super().__init__()
         self.mp = None
-        self.error = ""
-        if vlc is None:
-            self.error = "مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org"
+        self.inst = vlc_instance()
+        self.error = _VLC["error"]
+        self.widget = None
+        self.aspect = None
+        if self.inst is None:
             return
         try:
-            self.inst = vlc.Instance(["--no-video-title-show", "--quiet", f"--http-user-agent={core.USER_AGENT}",
-                                      "--http-reconnect"])
             self.mp = self.inst.media_player_new()
         except Exception as e:  # noqa: BLE001
             self.mp = None
@@ -604,6 +678,7 @@ class Player(QObject):
         return self.mp is not None
 
     def attach(self, widget):
+        self.widget = widget
         if not self.ok:
             return
         wid = int(widget.winId())
@@ -614,15 +689,89 @@ class Player(QObject):
         else:
             self.mp.set_xwindow(wid)
 
-    def play(self, url, start_s=0, buffer_ms=1500):
+    def play(self, url, start_s=0, buffer_ms=1500, record_to=None):
         if not self.ok:
             return
         m = self.inst.media_new(url)
         m.add_option(f":network-caching={buffer_ms}")
         if start_s:
             m.add_option(f":start-time={int(start_s)}")
+        if record_to:  # show it and write the same stream to a file (one connection only)
+            dst = record_to.replace("\\", "/")
+            m.add_option(f':sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst="{dst}"}}}}')
+            m.add_option(":sout-keep")
         self.mp.set_media(m)
         self.mp.play()
+        self.mp.set_rate(1.0)
+
+    # tracks / picture --------------------------------------------------
+    @staticmethod
+    def _tracks(desc):
+        out = []
+        for t in desc or []:
+            tid, name = (t[0], t[1]) if isinstance(t, (tuple, list)) else (t.id, t.name)
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", "replace")
+            out.append((tid, name or f"#{tid}"))
+        return out
+
+    def audio_tracks(self):
+        return self._tracks(self.mp.audio_get_track_description()) if self.ok else []
+
+    def audio_track(self):
+        return self.mp.audio_get_track() if self.ok else -1
+
+    def set_audio_track(self, tid):
+        if self.ok:
+            self.mp.audio_set_track(tid)
+
+    def sub_tracks(self):
+        return self._tracks(self.mp.video_get_spu_description()) if self.ok else []
+
+    def sub_track(self):
+        return self.mp.video_get_spu() if self.ok else -1
+
+    def set_sub_track(self, tid):
+        if self.ok:
+            self.mp.video_set_spu(tid)
+
+    def set_aspect(self, aspect):
+        self.aspect = aspect
+        if not self.ok:
+            return
+        if aspect == "fill" and self.widget is not None:
+            w, h = max(1, self.widget.width()), max(1, self.widget.height())
+            self.mp.video_set_aspect_ratio(f"{w}:{h}")
+        else:
+            self.mp.video_set_aspect_ratio(aspect)
+
+    def rate(self):
+        return self.mp.get_rate() if self.ok else 1.0
+
+    def set_rate(self, r):
+        if self.ok:
+            self.mp.set_rate(r)
+
+    def set_mute(self, on):
+        if self.ok:
+            self.mp.audio_set_mute(bool(on))
+
+    def set_audio_enabled(self, on):
+        """Silence a player by switching its audio track off (multi-view)."""
+        if not self.ok:
+            return
+        tracks = [t for t, _ in self.audio_tracks() if t != -1]
+        if not on:
+            if self.mp.audio_get_track() != -1:
+                self.mp.audio_set_track(-1)
+        elif tracks and self.mp.audio_get_track() == -1:
+            self.mp.audio_set_track(tracks[0])
+
+    def release(self):
+        if self.ok:
+            self.mp.stop()
+            self.mp.release()
+            self.mp = None
 
     def stop(self):
         if self.ok:
@@ -964,9 +1113,21 @@ class ControlBar(QFrame):
         lay.addLayout(info, 1)
         lay.addSpacing(10)
 
+        self.rec_tag = label("● تسجيل", "rec")
+        self.rec_tag.hide()
+        lay.addWidget(self.rec_tag)
+        self.btn_rec = ghost("rec", "تسجيل القناة (R)", 18, RED)
+        self.btn_rec.clicked.connect(win.toggle_record)
+        lay.addWidget(self.btn_rec)
         self.btn_fav = ghost("star", "المفضلة")
         self.btn_fav.clicked.connect(lambda: win.toggle_fav())
         lay.addWidget(self.btn_fav)
+        self.btn_gear = ghost("gear", "الصوت، الترجمة، أبعاد الصورة، السرعة، مؤقت النوم")
+        self.menu = QMenu(self)
+        self.menu.aboutToShow.connect(lambda: win.build_player_menu(self.menu))
+        self.btn_gear.setMenu(self.menu)
+        self.btn_gear.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
+        lay.addWidget(self.btn_gear)
         self.btn_mute = ghost("vol", "كتم الصوت (M)")
         self.btn_mute.clicked.connect(win.toggle_mute)
         lay.addWidget(self.btn_mute)
@@ -989,7 +1150,9 @@ class ControlBar(QFrame):
         self.btn_down.setVisible(live)
         self.seek_row.setVisible(vod)
         self.sub.setVisible(not vod)
-        self.btn_fav.setVisible(item is not None and item.kind != "episode")
+        self.btn_fav.setVisible(item is not None and item.kind in ("live", "vod", "series"))
+        self.btn_rec.setVisible(live)
+        self.btn_gear.setVisible(item is not None)
         self.title.setText(item.name if item else "لا يوجد تشغيل")
         self.sub.setText((item.cat if live else "") if item else "اختر قناة للمشاهدة")
         if vod:
@@ -1019,6 +1182,7 @@ class InfoCard(QFrame):
     def __init__(self, win):
         super().__init__()
         self.win = win
+        self.item = None
         self.setObjectName("card")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 18)
@@ -1039,6 +1203,12 @@ class InfoCard(QFrame):
         tv.addWidget(self.cat)
         tv.addStretch(1)
         top.addLayout(tv, 1)
+        self.btn_sched = QPushButton("  جدول البرامج")
+        self.btn_sched.setIcon(icon("list", TXT, size=16))
+        self.btn_sched.setCursor(Qt.PointingHandCursor)
+        self.btn_sched.setToolTip("برامج اليوم، ومشاهدة البرامج اللي فاتت لو القناة تدعم الأرشيف")
+        self.btn_sched.clicked.connect(lambda: self.item and win.open_schedule(self.item))
+        top.addWidget(self.btn_sched, 0, Qt.AlignTop)
         lay.addLayout(top)
         lay.addSpacing(8)
 
@@ -1066,6 +1236,9 @@ class InfoCard(QFrame):
         self.show_item(None)
 
     def show_item(self, it):
+        self.item = it
+        self.btn_sched.setVisible(it is not None and self.win.client_kind() == "xtream")
+        self.btn_sched.setText("  البرامج والأرشيف" if it is not None and it.extra.get("archive") else "  جدول البرامج")
         self.name.setText(it.name if it else "المعاينة")
         self.cat.setText(it.cat if it else "اختر قناة من القائمة وتبدأ المعاينة هنا")
         pm = self.win.images.get(it.logo, 46, 46) if it else None
@@ -1327,16 +1500,432 @@ class DetailPage(QWidget):
         pos = self.win.positions.get(self.item.key) if resume else None
         self.win.play(self.item, start_ms=pos[0] if pos else 0)
 
+    def _episode_item(self, ep):
+        s = ep.extra.get("season", "")
+        return core.Item("episode", f"{self.item.name} — م{s} ح{ep.num}  {ep.name}", ep.url,
+                         self.item.name, ep.logo or self.item.logo, ep.id, ep.num)
+
     def _play_episode(self, ep):
         pos = self.win.positions.get(ep.key)
-        s = ep.extra.get("season", "")
-        play_item = core.Item("episode", f"{self.item.name} — م{s} ح{ep.num}  {ep.name}", ep.url,
-                              self.item.name, ep.logo or self.item.logo, ep.id, ep.num)
-        self.win.play(play_item, start_ms=pos[0] if pos else 0)
+        eps = self.ep_model.items
+        after = eps[eps.index(ep) + 1:] if ep in eps else []
+        self.win.play(self._episode_item(ep), start_ms=pos[0] if pos else 0)
+        self.win.next_episodes = [self._episode_item(e) for e in after]
 
     def _fav(self):
         self.win.toggle_fav(self.item)
         self.refresh_buttons()
+
+
+
+WEEKDAYS = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+
+
+def day_name(ts):
+    d = datetime.date.fromtimestamp(ts)
+    diff = (d - datetime.date.today()).days
+    return {0: "اليوم", -1: "أمس", 1: "بكرة"}.get(diff, f"{WEEKDAYS[d.weekday()]}  {d:%d/%m}")
+
+
+class ScheduleDelegate(QStyledItemDelegate):
+    def __init__(self, can_archive):
+        super().__init__()
+        self.can_archive = can_archive
+
+    def sizeHint(self, opt, idx):
+        return QSize(100, 40 if isinstance(idx.data(Qt.UserRole), str) else 58)
+
+    def paint(self, p, opt, idx):
+        row = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        box = _Box(opt.rect.adjusted(8, 0, -8, 0), opt.direction == Qt.RightToLeft)
+        if isinstance(row, str):  # day header
+            p.setFont(_font(opt.font, 1.05, True))
+            p.setPen(QColor(ACC))
+            p.drawText(box(4, 10, opt.rect.width() - 24, 26), box.lead() | Qt.AlignVCenter, row)
+            p.restore()
+            return
+        r = opt.rect.adjusted(8, 2, -8, -2)
+        now = time.time()
+        live = row["start"] <= now < row["stop"]
+        past = row["stop"] <= now
+        playable = past and row.get("archive") and self.can_archive
+        if live:
+            _rounded(p, r, 11, "#2a1c26")
+        elif playable and opt.state & QStyle.State_MouseOver:
+            _rounded(p, r, 11, "#232838")
+        elif opt.state & QStyle.State_MouseOver:
+            _rounded(p, r, 11, SURF2)
+        b = _Box(r, opt.direction == Qt.RightToLeft)
+        p.setFont(_font(opt.font, 0.92))
+        p.setPen(QColor(MUTED if not past or playable else DIM))
+        p.drawText(b(12, 0, 92, r.height()), b.lead() | Qt.AlignVCenter, f"{hhmm(row['start'])} – {hhmm(row['stop'])}")
+        bold = _font(opt.font, bold=True)
+        tw = r.width() - 112 - 110
+        p.setFont(bold)
+        p.setPen(QColor("white" if (not past or playable) else DIM))
+        p.drawText(b(110, 0, tw, r.height()), b.lead() | Qt.AlignVCenter,
+                   QFontMetrics(bold).elidedText(row["title"], Qt.ElideRight, tw))
+        tag, col = (("مباشر الآن", RED) if live else ("▶  إعادة", ACC) if playable else ("", None))
+        if tag:
+            small = _font(opt.font, 0.85, True)
+            p.setFont(small)
+            tw2 = QFontMetrics(small).horizontalAdvance(tag) + 18
+            tr = b(r.width() - tw2 - 10, (r.height() - 22) // 2, tw2, 22)
+            _rounded(p, tr, 8, col)
+            p.setPen(QColor("white"))
+            p.drawText(tr, Qt.AlignCenter, tag)
+        p.restore()
+
+
+class ScheduleDialog(QDialog):
+    def __init__(self, win, channel):
+        super().__init__(win)
+        self.win, self.channel = win, channel
+        self.setWindowTitle(f"جدول البرامج — {channel.name}")
+        self.resize(620, 680)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(label(channel.name, "h2"))
+        head.addStretch(1)
+        arch = channel.extra.get("archive")
+        tag = label(f"أرشيف {channel.extra.get('archive_days') or ''} أيام" if arch else "بدون أرشيف", "badge")
+        if arch:
+            tag.setStyleSheet(f"color:{ACC}; font-weight:700;")
+        head.addWidget(tag)
+        lay.addLayout(head)
+        lay.addWidget(label("اضغط على أي برنامج فات وعليه \"إعادة\" عشان تشوفه من الأرشيف." if arch else
+                            "هذي القناة ما تدعم مشاهدة البرامج اللي فاتت.", "muted", wrap=True))
+        self.model = ListModel()
+        self.view = make_list(ScheduleDelegate(bool(arch)))
+        self.view.setUniformItemSizes(False)
+        self.view.setModel(self.model)
+        self.view.clicked.connect(self._clicked)
+        self.view.activated.connect(self._clicked)
+        lay.addWidget(self.view, 1)
+        self.status = label("جاري تحميل الجدول…", "muted")
+        self.status.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.status)
+        client = win.client
+        run_async(lambda: client.epg_table(channel), self._loaded)
+
+    def _loaded(self, rows, err):
+        if err or not rows:
+            self.status.setText(f"تعذر تحميل الجدول: {err}" if err else "ما فيه جدول برامج لهذي القناة")
+            return
+        self.status.hide()
+        out, last, now_row = [], None, 0
+        for r in rows:
+            d = day_name(r["start"])
+            if d != last:
+                out.append(d)
+                last = d
+            if r["start"] <= time.time() < r["stop"]:
+                now_row = len(out)
+            out.append(r)
+        self.model.set_items(out)
+        self.view.scrollTo(self.model.index(now_row), QListView.PositionAtCenter)
+
+    def _clicked(self, idx):
+        row = idx.data(Qt.UserRole)
+        if isinstance(row, dict) and row["stop"] <= time.time() and row.get("archive") \
+                and self.channel.extra.get("archive"):
+            self.accept()
+            self.win.play_catchup(self.channel, row)
+
+
+class ChannelPicker(QDialog):
+    def __init__(self, win, title="اختر قناة"):
+        super().__init__(win)
+        self.win = win
+        self.choice = None
+        self.setWindowTitle(title)
+        self.resize(520, 680)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(10)
+        lay.addWidget(label(title, "h2"))
+        row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("بحث…")
+        self.search.addAction(icon("search", DIM, size=18), QLineEdit.LeadingPosition)
+        self.search.textChanged.connect(self._filter)
+        self.cat = QComboBox()
+        self.cat.currentIndexChanged.connect(self._filter)
+        row.addWidget(self.search, 2)
+        row.addWidget(self.cat, 1)
+        lay.addLayout(row)
+        self.model = ListModel()
+        self.view = make_list(ChannelDelegate(win))
+        self.view.setModel(self.model)
+        self.view.clicked.connect(self._pick)
+        self.view.activated.connect(self._pick)
+        lay.addWidget(self.view, 1)
+        order, self.items = win.data.get("live", ([], []))
+        self.cat.addItem(ALL, None)
+        if win.favs:
+            self.cat.addItem(FAV, "FAV")
+        for c in win.live.cats:
+            self.cat.addItem(c, c)
+        self._filter()
+        self.search.setFocus()
+
+    def _filter(self):
+        q = self.search.text().strip().lower()
+        c = self.cat.currentData()
+        res = [i for i in self.items if (not q or q in i.name.lower()) and
+               (c is None or (c == "FAV" and i.key in self.win.favs) or i.cat == c)]
+        self.model.set_items(res)
+
+    def _pick(self, idx):
+        self.choice = idx.data(Qt.UserRole)
+        self.accept()
+
+
+class MVCell(QFrame):
+    def __init__(self, page, index):
+        super().__init__()
+        self.page, self.index = page, index
+        self.win = page.win
+        self.item = None
+        self.player = None
+        self.retries = 0
+        self.setObjectName("mvcell")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(0)
+        head = QFrame()
+        head.setObjectName("mvhead")
+        head.setFixedHeight(38)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(10, 2, 6, 2)
+        hl.setSpacing(2)
+        self.title = label(f"شاشة {index + 1}", "h3")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        hl.addWidget(self.title, 1)
+        self.b_audio = ghost("mute", "اسمع صوت هذي الشاشة", 18)
+        self.b_audio.clicked.connect(lambda: page.set_active(self.index))
+        self.b_pick = ghost("list", "تغيير القناة", 18)
+        self.b_pick.clicked.connect(self.pick)
+        self.b_full = ghost("full", "تكبير هذي الشاشة (دبل كلك)", 18)
+        self.b_full.clicked.connect(lambda: page.toggle_expand(self.index))
+        self.b_close = ghost("close", "إيقاف", 18)
+        self.b_close.clicked.connect(self.clear)
+        for b in (self.b_audio, self.b_pick, self.b_full, self.b_close):
+            hl.addWidget(b)
+        lay.addWidget(head)
+        self.video = VideoWidget()
+        self.video.setStyleSheet("background:#000;")
+        self.video.msg.setText("＋\nاضغط لاختيار قناة")
+        self.video.clicked.connect(self._clicked)
+        self.video.double_clicked.connect(lambda: self.item and page.toggle_expand(self.index))
+        lay.addWidget(self.video, 1)
+        self._update_buttons()
+
+    def mousePressEvent(self, e):
+        self._clicked()
+
+    def _clicked(self):
+        if self.item is None:
+            self.pick()
+        else:
+            self.page.set_active(self.index)
+
+    def pick(self):
+        if "live" not in self.win.data:
+            self.win.load_section("live")
+            QMessageBox.information(self, APP_NAME, "جاري تحميل القنوات، جرّب بعد ثواني.")
+            return
+        dlg = ChannelPicker(self.win, f"قناة للشاشة {self.index + 1}")
+        if dlg.exec() and dlg.choice:
+            self.set_channel(dlg.choice)
+            self.page.set_active(self.index)
+
+    def _ensure_player(self):
+        if self.player is None:
+            self.player = Player()
+            self.player.attach(self.video)
+            self.player.state.connect(self._state)
+        return self.player.ok
+
+    def set_channel(self, item):
+        self.item = item
+        self.retries = 0
+        self.title.setText(f"{item.num}  {item.name}" if item.num else item.name)
+        if not self._ensure_player():
+            self.video.msg.setText(self.player.error)
+            return
+        self.video.msg.setText("جاري الاتصال…")
+        self.player.play(item.url, 0, int(self.win.settings.get("buffer", 1500)))
+        self.player.set_volume(self.win.live.controls.vol.value())
+        self._update_buttons()
+
+    def resume(self):
+        if self.item is not None:
+            self.set_channel(self.item)
+
+    def stop(self):
+        if self.player is not None:
+            self.player.stop()
+
+    def clear(self):
+        self.stop()
+        self.item = None
+        self.title.setText(f"شاشة {self.index + 1}")
+        self.video.msg.setText("＋\nاضغط لاختيار قناة")
+        if self.page.expanded == self.index:
+            self.page.toggle_expand(self.index)
+        self._update_buttons()
+
+    def apply_audio(self):
+        if self.player is not None and self.item is not None:
+            self.player.set_audio_enabled(self.page.active == self.index)
+
+    def set_active(self, on):
+        self.setProperty("active", "true" if on else "false")
+        repolish(self)
+        self.apply_audio()
+        self.b_audio.setIcon(icon("vol" if on else "mute", ACC if on else MUTED, size=18))
+
+    def _update_buttons(self):
+        has = self.item is not None
+        for b in (self.b_audio, self.b_full, self.b_close):
+            b.setVisible(has)
+
+    def _state(self, st):
+        if st == "playing":
+            self.retries = 0
+            self.video.msg.setText("")
+            for ms in (300, 1000, 2500):   # audio tracks appear a moment after playback starts
+                QTimer.singleShot(ms, self.apply_audio)
+        elif st in ("error", "ended") and self.item is not None and self.page.isVisible():
+            if self.retries < 3:
+                self.retries += 1
+                self.video.msg.setText(f"انقطع البث — إعادة الاتصال ({self.retries}/3)…")
+                QTimer.singleShot(2000, lambda it=self.item: self.item is it and self.player.play(
+                    it.url, 0, int(self.win.settings.get("buffer", 1500))))
+            else:
+                self.video.msg.setText("القناة لا تعمل — ممكن اشتراكك ما يسمح بعدد اتصالات أكثر")
+
+
+class MultiViewPage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.mode = int(win.settings.get("mv_mode", 2))
+        self.active = 0
+        self.expanded = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+        self.top = QFrame()
+        self.top.setObjectName("panel")
+        tl = QHBoxLayout(self.top)
+        tl.setContentsMargins(18, 10, 14, 10)
+        tl.setSpacing(10)
+        tl.addWidget(label("مشاهدة متعددة", "h2"))
+        tl.addSpacing(10)
+        grp = QButtonGroup(self)
+        self.mode_btns = {}
+        for n, t in ((2, "شاشتين"), (4, "٤ شاشات")):
+            b = QPushButton(t)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, n=n: self.set_mode(n))
+            grp.addButton(b)
+            tl.addWidget(b)
+            self.mode_btns[n] = b
+        tl.addSpacing(10)
+        self.hint = label("", "muted")
+        tl.addWidget(self.hint, 1)
+        stop = QPushButton("  إيقاف الكل")
+        stop.setIcon(icon("close", TXT, size=16))
+        stop.setCursor(Qt.PointingHandCursor)
+        stop.clicked.connect(self.stop_all)
+        tl.addWidget(stop)
+        lay.addWidget(self.top)
+        self.grid = QGridLayout()
+        self.grid.setSpacing(10)
+        self.cells = [MVCell(self, i) for i in range(4)]
+        for i, c in enumerate(self.cells):
+            self.grid.addWidget(c, i // 2, i % 2)
+        lay.addLayout(self.grid, 1)
+        self.set_mode(self.mode, initial=True)
+        self.set_active(0)
+
+    def update_hint(self):
+        ui = (self.win.account_info or {}).get("user_info", {})
+        mx = str(ui.get("max_connections") or "")
+        if mx.isdigit():
+            n = int(mx)
+            txt = f"اشتراكك يسمح بـ {n} اتصال — كل شاشة تستهلك اتصال"
+            if n < self.mode:
+                txt += f"  ⚠ ممكن ما تشتغل أكثر من {n}"
+            self.hint.setText(txt)
+            self.hint.setStyleSheet(f"color:{GOLD};" if n < self.mode else "")
+        else:
+            self.hint.setText("كل شاشة تستهلك اتصال من اشتراكك. الصوت من الشاشة المحددة بس.")
+
+    def set_mode(self, n, initial=False):
+        self.mode = n
+        self.mode_btns[n].setChecked(True)
+        self.win.settings["mv_mode"] = n
+        if self.expanded is not None:
+            self.toggle_expand(self.expanded)
+        for i, c in enumerate(self.cells):
+            show = i < n
+            c.setVisible(show)
+            if not show:
+                c.clear()
+        self.grid.setRowStretch(0, 1)
+        self.grid.setRowStretch(1, 1 if n == 4 else 0)
+        if self.active >= n:
+            self.set_active(0)
+        self.update_hint()
+
+    def set_active(self, i):
+        self.active = i
+        for k, c in enumerate(self.cells):
+            c.set_active(k == i)
+
+    def toggle_expand(self, i):
+        if self.expanded == i:
+            self.expanded = None
+            for k, c in enumerate(self.cells):
+                c.setVisible(k < self.mode)
+            self.top.show()
+            self.win.nav.show()
+        else:
+            self.expanded = i
+            for k, c in enumerate(self.cells):
+                c.setVisible(k == i)
+            self.top.hide()
+            self.win.nav.hide()
+            self.set_active(i)
+
+    def enter(self):
+        self.update_hint()
+        for c in self.cells[:self.mode]:
+            c.resume()
+
+    def leave(self):
+        if self.expanded is not None:
+            self.toggle_expand(self.expanded)
+        for c in self.cells:
+            c.stop()
+
+    def stop_all(self):
+        for c in self.cells:
+            c.clear()
+
+    def set_volume(self, v):
+        for c in self.cells:
+            if c.player is not None:
+                c.player.set_volume(v)
 
 
 class AccountPage(QWidget):
@@ -1346,7 +1935,16 @@ class AccountPage(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        inner.setObjectName("scrollinner")
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(inner)
         lay.setContentsMargins(30, 26, 30, 26)
         lay.setSpacing(16)
         lay.addWidget(label("الحساب والإعدادات", "h1"))
@@ -1370,10 +1968,34 @@ class AccountPage(QWidget):
         for b in (b1, b2):
             b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b)
+        b3 = QPushButton("  مجلد التسجيلات")
+        b3.setIcon(icon("rec", RED, size=14))
+        b3.setCursor(Qt.PointingHandCursor)
+        b3.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(recordings_dir())))
+        row.addWidget(b3)
         row.addStretch(1)
         cl.addSpacing(8)
         cl.addLayout(row)
         lay.addWidget(card)
+
+        self.acc_card = QFrame()
+        self.acc_card.setObjectName("card")
+        ac = QVBoxLayout(self.acc_card)
+        ac.setContentsMargins(24, 20, 24, 20)
+        ac.setSpacing(10)
+        ac.addWidget(label("الحسابات المحفوظة", "h2"))
+        self.acc_rows = QVBoxLayout()
+        self.acc_rows.setSpacing(8)
+        ac.addLayout(self.acc_rows)
+        add = QPushButton("  إضافة حساب")
+        add.setIcon(icon("plus", TXT, size=16))
+        add.setCursor(Qt.PointingHandCursor)
+        add.clicked.connect(win.logout)
+        ar = QHBoxLayout()
+        ar.addWidget(add)
+        ar.addStretch(1)
+        ac.addLayout(ar)
+        lay.addWidget(self.acc_card)
 
         card2 = QFrame()
         card2.setObjectName("card")
@@ -1395,11 +2017,12 @@ class AccountPage(QWidget):
         c2.addLayout(r)
         c2.addWidget(label("الاختصارات", "h3"))
         keys = [("F11 / دبل كلك", "ملء الشاشة"), ("Esc", "رجوع"), ("↑ ↓  أو  Page Up/Down", "تغيير القناة"),
-                ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("مسافة", "إيقاف مؤقت"),
-                ("← →", "تقديم وترجيع ١٠ ثواني"), ("M", "كتم الصوت"), ("Ctrl + F", "بحث")]
+                ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("R", "تسجيل القناة"),
+                ("مسافة", "إيقاف مؤقت"), ("← →", "تقديم وترجيع ١٠ ثواني"), ("N", "الحلقة التالية"),
+                ("M", "كتم الصوت"), ("Ctrl + F", "بحث")]
         grid = QHBoxLayout()
         grid.setSpacing(24)
-        for chunk in (keys[:5], keys[5:]):
+        for chunk in (keys[:6], keys[6:]):
             col = QVBoxLayout()
             col.setSpacing(6)
             for k, v in chunk:
@@ -1419,6 +2042,34 @@ class AccountPage(QWidget):
     def _buffer(self):
         self.win.settings["buffer"] = self.buffer.currentData()
         self.win.save()
+
+    def refresh_accounts(self):
+        def clear(lay):
+            while lay.count():
+                it = lay.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+                elif it.layout():
+                    clear(it.layout())
+        clear(self.acc_rows)
+        cur = account_key(self.win.settings) if self.win.settings.get("mode") else None
+        for acc in self.win.settings.get("accounts", []):
+            r = QHBoxLayout()
+            r.addWidget(label(acc.get("name") or account_name(acc)))
+            if account_key(acc) == cur:
+                t = label("الحالي", "badge")
+                t.setStyleSheet(f"color:{ACC}; font-weight:700;")
+                r.addWidget(t)
+            r.addStretch(1)
+            if account_key(acc) != cur:
+                b = QPushButton("تبديل")
+                b.setCursor(Qt.PointingHandCursor)
+                b.clicked.connect(lambda _=False, a=acc: self.win.switch_account(a))
+                r.addWidget(b)
+            d = ghost("close", "حذف من القائمة", 16, MUTED)
+            d.clicked.connect(lambda _=False, a=acc: self.win.forget_account(a))
+            r.addWidget(d)
+            self.acc_rows.addLayout(r)
 
     def refresh(self, info):
         while self.rows.count():
@@ -1543,10 +2194,34 @@ class LoginPage(QWidget):
         cl.addWidget(self.go)
         for f in (self.server, self.user, self.pwd, self.m3u):
             f.returnPressed.connect(self.submit)
+        self.saved_box = QWidget()
+        sv = QVBoxLayout(self.saved_box)
+        sv.setContentsMargins(0, 8, 0, 0)
+        sv.setSpacing(8)
+        sv.addWidget(label("أو ادخل بحساب محفوظ:", "muted"))
+        self.saved_rows = QVBoxLayout()
+        self.saved_rows.setSpacing(6)
+        sv.addLayout(self.saved_rows)
+        cl.addWidget(self.saved_box)
         h.addWidget(card)
         h.addStretch(1)
         outer.addLayout(h)
         outer.addStretch(1)
+        self.refresh_saved()
+
+    def refresh_saved(self):
+        while self.saved_rows.count():
+            w = self.saved_rows.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        accs = self.win.settings.get("accounts", [])
+        for acc in accs[:5]:
+            b = QPushButton(acc.get("name") or account_name(acc))
+            b.setIcon(icon("user", MUTED, size=16))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, a=acc: self.win.login(a))
+            self.saved_rows.addWidget(b)
+        self.saved_box.setVisible(bool(accs))
 
     @staticmethod
     def _field(lay, title, ph, val):
@@ -1595,8 +2270,15 @@ class MainWindow(QMainWindow):
         self.recent = list(self.settings.get("recent", []))
         self.positions = OrderedDict((k, tuple(v)) for k, v in self.settings.get("positions", {}).items())
         self.client = None
+        self.account_info = {}
         self.data = {}
         self.loading = set()
+        self.recording = None
+        self.rec_started = 0
+        self.retries = 0
+        self.next_episodes = []
+        self.resume_live = None
+        self.sleep_end = 0
         self.epg = {}
         self.current = None
         self.prev_live = None
@@ -1634,7 +2316,8 @@ class MainWindow(QMainWindow):
         nl.addSpacing(20)
         self.nav_group = QButtonGroup(self)
         self.nav_btns = {}
-        for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات")):
+        for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات"),
+                              ("multi", "multi", "متعدد")):
             nl.addWidget(self._nav_btn(key, ic, text))
         nl.addStretch(1)
         nl.addWidget(self._nav_btn("account", "user", "الحساب"))
@@ -1647,7 +2330,8 @@ class MainWindow(QMainWindow):
         self.series = GridPage(self, "series", "المسلسلات")
         self.detail = DetailPage(self)
         self.account = AccountPage(self)
-        for p in (self.live, self.vod, self.series, self.detail, self.account):
+        self.multi = MultiViewPage(self)
+        for p in (self.live, self.vod, self.series, self.detail, self.account, self.multi):
             self.pages.addWidget(p)
         sl.addWidget(self.pages, 1)
         self.root.addWidget(self.shell)
@@ -1659,6 +2343,8 @@ class MainWindow(QMainWindow):
         self._tick.start()
         self._hide_timer = QTimer(self, singleShot=True, interval=3000, timeout=self._autohide)
         self._num_timer = QTimer(self, singleShot=True, interval=1400, timeout=self._jump_number)
+        self._sleep_timer = QTimer(self, singleShot=True, timeout=self._sleep_now)
+        self.account.refresh_accounts()
         self._shortcuts()
         QApplication.instance().installEventFilter(self)
 
@@ -1714,6 +2400,8 @@ class MainWindow(QMainWindow):
         sc(["PgDown"], lambda: self.step(1))
         sc(["Backspace"], self.previous_channel)
         sc(["M"], self.toggle_mute)
+        sc(["R"], self.toggle_record)
+        sc(["N"], self.next_episode)
         sc(["Ctrl+F"], self.focus_search)
         for d in "0123456789":
             sc([d], lambda d=d: self._type_number(d))
@@ -1759,19 +2447,44 @@ class MainWindow(QMainWindow):
         self.settings.update({k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")})
         self.save()
         self.client = client
+        self.account_info = info or {}
         self.data.clear()
         self.epg.clear()
-        self.account.refresh(info or {})
+        saved = {k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")}
+        saved["name"] = account_name(saved)
+        accs = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(saved)]
+        self.settings["accounts"] = [saved] + accs
+        self.save()
+        self.account.refresh(self.account_info)
+        self.account.refresh_accounts()
+        self.multi.stop_all()
         self.root.setCurrentWidget(self.shell)
         self.show_section("live")
 
     def logout(self):
         self.stop_playback()
+        self.multi.stop_all()
         self.client = None
         self.data.clear()
         for p in (self.live, self.vod, self.series):
             p.items = None
+        self.login_page.refresh_saved()
+        self.login_page.set_busy(False)
         self.root.setCurrentWidget(self.login_page)
+
+    def switch_account(self, acc):
+        self.stop_playback()
+        self.multi.stop_all()
+        for p in (self.live, self.vod, self.series):
+            p.items = None
+        self.data.clear()
+        self.login(acc, startup=True)
+
+    def forget_account(self, acc):
+        self.settings["accounts"] = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(acc)]
+        self.save()
+        self.account.refresh_accounts()
+        self.login_page.refresh_saved()
 
     def reload_all(self):
         if not self.client:
@@ -1811,13 +2524,23 @@ class MainWindow(QMainWindow):
     def show_section(self, key, load=True):
         if self.theater:
             self.toggle_theater()
-        page = {"live": self.live, "vod": self.vod, "series": self.series, "account": self.account}[key]
-        leaving_live = self.pages.currentWidget() is self.live and page is not self.live
+        page = {"live": self.live, "vod": self.vod, "series": self.series, "account": self.account,
+                "multi": self.multi}[key]
+        cur_page = self.pages.currentWidget()
+        leaving_live = cur_page is self.live and page is not self.live
+        if cur_page is self.multi and page is not self.multi:
+            self.multi.leave()
         self.pages.setCurrentWidget(page)
         self.nav_btns[key].setChecked(True)
         if leaving_live and self.current and self.current.kind == "live":
-            self.player.stop()   # no sound from a hidden preview
+            if self.recording:
+                self.stop_record()
+            self.player.stop()   # no sound (and no connection) from a hidden preview
             self.paused_live = self.current
+        if page is self.multi and cur_page is not self.multi:
+            if "live" not in self.data:
+                self.load_section("live")
+            self.multi.enter()
         if page is self.live and self.paused_live is not None and self.current is self.paused_live:
             self.paused_live = None
             self.play(self.current, record=False)
@@ -1834,7 +2557,9 @@ class MainWindow(QMainWindow):
             self.pages.setCurrentWidget(self.back_page or self.vod)
 
     def escape(self):
-        if self.theater:
+        if self.pages.currentWidget() is self.multi and self.multi.expanded is not None:
+            self.multi.toggle_expand(self.multi.expanded)
+        elif self.theater:
             self.toggle_theater()
         elif self.pages.currentWidget() is self.detail:
             self.go_back()
@@ -1848,9 +2573,19 @@ class MainWindow(QMainWindow):
             page.search.selectAll()
 
     # -------------------------------------------------- playback
-    def play(self, item, start_ms=0, record=True):
-        if self.current and self.current.kind != "live":
+    def play(self, item, start_ms=0, record=True, record_to=None, reconnect=False):
+        if self.current and self.current.kind in ("vod", "episode") and self.current is not item:
             self._save_position()
+        if not reconnect:
+            self.retries = 0
+        if self.recording and not record_to:
+            self._recording_saved()
+        self.recording = record_to
+        if record_to and not reconnect:
+            self.rec_started = time.time()
+        self.live.controls.rec_tag.setVisible(bool(record_to))
+        if item.kind != "episode":
+            self.next_episodes = []
         if item.kind == "live" and self.current and self.current.kind == "live" and self.current.key != item.key:
             self.prev_live = self.current
         self.current = item
@@ -1873,14 +2608,104 @@ class MainWindow(QMainWindow):
                 self.vod_return = self.pages.currentWidget()
             self.pages.setCurrentWidget(self.live)
             self.set_theater(True)
-        self.player.play(item.url, start_ms / 1000, int(self.settings.get("buffer", 1500)))
+        self.player.play(item.url, start_ms / 1000, int(self.settings.get("buffer", 1500)), record_to)
+        if self.player.aspect:
+            QTimer.singleShot(800, lambda: self.player.set_aspect(self.player.aspect))
         if self.theater:
             self._show_controls()
 
-    def stop_playback(self):
+    # -------------------------------------------------- recording
+    def toggle_record(self):
+        if self.recording:
+            self.stop_record()
+        elif self.current and self.current.kind == "live" and self.player.ok:
+            path = os.path.join(recordings_dir(),
+                                f"{safe_name(self.current.name)}_{datetime.datetime.now():%Y-%m-%d_%H-%M}.ts")
+            self.play(self.current, record=False, record_to=path)
+
+    def stop_record(self):
+        if self.recording and self.current:
+            self.play(self.current, record=False)
+
+    def _recording_saved(self):
+        path = self.recording
+        self.recording = None
+        self.live.controls.rec_tag.hide()
+        if path and os.path.exists(path):
+            self.live.controls.sub.setText(f"تم حفظ التسجيل: {os.path.basename(path)}")
+
+    # -------------------------------------------------- catch-up & episodes
+    def open_schedule(self, channel):
+        ScheduleDialog(self, channel).exec()
+
+    def play_catchup(self, channel, prog):
+        self.resume_live = channel
+        self.vod_return = self.live
+        self.play(self.client.catchup_item(channel, prog))
+
+    def next_episode(self):
+        if self.current and self.current.kind == "episode" and self.next_episodes:
+            self._save_position()
+            self.play(self.next_episodes.pop(0))
+
+    # -------------------------------------------------- player menu (audio / subtitles / picture / speed / sleep)
+    def build_player_menu(self, menu):
+        menu.clear()
+        p = self.player
+
+        def section(title, options, current, setter):
+            sub = menu.addMenu(title)
+            grp = QActionGroup(sub)
+            for value, text in options:
+                a = QAction(text, sub, checkable=True)
+                a.setChecked(value == current)
+                a.triggered.connect(lambda _=False, v=value: setter(v))
+                grp.addAction(a)
+                sub.addAction(a)
+            if not options:
+                a = sub.addAction("غير متوفر")
+                a.setEnabled(False)
+            return sub
+
+        def nice(name):
+            return "بدون" if name.lower() in ("disable", "disabled") else name
+
+        audio = [(t, nice(n)) for t, n in p.audio_tracks() if t != -1]
+        section(f"الصوت ({len(audio)})" if audio else "الصوت", audio, p.audio_track(), p.set_audio_track)
+        subs = [(t, nice(n)) for t, n in p.sub_tracks()]
+        section("الترجمة", subs, p.sub_track(), p.set_sub_track)
+        section("أبعاد الصورة", Player.ASPECTS, p.aspect, p.set_aspect)
         if self.current and self.current.kind != "live":
+            rates = [(r, f"{r:g}x" if r != 1 else "عادي") for r in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)]
+            section("سرعة التشغيل", rates, round(p.rate(), 2), p.set_rate)
+        menu.addSeparator()
+        left = max(0, int((self.sleep_end - time.time()) / 60)) if self._sleep_timer.isActive() else 0
+        sleeps = [(0, "إيقاف")] + [(m, f"بعد {m} دقيقة") for m in (15, 30, 60, 90, 120)]
+        section(f"مؤقت النوم (باقي {left} د)" if left else "مؤقت النوم", sleeps,
+                None if left else 0, self.set_sleep)
+        if self.current and self.current.kind == "episode" and self.next_episodes:
+            menu.addSeparator()
+            menu.addAction(f"الحلقة التالية: {self.next_episodes[0].name.split('  ')[-1]}   (N)", self.next_episode)
+
+    def set_sleep(self, minutes):
+        if minutes:
+            self.sleep_end = time.time() + minutes * 60
+            self._sleep_timer.start(minutes * 60 * 1000)
+        else:
+            self._sleep_timer.stop()
+
+    def _sleep_now(self):
+        if self.theater:
+            self.toggle_theater()
+        self.stop_playback()
+        self.multi.stop_all()
+
+    def stop_playback(self):
+        if self.current and self.current.kind in ("vod", "episode"):
             self._save_position()
         self.player.stop()
+        if self.recording:
+            self._recording_saved()
         self.current = None
         self.live.controls.set_mode(None)
         self.live.info.show_item(None)
@@ -1890,7 +2715,7 @@ class MainWindow(QMainWindow):
     def _save_position(self):
         it = self.current
         t, length = self.player.time(), self.player.length()
-        if not it or length <= 0:
+        if not it or it.kind not in ("vod", "episode") or length <= 0:
             return
         self.positions.pop(it.key, None)
         if 60000 < t < length - 90000:
@@ -1958,6 +2783,7 @@ class MainWindow(QMainWindow):
 
     def player_volume(self, v):
         self.player.set_volume(v)
+        self.multi.set_volume(v)
         self.settings["volume"] = int(v)
 
     def toggle_fav(self, item=None):
@@ -1979,19 +2805,34 @@ class MainWindow(QMainWindow):
     def _player_state(self, st):
         msg = self.live.video.msg
         if st == "playing":
+            self.retries = 0
             msg.setText("")
             self.live.controls.set_playing(True)
             self._update_sub()
         elif st == "paused":
             self.live.controls.set_playing(False)
+        elif st in ("error", "ended") and self.current and self.current.kind == "live":
+            if self.retries < 3:  # the stream dropped: reconnect automatically
+                self.retries += 1
+                msg.setText(f"انقطع البث — إعادة الاتصال ({self.retries}/3)…")
+                self.live.controls.sub.setText(f"إعادة الاتصال ({self.retries}/3)…")
+                cur = self.current
+                QTimer.singleShot(2000, lambda: self.current is cur and self.play(
+                    cur, record=False, record_to=self.recording, reconnect=True))
+            else:
+                msg.setText("تعذر التشغيل — جرّب قناة ثانية أو كبّر التخزين المؤقت من صفحة الحساب")
+                self.live.controls.sub.setText("تعذر التشغيل")
         elif st == "error":
-            msg.setText("تعذر التشغيل — جرّب قناة ثانية أو كبّر التخزين المؤقت من صفحة الحساب")
+            msg.setText("تعذر التشغيل — الملف غير متوفر حالياً")
             self.live.controls.sub.setText("تعذر التشغيل")
         elif st == "ended":
             if self.current and self.current.kind != "live":
                 self.positions.pop(self.current.key, None)
                 self.save()
-                self._finish_vod()
+                if self.current.kind == "episode" and self.next_episodes:
+                    self.play(self.next_episodes.pop(0))   # auto-play the next episode
+                else:
+                    self._finish_vod()
         elif st.startswith("buf:") and self.current:
             pct = float(st[4:])
             if pct < 100:
@@ -2000,6 +2841,8 @@ class MainWindow(QMainWindow):
                 self._update_sub()
 
     def _on_tick(self):
+        if self.recording:
+            self.live.controls.rec_tag.setText(f"● تسجيل {fmt_ms((time.time() - self.rec_started) * 1000)}")
         if self.current and self.current.kind != "live" and self.player.ok:
             self.live.controls.update_time(self.player.time(), self.player.length())
         if self.theater:
@@ -2033,6 +2876,9 @@ class MainWindow(QMainWindow):
         target = self.vod_return or self.vod
         self.pages.setCurrentWidget(target)
         self.detail.refresh_buttons()
+        if target is self.live and self.resume_live is not None:
+            ch, self.resume_live = self.resume_live, None
+            self.play(ch, record=False)
         for p in (self.vod, self.series):
             p.refresh_cats()
             p.view.viewport().update()
@@ -2077,10 +2923,10 @@ class MainWindow(QMainWindow):
         self.player.set_volume(self.live.controls.vol.value())
 
     def closeEvent(self, e):
-        if self.current and self.current.kind != "live":
-            self._save_position()
+        self._save_position()
         self.save()
         self.player.stop()
+        self.multi.stop_all()
         super().closeEvent(e)
 
 

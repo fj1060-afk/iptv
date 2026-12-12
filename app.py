@@ -427,6 +427,33 @@ def run_async(fn, cb):
     threading.Thread(target=work, daemon=True).start()
 
 
+def dark_frame(win):
+    """Windows draws the title bar itself, white by default. Ask for a dark one (Windows 10 20H1+)
+    and, on Windows 11, for the app's own colors."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.c_void_p(int(win.winId()))
+        def put(attr, value):
+            v = ctypes.c_int(value)
+            return ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), 4) == 0
+        bgr = lambda h: QColor(h).red() | (QColor(h).green() << 8) | (QColor(h).blue() << 16)  # noqa: E731
+        if not put(20, 1):          # DWMWA_USE_IMMERSIVE_DARK_MODE
+            put(19, 1)              # same, older Windows 10 builds
+        put(35, bgr(BG))            # caption color (Windows 11)
+        put(34, bgr(LINE))          # border color
+        put(36, bgr(TXT))           # title text color
+    except Exception:  # noqa: BLE001 - cosmetic only
+        pass
+
+
+class DarkDialog(QDialog):
+    def showEvent(self, e):
+        dark_frame(self)
+        super().showEvent(e)
+
+
 def no_results(q, sp=None):
     q = q if len(q) <= 40 else q[:40] + "…"
     return f"ما لقينا شي باسم:\n{iso(q)}\n\nجرّب جزء من الاسم، أو اكتبه بالإنجليزي"
@@ -2180,7 +2207,7 @@ class ScheduleDelegate(QStyledItemDelegate):
         p.restore()
 
 
-class ScheduleDialog(QDialog):
+class ScheduleDialog(DarkDialog):
     def __init__(self, win, channel):
         super().__init__(win)
         self.win, self.channel = win, channel
@@ -2237,7 +2264,7 @@ class ScheduleDialog(QDialog):
             self.win.play_catchup(self.channel, row)
 
 
-class ChannelPicker(QDialog):
+class ChannelPicker(DarkDialog):
     def __init__(self, win, title="اختر قناة"):
         super().__init__(win)
         self.win = win
@@ -2337,7 +2364,9 @@ class MVCell(QFrame):
     def pick(self):
         if "live" not in self.win.data:
             self.win.load_section("live")
-            QMessageBox.information(self, APP_NAME, "جاري تحميل القنوات، جرّب بعد ثواني.")
+            box = QMessageBox(QMessageBox.Information, APP_NAME, "جاري تحميل القنوات، جرّب بعد ثواني.", QMessageBox.Ok, self)
+            dark_frame(box)
+            box.exec()
             return
         dlg = ChannelPicker(self.win, f"قناة للشاشة {self.index + 1}")
         if dlg.exec() and dlg.choice:
@@ -2432,7 +2461,7 @@ class MultiViewPage(QWidget):
         tl.addSpacing(10)
         grp = QButtonGroup(self)
         self.mode_btns = {}
-        for n, t in ((2, "شاشتين"), (4, "٤ شاشات")):
+        for n, t in ((2, "شاشتين"), (4, "4 شاشات")):
             b = QPushButton(t)
             b.setObjectName("chip")
             b.setCheckable(True)
@@ -2464,9 +2493,12 @@ class MultiViewPage(QWidget):
         mx = str(ui.get("max_connections") or "")
         if mx.isdigit():
             n = int(mx)
-            txt = f"اشتراكك يسمح بـ {n} اتصال — كل شاشة تستهلك اتصال"
-            if n < self.mode:
-                txt += f"  ⚠ ممكن ما تشتغل أكثر من {n}"
+            if n >= self.mode:
+                txt = f"كل شاشة تستهلك اتصال، واشتراكك يسمح بـ {n}"
+            elif n == 1:
+                txt = "اشتراكك يسمح باتصال واحد، فبتشتغل شاشة وحدة بس"
+            else:
+                txt = f"اشتراكك يسمح بـ {n} اتصال، فبتشتغل أول {n} شاشات بس"
             self.hint.setText(txt)
             self.hint.setStyleSheet(f"color:{GOLD};" if n < self.mode else "")
         else:
@@ -2655,7 +2687,7 @@ class AccountPage(QWidget):
         c2.addWidget(label("الاختصارات", "h3"))
         keys = [("F11 / دبل كلك", "ملء الشاشة"), ("Esc", "رجوع"), ("↑ ↓  أو  Page Up/Down", "تغيير القناة"),
                 ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("R", "تسجيل القناة"),
-                ("مسافة", "إيقاف مؤقت"), ("← →", "تقديم وترجيع ١٠ ثواني"), ("N", "الحلقة التالية"),
+                ("مسافة", "إيقاف مؤقت"), ("← →", "تقديم وترجيع 10 ثواني"), ("N", "الحلقة التالية"),
                 ("M", "كتم الصوت"), ("L", "إخفاء القوائم وتكبير الشاشة"), ("Ctrl + F", "بحث")]
         grid = QHBoxLayout()
         grid.setSpacing(24)
@@ -3916,6 +3948,7 @@ def main():
     app.setWindowIcon(QIcon(brand_pixmap(64)))
     apply_scale(app, core.load_settings().get("ui_scale", 1.15))
     w = MainWindow()
+    dark_frame(w)
     w.show()
     QTimer.singleShot(0, w.init_player)
     sys.exit(app.exec())

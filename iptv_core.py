@@ -73,11 +73,100 @@ def _int(s):
         return 10 ** 6
 
 
+# ---------------------------------------------------------------- quality & merging
+_B = r"(?<![a-z0-9])"   # token boundaries (work next to Arabic letters too)
+_E = r"(?![a-z0-9])"
+_Q_PATTERNS = [
+    (2160, rf"{_B}(?:4k|uhd|2160p?|8k){_E}|ᵁᴴᴰ|ᴬᴷ"),
+    (1080, rf"{_B}(?:fhd|full\s*hd|1080[pi]?){_E}|ᶠᴴᴰ|ᶠᵘˡˡᴴᴰ"),
+    (720, rf"{_B}(?:hd|720p?|hq){_E}|ᴴᴰ"),
+    (480, rf"{_B}(?:sd|480p?|576p?|lq){_E}|ˢᴰ"),
+]
+_Q_RE = [(h, re.compile(p, re.I)) for h, p in _Q_PATTERNS]
+_NOISE_RE = re.compile(rf"{_B}(?:hevc|h\.?265|h\.?264|x265|\d{{2,3}}\s*fps|fps|raw|ᴿᴬᵂ|vip|backup|bk|multi[\s-]*audio){_E}", re.I)
+_PUNCT_RE = re.compile(r"[|:()\[\]{}\-_.•◉●★☆✦⭐#*/\\+]+")
+
+
+def claimed_quality(name):
+    """Resolution promised by the channel name (0 = not stated)."""
+    for h, rx in _Q_RE:
+        if rx.search(name or ""):
+            return h
+    return 0
+
+
+def quality_label(h):
+    if not h:
+        return ""
+    if h >= 2000:
+        return "4K"
+    if h >= 1000:
+        return "FHD"
+    if h >= 700:
+        return "HD"
+    return "SD"
+
+
+def clean_name(name):
+    """Channel name without quality/codec tags, for display."""
+    out = name or ""
+    for _, rx in _Q_RE:
+        out = rx.sub(" ", out)
+    out = _NOISE_RE.sub(" ", out)
+    out = re.sub(r"[\(\[]\s*[\)\]]", " ", out)
+    out = re.sub(r"\s*[|\-•◉]+\s*$", "", re.sub(r"\s+", " ", out)).strip(" |-•")
+    return out or (name or "").strip()
+
+
+def base_key(name):
+    """Normalised name used to recognise copies of the same channel."""
+    return re.sub(r"\s+", " ", _PUNCT_RE.sub(" ", clean_name(name).lower())).strip()
+
+
+def merge_variants(items, measured=None):
+    """Group copies of the same channel (SD/HD/FHD/4K...). Channels with one copy are returned as they are;
+    a channel with several copies becomes one group Item whose extra["variants"] lists them best-first."""
+    measured = measured or {}
+    groups, order = {}, []
+    for it in items:
+        k = base_key(it.name)
+        if not k:
+            k = it.key
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(it)
+    out = []
+    for k in order:
+        vs = groups[k]
+        if len(vs) == 1:
+            out.append(vs[0])
+            continue
+        vs = sort_variants(vs, measured)
+        best = vs[0]
+        g = Item("live", clean_name(best.name), "", best.cat, next((v.logo for v in vs if v.logo), ""),
+                 id="grp:" + k, num=min((v.num for v in vs if v.num), default=0),
+                 extra={"variants": vs, "archive": any(v.extra.get("archive") for v in vs),
+                        "cats": sorted({v.cat for v in vs})})
+        out.append(g)
+    return out
+
+
+def sort_variants(vs, measured=None):
+    measured = measured or {}
+
+    def score(v):
+        claimed = claimed_quality(v.name)
+        real = measured.get(v.key, 0)
+        return (real or claimed, claimed)
+    return sorted(vs, key=score, reverse=True)
+
+
 # ---------------------------------------------------------------- Xtream
 class XtreamClient:
     kind = "xtream"
 
-    def __init__(self, server, username, password):
+    def __init__(self, server, username, password, live_format="ts"):
         server = server.strip().rstrip("/")
         if not re.match(r"^https?://", server, re.I):
             server = "http://" + server
@@ -87,6 +176,7 @@ class XtreamClient:
         self._q = urllib.parse.urlencode({"username": username, "password": password})
         self._u = urllib.parse.quote(username, safe="")
         self._p = urllib.parse.quote(password, safe="")
+        self.live_ext = "m3u8" if live_format == "m3u8" else "ts"
 
     def _api(self, timeout=60, **params):
         url = f"{self.server}/player_api.php?{self._q}"
@@ -125,7 +215,7 @@ class XtreamClient:
                 if sid is None:
                     continue
                 archive = str(s.get("tv_archive") or "0") == "1"
-                items.append(Item("live", s.get("name"), f"{self.server}/live/{self._u}/{self._p}/{sid}.ts",
+                items.append(Item("live", s.get("name"), f"{self.server}/live/{self._u}/{self._p}/{sid}.{self.live_ext}",
                                   cat, s.get("stream_icon"), sid, s.get("num") or i + 1,
                                   extra={"archive": archive, "archive_days": _int(s.get("tv_archive_duration"))
                                          if archive else 0}))

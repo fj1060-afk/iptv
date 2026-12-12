@@ -30,7 +30,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
 from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, \
-    QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, \
+    QHBoxLayout, QCheckBox, QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, \
     QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 
 import iptv_core as core
@@ -104,6 +104,13 @@ QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
 QMenu::indicator {{ width: 14px; height: 14px; }}
 QDialog {{ background: {SURF}; }}
 QScrollArea, #scrollinner {{ background: {BG}; border: none; }}
+QCheckBox {{ spacing: 10px; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a4157; background: {SURF2}; }}
+QCheckBox::indicator:checked {{ background: {ACC}; border-color: {ACC}; }}
+QLabel#qok {{ background: rgba(62,207,142,0.14); color: #3ecf8e; border-radius: 5px; padding: 1px 7px; font-size: 8.5pt; font-weight: 700; }}
+QLabel#qbad {{ background: rgba(245,196,81,0.16); color: {GOLD}; border-radius: 5px; padding: 1px 7px; font-size: 8.5pt; font-weight: 700; }}
+QPushButton#qbtn {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 8px; padding: 4px 10px; font-size: 9pt; font-weight: 700; }}
+QPushButton#qbtn::menu-indicator {{ image: none; width: 0; }}
 #mvcell {{ background: #000; border: 2px solid {LINE}; border-radius: 12px; }}
 #mvcell[active="true"] {{ border-color: {ACC}; }}
 #mvhead {{ background: {SURF}; border-top-left-radius: 10px; border-top-right-radius: 10px; }}
@@ -450,7 +457,25 @@ class ChannelDelegate(QStyledItemDelegate):
 
         x = 100
         fav = it.key in self.win.favs
-        tw = r.width() - x - (34 if fav else 12) - (22 if it.extra.get("archive") else 0)
+        # trailing side: ★, ⟲, quality pills
+        tx = 10
+        if fav:
+            p.drawPixmap(box(r.width() - tx - 16, (r.height() - 16) // 2, 16, 16), svg_pixmap("starf", GOLD, 16))
+            tx += 22
+        if it.extra.get("archive"):
+            p.drawPixmap(box(r.width() - tx - 15, (r.height() - 15) // 2, 15, 15), svg_pixmap("archive", DIM, 15))
+            tx += 21
+        pill = _font(opt.font, 0.78, True)
+        p.setFont(pill)
+        fm = QFontMetrics(pill)
+        for txt, fg, bg in self.win.quality_pills(it):
+            pw = fm.horizontalAdvance(txt) + 12
+            pr = box(r.width() - tx - pw, (r.height() - 18) // 2, pw, 18)
+            _rounded(p, pr, 6, bg)
+            p.setPen(QColor(fg))
+            p.drawText(pr, Qt.AlignCenter, txt)
+            tx += pw + 5
+        tw = r.width() - x - tx - 4
         now = self.win.epg_now(it)
         bold = _font(opt.font, bold=True)
         p.setFont(bold)
@@ -462,11 +487,6 @@ class ChannelDelegate(QStyledItemDelegate):
             p.setPen(QColor(MUTED))
             p.drawText(box(x, 32, tw, 18), box.lead() | Qt.AlignVCenter,
                        QFontMetrics(small).elidedText(now["title"], Qt.ElideRight, tw))
-        if fav:
-            p.drawPixmap(box(r.width() - 28, (r.height() - 16) // 2, 16, 16), svg_pixmap("starf", GOLD, 16))
-        if it.extra.get("archive"):
-            p.drawPixmap(box(r.width() - (50 if fav else 28), (r.height() - 15) // 2, 15, 15),
-                         svg_pixmap("archive", DIM, 15))
         p.restore()
 
 
@@ -689,11 +709,14 @@ class Player(QObject):
         else:
             self.mp.set_xwindow(wid)
 
-    def play(self, url, start_s=0, buffer_ms=1500, record_to=None):
+    def play(self, url, start_s=0, buffer_ms=1500, record_to=None, opts=()):
         if not self.ok:
             return
         m = self.inst.media_new(url)
         m.add_option(f":network-caching={buffer_ms}")
+        m.add_option(":adaptive-logic=highest")   # HLS with several qualities: always take the best one
+        for o in opts:
+            m.add_option(o)
         if start_s:
             m.add_option(f":start-time={int(start_s)}")
         if record_to:  # show it and write the same stream to a file (one connection only)
@@ -744,6 +767,27 @@ class Player(QObject):
             self.mp.video_set_aspect_ratio(f"{w}:{h}")
         else:
             self.mp.video_set_aspect_ratio(aspect)
+
+    def video_info(self):
+        """Real resolution / bitrate of what is playing now."""
+        info = {"w": 0, "h": 0, "fps": 0.0, "kbps": 0}
+        if not self.ok:
+            return info
+        try:
+            size = self.mp.video_get_size(0)
+            if size:
+                info["w"], info["h"] = int(size[0]), int(size[1])
+        except Exception:  # noqa: BLE001 - no video output yet
+            pass
+        try:
+            info["fps"] = float(self.mp.get_fps() or 0)
+            media = self.mp.get_media()
+            st = vlc.MediaStats()
+            if media is not None and media.get_stats(st):
+                info["kbps"] = int(max(st.demux_bitrate, st.input_bitrate) * 8000)
+        except Exception:  # noqa: BLE001
+            pass
+        return info
 
     def rate(self):
         return self.mp.get_rate() if self.ok else 1.0
@@ -845,7 +889,8 @@ class SectionPage(QWidget):
     def set_data(self, order, items):
         self.by_cat = {}
         for it in items:
-            self.by_cat.setdefault(it.cat, []).append(it)
+            for c in it.extra.get("cats") or [it.cat]:
+                self.by_cat.setdefault(c, []).append(it)
         self.items = items
         names = [n for n in order if n in self.by_cat] + [n for n in self.by_cat if n not in order]
         self.refresh_cats(names)
@@ -1093,11 +1138,26 @@ class ControlBar(QFrame):
         self.title = label("", "h3")
         self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         trow.addWidget(self.live_tag)
+        self.q_lbl = label("", "qok")
+        self.q_lbl.hide()
+        self.btn_q = QPushButton("")
+        self.btn_q.setObjectName("qbtn")
+        self.btn_q.setCursor(Qt.PointingHandCursor)
+        self.btn_q.setToolTip("الجودة: اختر نسخة القناة")
+        self.q_menu = QMenu(self)
+        self.q_menu.aboutToShow.connect(lambda: win.build_quality_menu(self.q_menu))
+        self.btn_q.setMenu(self.q_menu)
+        self.btn_q.hide()
         trow.addWidget(self.title, 1)
         info.addLayout(trow)
+        srow = QHBoxLayout()  # quality badges live on the second line so the name keeps its room
+        srow.setSpacing(6)
+        srow.addWidget(self.q_lbl)
+        srow.addWidget(self.btn_q)
         self.sub = label("", "dim")
         self.sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        info.addWidget(self.sub)
+        srow.addWidget(self.sub, 1)
+        info.addLayout(srow)
         self.seek_row = QWidget()
         sr = QHBoxLayout(self.seek_row)
         sr.setContentsMargins(0, 2, 0, 0)
@@ -1153,6 +1213,8 @@ class ControlBar(QFrame):
         self.btn_fav.setVisible(item is not None and item.kind in ("live", "vod", "series"))
         self.btn_rec.setVisible(live)
         self.btn_gear.setVisible(item is not None)
+        self.q_lbl.hide()
+        self.btn_q.setVisible(live and len(item.extra.get("variants", [])) > 1)
         self.title.setText(item.name if item else "لا يوجد تشغيل")
         self.sub.setText((item.cat if live else "") if item else "اختر قناة للمشاهدة")
         if vod:
@@ -1198,9 +1260,11 @@ class InfoCard(QFrame):
         tv.setSpacing(2)
         self.name = label("", "h2")
         self.cat = label("", "muted")
+        self.qinfo = label("", "dim")
         tv.addStretch(1)
         tv.addWidget(self.name)
         tv.addWidget(self.cat)
+        tv.addWidget(self.qinfo)
         tv.addStretch(1)
         top.addLayout(tv, 1)
         self.btn_sched = QPushButton("  جدول البرامج")
@@ -1237,10 +1301,16 @@ class InfoCard(QFrame):
 
     def show_item(self, it):
         self.item = it
+        self.qinfo.setText("")
         self.btn_sched.setVisible(it is not None and self.win.client_kind() == "xtream")
         self.btn_sched.setText("  البرامج والأرشيف" if it is not None and it.extra.get("archive") else "  جدول البرامج")
         self.name.setText(it.name if it else "المعاينة")
-        self.cat.setText(it.cat if it else "اختر قناة من القائمة وتبدأ المعاينة هنا")
+        cat = it.cat if it else "اختر قناة من القائمة وتبدأ المعاينة هنا"
+        vs = it.extra.get("variants", []) if it else []
+        if len(vs) > 1:
+            labels = [core.quality_label(core.claimed_quality(v.name)) or "؟" for v in vs]
+            cat += f"   ·   {len(vs)} نسخ: " + " · ".join(labels)
+        self.cat.setText(cat)
         pm = self.win.images.get(it.logo, 46, 46) if it else None
         self.logo.setPixmap(pm if pm else svg_pixmap("tv", MUTED, 28))
         self.show_epg(it)
@@ -1664,7 +1734,7 @@ class ChannelPicker(QDialog):
         self.view.clicked.connect(self._pick)
         self.view.activated.connect(self._pick)
         lay.addWidget(self.view, 1)
-        order, self.items = win.data.get("live", ([], []))
+        self.items = win.live.items or []
         self.cat.addItem(ALL, None)
         if win.favs:
             self.cat.addItem(FAV, "FAV")
@@ -1759,7 +1829,8 @@ class MVCell(QFrame):
             self.video.msg.setText(self.player.error)
             return
         self.video.msg.setText("جاري الاتصال…")
-        self.player.play(item.url, 0, int(self.win.settings.get("buffer", 1500)))
+        self.player.play(self.win.resolve(item).url, 0, int(self.win.settings.get("buffer", 1500)),
+                         opts=self.win.play_opts())
         self.player.set_volume(self.win.live.controls.vol.value())
         self._update_buttons()
 
@@ -1806,7 +1877,8 @@ class MVCell(QFrame):
                 self.retries += 1
                 self.video.msg.setText(f"انقطع البث — إعادة الاتصال ({self.retries}/3)…")
                 QTimer.singleShot(2000, lambda it=self.item: self.item is it and self.player.play(
-                    it.url, 0, int(self.win.settings.get("buffer", 1500))))
+                    self.win.resolve(it).url, 0, int(self.win.settings.get("buffer", 1500)),
+                    opts=self.win.play_opts()))
             else:
                 self.video.msg.setText("القناة لا تعمل — ممكن اشتراكك ما يسمح بعدد اتصالات أكثر")
 
@@ -2015,6 +2087,26 @@ class AccountPage(QWidget):
         r.addWidget(self.buffer)
         r.addStretch(1)
         c2.addLayout(r)
+        r2 = QHBoxLayout()
+        r2.addWidget(label("صيغة البث المباشر:"))
+        self.fmt = QComboBox()
+        self.fmt.addItem("MPEG-TS (افتراضي)", "ts")
+        self.fmt.addItem("HLS (m3u8)", "m3u8")
+        self.fmt.setCurrentIndex(1 if win.settings.get("live_format") == "m3u8" else 0)
+        self.fmt.currentIndexChanged.connect(self._format)
+        r2.addWidget(self.fmt)
+        r2.addWidget(label("جرّب الثنتين: بعض المزودين يعطون جودة أعلى بوحدة منهم", "dim"))
+        r2.addStretch(1)
+        c2.addLayout(r2)
+        self.cb_merge = QCheckBox("دمج نسخ القناة الوحدة (SD / HD / FHD / 4K) في قناة وحدة وتشغيل الأعلى جودة")
+        self.cb_merge.setChecked(win.settings.get("merge", True))
+        self.cb_merge.toggled.connect(self._merge)
+        c2.addWidget(self.cb_merge)
+        self.cb_up = QCheckBox("تحسين الصورة بكرت الشاشة — Super Resolution (تجريبي: NVIDIA RTX و Intel)")
+        self.cb_up.setChecked(win.settings.get("upscale", False))
+        self.cb_up.toggled.connect(self._upscale)
+        c2.addWidget(self.cb_up)
+        c2.addWidget(label("ملاحظة: التحسين يخلي الصورة أنعم بس ما يحوّل 480 إلى 1080 حقيقي.", "dim"))
         c2.addWidget(label("الاختصارات", "h3"))
         keys = [("F11 / دبل كلك", "ملء الشاشة"), ("Esc", "رجوع"), ("↑ ↓  أو  Page Up/Down", "تغيير القناة"),
                 ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("R", "تسجيل القناة"),
@@ -2041,6 +2133,20 @@ class AccountPage(QWidget):
 
     def _buffer(self):
         self.win.settings["buffer"] = self.buffer.currentData()
+        self.win.save()
+
+    def _format(self):
+        self.win.settings["live_format"] = self.fmt.currentData()
+        self.win.save()
+        self.win.apply_live_format()
+
+    def _merge(self, on):
+        self.win.settings["merge"] = bool(on)
+        self.win.save()
+        self.win.rebuild_live()
+
+    def _upscale(self, on):
+        self.win.settings["upscale"] = bool(on)
         self.win.save()
 
     def refresh_accounts(self):
@@ -2279,6 +2385,12 @@ class MainWindow(QMainWindow):
         self.next_episodes = []
         self.resume_live = None
         self.sleep_end = 0
+        self.quality = dict(self.settings.get("quality", {}))           # measured height per stream
+        self.variant_choice = dict(self.settings.get("variant_choice", {}))
+        self.variant = None          # the copy of the channel that is actually playing
+        self.tried = set()
+        self.group_of = {}
+        self._q_seen = 0
         self.epg = {}
         self.current = None
         self.prev_live = None
@@ -2375,6 +2487,10 @@ class MainWindow(QMainWindow):
         while len(self.positions) > 300:
             self.positions.popitem(last=False)
         self.settings["positions"] = {k: list(v) for k, v in self.positions.items()}
+        if len(self.quality) > 5000:
+            self.quality = dict(list(self.quality.items())[-4000:])
+        self.settings["quality"] = self.quality
+        self.settings["variant_choice"] = self.variant_choice
         try:
             core.save_settings(self.settings)
         except OSError:
@@ -2427,7 +2543,8 @@ class MainWindow(QMainWindow):
     def login(self, acc, startup=False):
         if acc["mode"] == "xtream":
             x = acc["xtream"]
-            client = core.XtreamClient(x["server"], x["username"], x["password"])
+            client = core.XtreamClient(x["server"], x["username"], x["password"],
+                                       self.settings.get("live_format", "ts"))
         else:
             client = core.M3UClient(acc["m3u"])
         if startup:
@@ -2518,7 +2635,140 @@ class MainWindow(QMainWindow):
             page.set_loading(f"تعذر التحميل:\n{err}")
             return
         self.data[kind] = res
-        page.set_data(*res)
+        if kind == "live":
+            self.rebuild_live()
+        else:
+            page.set_data(*res)
+
+    # -------------------------------------------------- quality / channel copies
+    def rebuild_live(self):
+        if "live" not in self.data:
+            return
+        order, items = self.data["live"]
+        if self.settings.get("merge", True):
+            groups = core.merge_variants(items, self.quality)
+            self.group_of = {}
+            for g in groups:
+                for v in g.extra.get("variants", []):
+                    self.group_of[v.key] = g
+                    if v.key in self.favs:          # keep favourites made before merging
+                        self.favs.add(g.key)
+            self.live.set_data(order, groups)
+        else:
+            self.group_of = {}
+            self.live.set_data(order, items)
+
+    def apply_live_format(self):
+        if isinstance(self.client, core.XtreamClient):
+            self.client.live_ext = self.settings.get("live_format", "ts")
+            self.stop_playback()
+            self.data.pop("live", None)
+            self.load_section("live")
+
+    def resolve(self, item, skip=()):
+        """The stream to actually play for a channel (best copy, or the one the user picked)."""
+        vs = item.extra.get("variants")
+        if not vs:
+            return item
+        choice = self.variant_choice.get(item.key)
+        if choice and choice not in skip:
+            for v in vs:
+                if v.key == choice:
+                    return v
+        for v in core.sort_variants(vs, self.quality):
+            if v.key not in skip:
+                return v
+        return vs[0]
+
+    def play_opts(self):
+        opts = []
+        if self.settings.get("upscale") and sys.platform.startswith("win"):
+            opts.append(":d3d11-upscale-mode=super")
+        return opts
+
+    def quality_pills(self, it):
+        """(text, fg, bg) badges for the channel list."""
+        out = []
+        vs = it.extra.get("variants") or [it]
+        best = core.sort_variants(vs, self.quality)[0] if len(vs) > 1 else it
+        real = self.quality.get(best.key, 0)
+        claimed = core.claimed_quality(best.name)
+        if real:
+            bad = claimed and real < claimed * 0.8
+            out.append((f"⚠ {real}p" if bad else f"{real}p", GOLD if bad else "#3ecf8e",
+                        "#2b2716" if bad else "#13291f"))
+        elif claimed:
+            out.append((core.quality_label(claimed), MUTED, SURF2))
+        if len(vs) > 1:
+            out.append((f"{len(vs)} نسخ", "#b9c4ff", "#222a4a"))
+        return out
+
+    def build_quality_menu(self, menu):
+        menu.clear()
+        it = self.current
+        vs = it.extra.get("variants", []) if it else []
+        grp = QActionGroup(menu)
+        choice = self.variant_choice.get(it.key) if it else None
+        a = QAction("تلقائي — الأعلى جودة", menu, checkable=True)
+        a.setChecked(not choice)
+        a.triggered.connect(lambda: self.choose_variant(None))
+        grp.addAction(a)
+        menu.addAction(a)
+        menu.addSeparator()
+        for v in core.sort_variants(vs, self.quality):
+            claimed = core.claimed_quality(v.name)
+            real = self.quality.get(v.key)
+            txt = f"{core.quality_label(claimed) or '؟'}   {v.name}"
+            if real:
+                txt += f"   —   الحقيقي {real}p" + ("  ⚠" if claimed and real < claimed * 0.8 else "  ✓")
+            if self.variant is not None and v.key == self.variant.key:
+                txt += "   ◀ يشتغل الآن"
+            act = QAction(txt, menu, checkable=True)
+            act.setChecked(choice == v.key)
+            act.triggered.connect(lambda _=False, k=v.key: self.choose_variant(k))
+            grp.addAction(act)
+            menu.addAction(act)
+
+    def choose_variant(self, key):
+        if not self.current:
+            return
+        if key:
+            self.variant_choice[self.current.key] = key
+        else:
+            self.variant_choice.pop(self.current.key, None)
+        self.save()
+        self.play(self.current, record=False, record_to=self.recording)
+
+    def _measure(self):
+        if not (self.current and self.current.kind == "live" and self.variant and self.player.ok):
+            return
+        if self.player.mp.get_state() != vlc.State.Playing:
+            return
+        q = self.player.video_info()
+        if not q["h"]:
+            return
+        claimed = core.claimed_quality(self.variant.name)
+        bad = claimed and q["h"] < claimed * 0.8
+        c = self.live.controls
+        c.q_lbl.setObjectName("qbad" if bad else "qok")
+        repolish(c.q_lbl)
+        c.q_lbl.setText((f"⚠ {q['h']}p" if bad else f"{q['h']}p") + (f" · {q['kbps'] / 1000:.1f} Mb" if q["kbps"] else ""))
+        c.q_lbl.setToolTip(f"مكتوب {core.quality_label(claimed)} والبث الحقيقي {q['h']}p" if bad else "الجودة الحقيقية للبث")
+        c.q_lbl.show()
+        if c.btn_q.isVisible():
+            c.btn_q.setText(core.quality_label(claimed) or "الجودة")
+        fps = f" · {q['fps']:.0f}fps" if q["fps"] else ""
+        rate = f" · {q['kbps'] / 1000:.1f} ميجابت" if q["kbps"] else ""
+        txt = f"الجودة الحقيقية: {q['w']}×{q['h']}{fps}{rate}"
+        if bad:
+            txt += f"   ⚠ مكتوب {core.quality_label(claimed)}"
+        self.live.info.qinfo.setText(txt)
+        self.live.info.qinfo.setStyleSheet(f"color:{GOLD};" if bad else "")
+        self._q_seen += 1
+        if self._q_seen == 4 and self.quality.get(self.variant.key) != q["h"]:   # stable for ~2 s: remember
+            self.quality[self.variant.key] = q["h"]
+            self.save()
+            self.live.view.viewport().update()
 
     # -------------------------------------------------- navigation
     def show_section(self, key, load=True):
@@ -2573,11 +2823,15 @@ class MainWindow(QMainWindow):
             page.search.selectAll()
 
     # -------------------------------------------------- playback
-    def play(self, item, start_ms=0, record=True, record_to=None, reconnect=False):
+    def play(self, item, start_ms=0, record=True, record_to=None, reconnect=False, variant=None):
         if self.current and self.current.kind in ("vod", "episode") and self.current is not item:
             self._save_position()
         if not reconnect:
             self.retries = 0
+            self.tried = set()
+        self._q_seen = 0
+        if item.kind == "live" and not item.extra.get("variants") and item.key in self.group_of:
+            item = self.group_of[item.key]      # e.g. typed channel number of one copy -> its group
         if self.recording and not record_to:
             self._recording_saved()
         self.recording = record_to
@@ -2608,7 +2862,11 @@ class MainWindow(QMainWindow):
                 self.vod_return = self.pages.currentWidget()
             self.pages.setCurrentWidget(self.live)
             self.set_theater(True)
-        self.player.play(item.url, start_ms / 1000, int(self.settings.get("buffer", 1500)), record_to)
+        self.variant = variant or (self.resolve(item, self.tried) if item.kind == "live" else item)
+        if item.kind == "live" and self.live.controls.btn_q.isVisible():
+            self.live.controls.btn_q.setText(core.quality_label(core.claimed_quality(self.variant.name)) or "الجودة")
+        self.player.play(self.variant.url, start_ms / 1000, int(self.settings.get("buffer", 1500)), record_to,
+                         self.play_opts())
         if self.player.aspect:
             QTimer.singleShot(800, lambda: self.player.set_aspect(self.player.aspect))
         if self.theater:
@@ -2636,12 +2894,18 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------- catch-up & episodes
     def open_schedule(self, channel):
-        ScheduleDialog(self, channel).exec()
+        v = self.variant if channel is self.current and self.variant is not None else self.resolve(channel)
+        ScheduleDialog(self, v).exec()
 
     def play_catchup(self, channel, prog):
         self.resume_live = channel
         self.vod_return = self.live
-        self.play(self.client.catchup_item(channel, prog))
+        src = channel
+        if channel.extra.get("variants"):  # a merged group has no stream id of its own
+            src = self.variant if channel is self.current and self.variant is not None else self.resolve(channel)
+            if not src.extra.get("archive"):
+                src = next((v for v in channel.extra["variants"] if v.extra.get("archive")), src)
+        self.play(self.client.catchup_item(src, prog))
 
     def next_episode(self):
         if self.current and self.current.kind == "episode" and self.next_episodes:
@@ -2726,6 +2990,7 @@ class MainWindow(QMainWindow):
         if self.client_kind() != "xtream" or item.key in self.epg:
             return
         client = self.client
+        target = self.resolve(item)
 
         def done(res, err, it=item):
             self.epg[it.key] = res or []
@@ -2733,7 +2998,7 @@ class MainWindow(QMainWindow):
                 self.live.info.show_epg(it)
                 self._update_sub()
             self.live.view.viewport().update()
-        run_async(lambda: client.short_epg(item), done)
+        run_async(lambda: client.short_epg(target), done)
 
     def _update_sub(self):
         it = self.current
@@ -2812,11 +3077,23 @@ class MainWindow(QMainWindow):
         elif st == "paused":
             self.live.controls.set_playing(False)
         elif st in ("error", "ended") and self.current and self.current.kind == "live":
-            if self.retries < 3:  # the stream dropped: reconnect automatically
+            vs = self.current.extra.get("variants", [])
+            if self.variant is not None:
+                self.tried.add(self.variant.key)
+            nxt = self.resolve(self.current, self.tried) if vs else None
+            if nxt is not None and nxt.key not in self.tried:   # this copy failed: switch to the next one
+                lbl = core.quality_label(core.claimed_quality(nxt.name)) or nxt.name
+                msg.setText(f"النسخة ما اشتغلت — جاري تجربة نسخة {lbl}…")
+                self.live.controls.sub.setText(f"تجربة نسخة {lbl}…")
+                cur = self.current
+                QTimer.singleShot(600, lambda: self.current is cur and self.play(
+                    cur, record=False, record_to=self.recording, reconnect=True, variant=nxt))
+            elif self.retries < 3:  # the stream dropped: reconnect automatically
                 self.retries += 1
                 msg.setText(f"انقطع البث — إعادة الاتصال ({self.retries}/3)…")
                 self.live.controls.sub.setText(f"إعادة الاتصال ({self.retries}/3)…")
                 cur = self.current
+                self.tried = set()
                 QTimer.singleShot(2000, lambda: self.current is cur and self.play(
                     cur, record=False, record_to=self.recording, reconnect=True))
             else:
@@ -2841,6 +3118,7 @@ class MainWindow(QMainWindow):
                 self._update_sub()
 
     def _on_tick(self):
+        self._measure()
         if self.recording:
             self.live.controls.rec_tag.setText(f"● تسجيل {fmt_ms((time.time() - self.rec_started) * 1000)}")
         if self.current and self.current.kind != "live" and self.player.ok:

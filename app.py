@@ -31,7 +31,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, Q
     QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontDatabase
 from PySide6.QtWidgets import QWidgetAction
 from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, \
     QHBoxLayout, QCheckBox, QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, \
@@ -42,10 +42,13 @@ import iptv_core as core
 APP_NAME = "LiteIPTV"
 
 # ------------------------------------------------------------------ theme
-BG, SURF, SURF2, LINE = "#0b0d12", "#151820", "#1d212d", "#272c3a"
-TXT, MUTED, DIM = "#f5f6fa", "#a0a8bc", "#858da3"    # secondary text a step brighter for readability
-ACC, ACC2, RED, GOLD = "#7088ff", "#8b5cf6", "#ff4757", "#ffb547"
-ACCF, REDF = "#4f63e8", "#d92d3c"     # darker fills under white text (contrast ≥ 4.5:1)
+# "Signal" identity: charcoal ground, ONE signal orange for what matters now (live, quality, the main action),
+# a cool blue only for "quality verified". Text on orange is always dark (white on it would be 2.8:1).
+BG, SURF, SURF2, LINE = "#0e0f11", "#16181c", "#1e2126", "#2a2e35"
+TXT, MUTED, DIM = "#f2f2ef", "#a3a8b0", "#8a9099"
+ACC, ON_ACC, BLUE, RED, GOLD = "#ff6b3d", "#0e0f11", "#7cc4ff", "#ff5c5c", "#ffb547"
+REDF = "#d92d3c"      # recording tag (white text, 4.8:1)
+FONT_UI, FONT_NUM = "IBM Plex Sans Arabic", "IBM Plex Mono"
 
 ALL, FAV, RECENT, CONTINUE = "الكل", "المفضلة", "آخر المشاهدات", "متابعة المشاهدة"
 
@@ -56,68 +59,69 @@ QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding
 #nav {{ background: {SURF}; border-left: 1px solid {LINE}; }}
 QToolButton#navbtn {{ border: none; border-radius: 14px; padding: 9px 2px 7px 2px; color: {MUTED}; font-size: 9pt; }}
 QToolButton#navbtn:hover {{ background: {SURF2}; color: {TXT}; }}
-QToolButton#navbtn:checked {{ background: rgba(91,124,250,0.16); color: white; font-weight: 600; }}
+QToolButton#navbtn:checked {{ background: rgba(255,107,61,0.12); color: {ACC}; font-weight: 600; }}
 #panel, #card {{ background: {SURF}; border-radius: 16px; }}
 QLabel#h1 {{ font-size: 19pt; font-weight: 800; color: white; }}
 QLabel#h2 {{ font-size: 12pt; font-weight: 700; color: white; }}
 QLabel#h3 {{ font-size: 10.5pt; font-weight: 700; color: white; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#dim {{ color: {DIM}; font-size: 9pt; }}
-QLabel#live {{ background: {REDF}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
+QLabel#live {{ background: {ACC}; color: {ON_ACC}; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
 QLabel#badge {{ background: {SURF2}; color: {MUTED}; border-radius: 8px; padding: 3px 10px; font-size: 9pt; }}
 QLabel#error {{ color: {RED}; }}
 QLineEdit {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 12px;
-    selection-background-color: {ACCF}; }}
+    selection-background-color: {ACC}; selection-color: {ON_ACC}; }}
 QLineEdit:focus {{ border-color: {ACC}; }}
 QListView {{ background: transparent; border: none; }}
 QPushButton {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 18px; }}
-QPushButton:hover {{ background: #232838; border-color: #30364a; }}
+QPushButton:hover {{ background: #25292f; border-color: #3a3f47; }}
 QPushButton:disabled {{ color: {DIM}; }}
-QPushButton#primary {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7547e0, stop:1 {ACCF});
-    border: none; color: white; font-weight: 700; padding: 10px 24px; }}
-QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8152ef, stop:1 #586cf0); }}
+QPushButton#primary {{ background: {ACC}; border: none; color: {ON_ACC}; font-weight: 700; padding: 10px 24px; }}
+QPushButton#primary:hover {{ background: #ff8457; }}
 QPushButton#primary:disabled {{ background: {SURF2}; color: {MUTED}; }}
 QPushButton#ghost {{ background: transparent; border: none; padding: 7px; border-radius: 10px; }}
 QPushButton#ghost:hover {{ background: {SURF2}; }}
+QPushButton#playbtn {{ background: {ACC}; border: none; border-radius: 10px; padding: 0; }}
+QPushButton#playbtn:hover {{ background: #ff8457; }}
 QPushButton#chip {{ border-radius: 15px; padding: 6px 16px; background: {SURF2}; }}
-QPushButton#chip:checked {{ background: {ACCF}; border-color: {ACCF}; color: white; font-weight: 600; }}
+QPushButton#chip:checked {{ background: rgba(255,107,61,0.12); border-color: {ACC}; color: {ACC}; font-weight: 600; }}
 QPushButton#seg {{ border-radius: 10px; padding: 8px 14px; background: transparent; border: none; color: {MUTED}; }}
-QPushButton#seg:checked {{ background: {ACCF}; color: white; font-weight: 600; }}
+QPushButton#seg:checked {{ background: {ACC}; color: {ON_ACC}; font-weight: 700; }}
 #segbox {{ background: {SURF2}; border-radius: 12px; }}
 QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {ACC}; border-radius: 2px; }}
 QSlider::add-page:horizontal {{ background: {LINE}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: white; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 4px 1px; }}
-QScrollBar::handle:vertical {{ background: #2a3040; border-radius: 3px; min-height: 36px; }}
-QScrollBar::handle:vertical:hover {{ background: #3b4359; }}
+QScrollBar::handle:vertical {{ background: #30343c; border-radius: 3px; min-height: 36px; }}
+QScrollBar::handle:vertical:hover {{ background: #454a53; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QScrollBar:horizontal {{ height: 0; }}
 QSplitter::handle {{ background: transparent; }}
-QSplitter::handle:hover {{ background: rgba(91,124,250,0.35); border-radius: 3px; }}
+QSplitter::handle:hover {{ background: rgba(255,107,61,0.35); border-radius: 3px; }}
 QProgressBar {{ background: {LINE}; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }}
 QProgressBar::chunk {{ background: {ACC}; border-radius: 2px; }}
 QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 12px 7px 30px; }}
 QComboBox:hover {{ border-color: {ACC}; }}
-QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACCF}; }}
+QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACC}; selection-color: {ON_ACC}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
 #controls {{ background: {SURF}; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }}
 QMenu {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px; }}
 QMenu::item {{ padding: 7px 48px 7px 24px; border-radius: 7px; }}   /* RTL: the 48px side is where the sub-menu arrow sits */
-QMenu::item:selected {{ background: {ACCF}; color: white; }}
+QMenu::item:selected {{ background: {SURF}; color: {ACC}; }}
 QMenu::item:disabled {{ color: {DIM}; }}
 QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
 QMenu::indicator {{ width: 14px; height: 14px; }}
 QDialog {{ background: {SURF}; }}
 QScrollArea, #scrollinner {{ background: {BG}; border: none; }}
 QCheckBox {{ spacing: 10px; }}
-QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a4157; background: {SURF2}; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a3f47; background: {SURF2}; }}
 QCheckBox::indicator:checked {{ background: {ACC}; border-color: {ACC}; }}
-QPushButton#qnone, QPushButton#qok, QPushButton#qbad {{ border: none; border-radius: 6px; padding: 1px 8px; font-size: 8.5pt; font-weight: 700; min-height: 0; }}
-QPushButton#qnone {{ background: {SURF2}; color: {MUTED}; }}
-QPushButton#qok {{ background: rgba(62,207,142,0.14); color: #3ecf8e; }}
-QPushButton#qbad {{ background: rgba(255,181,71,0.16); color: {GOLD}; }}
+QPushButton#qnone, QPushButton#qok, QPushButton#qbad {{ border: 1px solid {LINE}; border-radius: 7px; padding: 3px 10px; font-size: 8.5pt; font-weight: 600; min-height: 20px; background: {SURF2}; }}
+QPushButton#qnone {{ color: {MUTED}; }}
+QPushButton#qok {{ color: {TXT}; }}
+QPushButton#qbad {{ color: {ACC}; border-color: {ACC}; }}
 QPushButton#qnone:hover, QPushButton#qok:hover, QPushButton#qbad:hover {{ background: {LINE}; }}
 QPushButton:focus {{ outline: none; }}
 QListView:focus {{ border: none; }}
@@ -125,7 +129,7 @@ QListView:focus {{ border: none; }}
 #mvcell[active="true"] {{ border-color: {ACC}; }}
 #mvhead {{ background: {SURF}; border-top-left-radius: 10px; border-top-right-radius: 10px; }}
 QLabel#rec {{ background: {REDF}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
-#loginbg {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #10131c, stop:0.6 #0c0e13, stop:1 #171035); }}
+#loginbg {{ background: {BG}; }}
 #logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
 """
 
@@ -138,21 +142,30 @@ def px(v):
     return int(round(v * UI["scale"]))
 
 
-def _arrow_file():
-    """Drop-down chevron for combo boxes (style sheets need a file)."""
+def _svg_file(name, color, path_d):
+    """Small icon files for style sheets (they need a file, not a pixmap)."""
     import tempfile
-    path = os.path.join(tempfile.gettempdir(), "LiteIPTV_chevron.svg")
+    path = os.path.join(tempfile.gettempdir(), f"LiteIPTV_{name}.svg")
     try:
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{MUTED}" '
-                    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>')
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+                    f'stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="{path_d}"/></svg>')
     except OSError:
         return ""
     return path.replace("\\", "/")
 
 
+def _arrow_file():
+    return _svg_file("chevron", MUTED, "M6 9l6 6 6-6")
+
+
 def make_qss(scale):
     qss = re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * scale:.1f}pt", _QSS_T)
+    check = _svg_file("check", ON_ACC, "M5 12.5l4.5 4.5L19 7.5")
+    if check:
+        qss += f"\nQCheckBox::indicator:checked {{ image: url({check}); }}"
+    qss += (f"\nQPushButton#qnone, QPushButton#qok, QPushButton#qbad {{ font-family: '{FONT_NUM}'; }}"
+            f"\nQLabel#num {{ font-family: '{FONT_NUM}'; }}")
     arrow = _arrow_file()
     if arrow:
         qss += (f"\nQComboBox::down-arrow {{ image: url({arrow}); width: 14px; height: 14px; }}"
@@ -218,6 +231,48 @@ def svg_pixmap(name, color, size):
     QSvgRenderer(QByteArray(svg.encode())).render(p)
     p.end()
     pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+def signal_pixmap(bars, color, size=16, off="#3a3f47"):
+    """The identity's mark: four rising bars, `bars` of them lit (quality: 4K=4, 1080=3, 720=2, less=1)."""
+    dpr = QApplication.instance().devicePixelRatio()
+    w, h = size * 18 / 16, size
+    pm = QPixmap(int(w * dpr), int(h * dpr))
+    pm.fill(Qt.transparent)
+    pm.setDevicePixelRatio(dpr)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    bw = w / 6
+    for i in range(4):
+        bh = h * (0.4 + 0.2 * i)
+        p.setBrush(QColor(color if i < bars else off))
+        p.drawRoundedRect(QRectF(i * (w - bw) / 3, h - bh, bw, bh), bw / 3, bw / 3)
+    p.end()
+    return pm
+
+
+def bars_for(height):
+    return 4 if height >= 1800 else 3 if height >= 1000 else 2 if height >= 700 else 1
+
+
+def brand_pixmap(size):
+    """App logo: three dark signal bars on a rounded orange square."""
+    dpr = QApplication.instance().devicePixelRatio()
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.fill(Qt.transparent)
+    pm.setDevicePixelRatio(dpr)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(ACC))
+    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.25, size * 0.25)
+    p.setBrush(QColor(ON_ACC))
+    u = size / 26
+    for x, y, hh in ((3, 15, 7), (9.5, 10, 12), (16, 4, 18)):
+        p.drawRoundedRect(QRectF((x + 1) * u, (y + 0.5) * u, 4 * u, hh * u), 1.5 * u, 1.5 * u)
+    p.end()
     return pm
 
 
@@ -496,13 +551,13 @@ class CategoryDelegate(QStyledItemDelegate):
         r = opt.rect.adjusted(6, 2, -6, -2)
         sel = bool(opt.state & QStyle.State_Selected)
         if sel:
-            _rounded(p, r, 11, "#252f58")
+            _rounded(p, r, 11, SURF2)
         elif opt.state & QStyle.State_MouseOver:
             _rounded(p, r, 11, SURF2)
         box = _Box(r, opt.direction == Qt.RightToLeft)
         x = 12
         if special:
-            col = GOLD if special == "FAV" else ("#ffffff" if sel else MUTED)
+            col = GOLD if special == "FAV" else (ACC if sel else MUTED)
             p.drawPixmap(box(x, (r.height() - 16) // 2, 16, 16), svg_pixmap(self.ICON[special], col, 16))
             x += 26
         f = _font(opt.font, bold=sel)
@@ -514,9 +569,10 @@ class CategoryDelegate(QStyledItemDelegate):
         p.drawText(box(x, 0, tw, r.height()), box.lead() | Qt.AlignVCenter,
                    elide(QFontMetrics(f), name, tw))
         br = box(r.width() - cw - 8, (r.height() - 20) // 2, cw, 20)
-        _rounded(p, br, 10, ACCF if sel else SURF2)
+        if not sel:
+            _rounded(p, br, 10, SURF2)
         p.setFont(small)
-        p.setPen(QColor("white" if sel else MUTED))
+        p.setPen(QColor(ACC if sel else MUTED))
         p.drawText(br, Qt.AlignCenter, str(count))
         p.restore()
 
@@ -536,9 +592,9 @@ class ChannelDelegate(QStyledItemDelegate):
         r = opt.rect.adjusted(6, 2, -6, -2)
         playing = self.win.current is not None and self.win.current.key == it.key
         if playing:
-            _rounded(p, r, 12, "#222a4a")
+            _rounded(p, r, 12, SURF2)
         elif opt.state & QStyle.State_Selected:
-            _rounded(p, r, 12, "#1f2433")
+            _rounded(p, r, 12, "#1a1d22")
         elif opt.state & QStyle.State_MouseOver:
             _rounded(p, r, 12, SURF2)
         box = _Box(r, opt.direction == Qt.RightToLeft)
@@ -559,7 +615,7 @@ class ChannelDelegate(QStyledItemDelegate):
             p.drawText(box(6, 0, 36, r.height()), Qt.AlignCenter, str(it.num or ""))
 
         lr = box(46, (r.height() - 40) // 2, 40, 40)
-        _rounded(p, lr, 10, "#0f1218")
+        _rounded(p, lr, 10, SURF2 if not playing else "#2a2e35")
         pm = self.win.images.get(it.logo, 34, 34)
         if pm:
             sz = pm.deviceIndependentSize()
@@ -580,6 +636,7 @@ class ChannelDelegate(QStyledItemDelegate):
             p.drawPixmap(box(r.width() - tx - 15, (r.height() - 15) // 2, 15, 15), svg_pixmap("archive", DIM, 15))
             tx += 21
         pill = _font(opt.font, 0.78, True)
+        pill.setFamily(FONT_NUM)
         p.setFont(pill)
         fm = QFontMetrics(pill)
         pills = self.win.quality_pills(it)
@@ -634,10 +691,7 @@ class PosterDelegate(QStyledItemDelegate):
             sz = pm.deviceIndependentSize()
             p.drawPixmap(int(pr.center().x() - sz.width() / 2), int(pr.center().y() - sz.height() / 2), pm)
         else:
-            g = QLinearGradient(pr.topLeft(), pr.bottomRight())
-            g.setColorAt(0, QColor("#252c44"))
-            g.setColorAt(1, QColor("#161a24"))
-            p.fillRect(pr, g)
+            p.fillRect(pr, QColor(SURF2))       # no poster: flat surface, the title carries it
             p.setFont(_font(opt.font, 1.05, True))
             p.setPen(QColor(MUTED))
             p.drawText(pr.adjusted(12, 12, -12, -12), Qt.AlignCenter | Qt.TextWordWrap, it.name)
@@ -696,10 +750,10 @@ class EpisodeDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         r = opt.rect.adjusted(0, 3, -6, -3)
-        _rounded(p, r, 12, "#232838" if opt.state & QStyle.State_MouseOver else SURF2)
+        _rounded(p, r, 12, "#25292f" if opt.state & QStyle.State_MouseOver else SURF2)
         box = _Box(r, opt.direction == Qt.RightToLeft)
         nr = box(12, (r.height() - 38) // 2, 38, 38)
-        _rounded(p, nr, 19, "#2a3150")
+        _rounded(p, nr, 19, LINE)
         bold = _font(opt.font, bold=True)
         p.setFont(bold)
         p.setPen(QColor("white"))
@@ -1385,7 +1439,9 @@ class ControlBar(QFrame):
         lay.setSpacing(4)
 
         # right (start): playback
-        self.btn_play = ghost("pause", "تشغيل / إيقاف مؤقت (مسافة)", 22)
+        self.btn_play = ghost("pause", "تشغيل / إيقاف مؤقت (مسافة)", 20, ON_ACC)
+        self.btn_play.setObjectName("playbtn")
+        self.btn_play.setFixedSize(px(42), px(42))
         self.btn_play.clicked.connect(win.toggle_pause)
         self.btn_up = ghost("up", "القناة السابقة (Page Up)")
         self.btn_up.clicked.connect(lambda: win.step(-1))
@@ -1529,6 +1585,14 @@ class ControlBar(QFrame):
         self._q = (short, long_ or short)
         self.q_lbl.setObjectName({"ok": "qok", "bad": "qbad"}.get(state, "qnone"))
         repolish(self.q_lbl)
+        m = re.search(r"(\d{3,4})p", short or "")
+        h = int(m.group(1)) if m else {"8K": 4320, "4K": 2160, "FHD": 1080, "HD": 720, "SD": 480}.get((short or "").strip(), 0)
+        if h:      # the identity's signal bars: how many = real quality, blue = as promised, orange = less
+            col = {"ok": BLUE, "bad": ACC}.get(state, DIM)
+            self.q_lbl.setIcon(QIcon(signal_pixmap(bars_for(h), col, px(13))))
+            self.q_lbl.setIconSize(QSize(int(px(13) * 18 / 16), px(13)))
+        else:
+            self.q_lbl.setIcon(QIcon())
         self.q_lbl.setToolTip((tip + "\n" if tip else "") + "اضغط لمعلومات البث واختيار النسخة")
         self._badge_text()
         self.q_lbl.setVisible(self.item is not None and self.item.kind == "live" and self.mode != "compact"
@@ -1536,7 +1600,8 @@ class ControlBar(QFrame):
 
     def _badge_text(self):
         short, long_ = getattr(self, "_q", ("", ""))
-        self.q_lbl.setText(long_ if self.mode == "wide" else short)
+        t = long_ if self.mode == "wide" else short
+        self.q_lbl.setText(("  " + t) if t and not self.q_lbl.icon().isNull() else t)   # room between bars and text
 
     # ---- state
     def set_mode(self, item):
@@ -1558,7 +1623,7 @@ class ControlBar(QFrame):
         self.win.live.info.update_fav(item)
 
     def set_playing(self, playing):
-        self.btn_play.setIcon(icon("pause" if playing else "play", TXT, size=22))
+        self.btn_play.setIcon(icon("pause" if playing else "play", ON_ACC, size=20))
 
     def update_time(self, cur, length):
         if not self.seek.isSliderDown():
@@ -1588,7 +1653,7 @@ class InfoCard(QFrame):
         self.logo = QLabel()
         self.logo.setFixedSize(px(44), px(44))
         self.logo.setAlignment(Qt.AlignCenter)
-        self.logo.setStyleSheet("background:#0f1218; border-radius:12px;")
+        self.logo.setStyleSheet(f"background:{SURF2}; border-radius:12px;")
         top.addWidget(self.logo)
         tv = QVBoxLayout()
         tv.setSpacing(0)
@@ -1747,7 +1812,7 @@ class DetailPage(QWidget):
         self.meta.setSpacing(8)
         col.addLayout(self.meta)
         self.plot = label("", wrap=True)
-        self.plot.setStyleSheet(f"color:#c9cedb; font-size:{10.5 * UI['scale']:.1f}pt;")
+        self.plot.setStyleSheet(f"color:#c9ccd1; font-size:{10.5 * UI['scale']:.1f}pt;")
         self.plot.setMaximumWidth(860)
         col.addWidget(self.plot)
         self.credits = label("", "muted", wrap=True)
@@ -1757,7 +1822,7 @@ class DetailPage(QWidget):
         btns.setSpacing(10)
         self.btn_resume = QPushButton()
         self.btn_resume.setObjectName("primary")
-        self.btn_resume.setIcon(icon("play", "#ffffff", size=18))
+        self.btn_resume.setIcon(icon("play", ON_ACC, size=18))
         self.btn_resume.clicked.connect(lambda: self._play(resume=True))
         self.btn_play = QPushButton()
         self.btn_play.setIcon(icon("play", "#ffffff", size=18))
@@ -1803,9 +1868,9 @@ class DetailPage(QWidget):
             p.drawPixmap(int((self.width() - sz.width()) / 2), int((self.height() - sz.height()) / 2), pm)
             p.setOpacity(1)
             g = QLinearGradient(0, 0, 0, self.height())
-            g.setColorAt(0, QColor(12, 14, 19, 110))
-            g.setColorAt(0.7, QColor(12, 14, 19, 245))
-            g.setColorAt(1, QColor(12, 14, 19, 255))
+            g.setColorAt(0, QColor(14, 15, 17, 110))
+            g.setColorAt(0.7, QColor(14, 15, 17, 245))
+            g.setColorAt(1, QColor(14, 15, 17, 255))
             p.fillRect(self.rect(), g)
 
     def open(self, item):
@@ -1926,9 +1991,11 @@ class DetailPage(QWidget):
             self.btn_resume.setText(f"  استكمال من {fmt_ms(pos[0])}")
             self.btn_play.setObjectName("")
             self.btn_play.setText("  من البداية")
+            self.btn_play.setIcon(icon("play", TXT, size=18))
         else:
             self.btn_play.setObjectName("primary")
             self.btn_play.setText("  تشغيل")
+            self.btn_play.setIcon(icon("play", ON_ACC, size=18))
         repolish(self.btn_play)
         fav = it.key in self.win.favs
         self.btn_fav.setIcon(icon("starf" if fav else "star", GOLD if fav else TXT, size=18))
@@ -1991,9 +2058,9 @@ class ScheduleDelegate(QStyledItemDelegate):
         past = row["stop"] <= now
         playable = past and row.get("archive") and self.can_archive
         if live:
-            _rounded(p, r, 11, "#2a1c26")
+            _rounded(p, r, 11, "#2a1d18")
         elif playable and opt.state & QStyle.State_MouseOver:
-            _rounded(p, r, 11, "#232838")
+            _rounded(p, r, 11, "#25292f")
         elif opt.state & QStyle.State_MouseOver:
             _rounded(p, r, 11, SURF2)
         b = _Box(r, opt.direction == Qt.RightToLeft)
@@ -2003,7 +2070,7 @@ class ScheduleDelegate(QStyledItemDelegate):
         times = f"\u200f{hhmm(row['start'])} – {hhmm(row['stop'])}"
         tcol = QFontMetrics(tf).horizontalAdvance(times) + 6          # time column follows the font size
         p.drawText(b(12, 0, tcol, r.height()), b.lead() | Qt.AlignVCenter, times)
-        tag, col = (("مباشر الآن", REDF) if live else ("▶  إعادة", ACCF) if playable else ("", None))
+        tag, col = (("مباشر الآن", ACC) if live else ("▶  إعادة", SURF2) if playable else ("", None))
         tagw = QFontMetrics(_font(opt.font, 0.85, True)).horizontalAdvance(tag) + 18 if tag else 0
         bold = _font(opt.font, bold=True)
         x0 = 12 + tcol + 16
@@ -2018,7 +2085,7 @@ class ScheduleDelegate(QStyledItemDelegate):
             tw2 = QFontMetrics(small).horizontalAdvance(tag) + 18
             tr = b(r.width() - tw2 - 10, (r.height() - 22) // 2, tw2, 22)
             _rounded(p, tr, 8, col)
-            p.setPen(QColor("white"))
+            p.setPen(QColor(ON_ACC if live else ACC))
             p.drawText(tr, Qt.AlignCenter, tag)
         p.restore()
 
@@ -2628,7 +2695,7 @@ class LoginPage(QWidget):
         cl.setContentsMargins(36, 32, 36, 32)
         cl.setSpacing(12)
         logo = QLabel()
-        logo.setPixmap(svg_pixmap("live", ACC, 46))
+        logo.setPixmap(brand_pixmap(56))
         logo.setAlignment(Qt.AlignCenter)
         cl.addWidget(logo)
         t = label(APP_NAME, "h1")
@@ -2822,7 +2889,7 @@ class MainWindow(QMainWindow):
         nl.setContentsMargins(9, 18, 9, 16)
         nl.setSpacing(6)
         brand = QLabel()
-        brand.setPixmap(svg_pixmap("live", ACC, 32))
+        brand.setPixmap(brand_pixmap(40))
         brand.setAlignment(Qt.AlignCenter)
         nl.addWidget(brand)
         nl.addSpacing(20)
@@ -2870,7 +2937,7 @@ class MainWindow(QMainWindow):
         b = QToolButton()
         b.setObjectName("navbtn")
         b.setText(text)
-        b.setIcon(icon(ic, MUTED, "#ffffff", 24))
+        b.setIcon(icon(ic, MUTED, ACC, 24))
         b.setIconSize(QSize(24, 24))
         b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         b.setCheckable(True)
@@ -3103,17 +3170,16 @@ class MainWindow(QMainWindow):
         claimed = core.claimed_of(best)
         if real:
             bad = claimed and real < claimed * 0.8
-            out.append((f"⚠ {real}p" if bad else f"{real}p", GOLD if bad else "#3ecf8e",
-                        "#2b2716" if bad else "#13291f"))
+            out.append((f"{real}p", ACC if bad else BLUE, "#2e1d17" if bad else "#15232f"))
         elif claimed:
             out.append((core.quality_label(claimed), MUTED, SURF2))
         if len(vs) > 1:
-            out.append((f"×{len(vs)}", "#b9c4ff", "#222a4a"))
+            out.append((f"×{len(vs)}", MUTED, SURF2))
         return out
 
     def stability(self):
         n = len([t for t in getattr(self, "buf_events", []) if time.time() - t < 120])
-        return ("ممتاز", "#3ecf8e") if n == 0 else ("متوسط", GOLD) if n <= 2 else ("ضعيف", RED)
+        return ("ممتاز", BLUE) if n == 0 else ("متوسط", GOLD) if n <= 2 else ("ضعيف", RED)
 
     def build_quality_menu(self, menu):
         menu.clear()
@@ -3199,7 +3265,7 @@ class MainWindow(QMainWindow):
         self.last_q = dict(q, claimed=claimed, bad=bad)
         rate = f" · {q['kbps'] / 1000:.1f} Mb" if q["kbps"] else ""
         if bad:
-            self.live.controls.set_quality(f"⚠ {q['h']}p", f"⚠ {q['h']}p · أقل من المعلن", "bad",
+            self.live.controls.set_quality(f"{q['h']}p", f"{q['h']}p · أقل من المعلن", "bad",
                                            f"مكتوب {core.quality_label(claimed)} والبث الحقيقي {q['h']}p")
         else:
             self.live.controls.set_quality(f"{q['h']}p", f"{q['h']}p{rate}", "ok", "الجودة الحقيقية للبث")
@@ -3669,6 +3735,15 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+def load_fonts():
+    """The identity's typefaces (IBM Plex Sans Arabic + Plex Mono, OFL) ship in fonts/ next to the code."""
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+    if os.path.isdir(d):
+        for fn in sorted(os.listdir(d)):
+            if fn.lower().endswith((".ttf", ".otf")):
+                QFontDatabase.addApplicationFont(os.path.join(d, fn))
+
+
 def apply_scale(app, scale):
     try:
         scale = min(1.8, max(0.8, float(scale)))
@@ -3676,7 +3751,7 @@ def apply_scale(app, scale):
         scale = 1.15
     UI["scale"] = scale
     f = QFont()
-    f.setFamilies(["Segoe UI", "Noto Sans Arabic", "Noto Sans", "Tahoma"])
+    f.setFamilies([FONT_UI, "Segoe UI", "Noto Sans Arabic", "Noto Sans", "Tahoma"])
     f.setPointSizeF(10 * scale)
     app.setFont(f)
     app.setStyleSheet(make_qss(scale))
@@ -3693,6 +3768,8 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setLayoutDirection(Qt.RightToLeft)
     app.setStyle("Fusion")
+    load_fonts()
+    app.setWindowIcon(QIcon(brand_pixmap(64)))
     apply_scale(app, core.load_settings().get("ui_scale", 1.15))
     w = MainWindow()
     w.show()

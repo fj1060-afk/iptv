@@ -5,7 +5,7 @@ set VLC_VERSION=3.0.21
 cd /d "%~dp0"
 
 python -m pip install --upgrade pyinstaller -r requirements.txt || goto :err
-python -m PyInstaller --noconfirm --windowed --name LiteIPTV app.py || goto :err
+python -m PyInstaller --noconfirm --windowed --name LiteIPTV --add-data "fonts;fonts" app.py || goto :err
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop';" ^

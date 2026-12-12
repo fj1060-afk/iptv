@@ -1,13 +1,14 @@
 """LiteIPTV - مشغل IPTV خفيف لويندوز (Xtream Codes / M3U)."""
+import datetime
+import functools
+import hashlib
 import os
 import sys
 import threading
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+import time
+from collections import OrderedDict
 
-import iptv_core as core
-
-# ---- لو كانت مكتبة VLC مرفقة مع البرنامج (نسخة مستقلة) نستخدمها ----
+# ---- لو مكتبة VLC مرفقة مع البرنامج (النسخة المستقلة) نستخدمها ----
 _HERE = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
 _BUNDLED_VLC = os.path.join(_HERE, "vlc")
 if os.path.isfile(os.path.join(_BUNDLED_VLC, "libvlc.dll")):
@@ -21,432 +22,2089 @@ try:
 except Exception:  # noqa: BLE001
     vlc = None
 
-FAV = "★ المفضلة"
-ALL = "• كل القنوات"
+from PySide6.QtCore import QAbstractListModel, QByteArray, QEvent, QModelIndex, QObject, QPoint, QRect, QRectF, \
+    QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QLinearGradient, \
+    QPainter, QPainterPath, QPixmap, QShortcut
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, \
+    QLineEdit, QListView, QMainWindow, QProgressBar, QPushButton, QSizePolicy, QSlider, QSplitter, QStackedWidget, \
+    QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 
-BG = "#16181d"
-PANEL = "#1f2229"
-FG = "#e6e6e6"
-MUTED = "#8a8f98"
-ACCENT = "#4f8cff"
-FONT = ("Segoe UI", 10)
+import iptv_core as core
+
+APP_NAME = "LiteIPTV"
+
+# ------------------------------------------------------------------ theme
+BG, SURF, SURF2, LINE = "#0c0e13", "#14171f", "#1b1f2a", "#252a37"
+TXT, MUTED, DIM = "#eceef4", "#8b93a7", "#5d6578"
+ACC, ACC2, RED, GOLD = "#5b7cfa", "#8b5cf6", "#ff4d5e", "#f5c451"
+
+ALL, FAV, RECENT, CONTINUE = "الكل", "المفضلة", "آخر المشاهدات", "متابعة المشاهدة"
+
+QSS = f"""
+* {{ color: {TXT}; font-size: 10pt; outline: 0; }}
+QMainWindow, #shell, #pages {{ background: {BG}; }}
+QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding: 4px 8px; }}
+#nav {{ background: {SURF}; border-left: 1px solid {LINE}; }}
+QToolButton#navbtn {{ border: none; border-radius: 14px; padding: 9px 2px 7px 2px; color: {MUTED}; font-size: 9pt; }}
+QToolButton#navbtn:hover {{ background: {SURF2}; color: {TXT}; }}
+QToolButton#navbtn:checked {{ background: rgba(91,124,250,0.16); color: white; font-weight: 600; }}
+#panel, #card {{ background: {SURF}; border-radius: 16px; }}
+QLabel#h1 {{ font-size: 19pt; font-weight: 800; color: white; }}
+QLabel#h2 {{ font-size: 12pt; font-weight: 700; color: white; }}
+QLabel#h3 {{ font-size: 10.5pt; font-weight: 700; color: white; }}
+QLabel#muted {{ color: {MUTED}; }}
+QLabel#dim {{ color: {DIM}; font-size: 9pt; }}
+QLabel#live {{ background: {RED}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
+QLabel#badge {{ background: {SURF2}; color: {MUTED}; border-radius: 8px; padding: 3px 10px; font-size: 9pt; }}
+QLabel#error {{ color: {RED}; }}
+QLineEdit {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 12px;
+    selection-background-color: {ACC}; }}
+QLineEdit:focus {{ border-color: {ACC}; }}
+QListView {{ background: transparent; border: none; }}
+QPushButton {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 18px; }}
+QPushButton:hover {{ background: #232838; border-color: #30364a; }}
+QPushButton:disabled {{ color: {DIM}; }}
+QPushButton#primary {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACC2}, stop:1 {ACC});
+    border: none; color: white; font-weight: 700; padding: 10px 24px; }}
+QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #9a70ff, stop:1 #6f8dff); }}
+QPushButton#primary:disabled {{ background: {SURF2}; color: {MUTED}; }}
+QPushButton#ghost {{ background: transparent; border: none; padding: 7px; border-radius: 10px; }}
+QPushButton#ghost:hover {{ background: {SURF2}; }}
+QPushButton#chip {{ border-radius: 15px; padding: 6px 16px; background: {SURF2}; }}
+QPushButton#chip:checked {{ background: {ACC}; border-color: {ACC}; color: white; font-weight: 600; }}
+QPushButton#seg {{ border-radius: 10px; padding: 8px 14px; background: transparent; border: none; color: {MUTED}; }}
+QPushButton#seg:checked {{ background: {ACC}; color: white; font-weight: 600; }}
+#segbox {{ background: {SURF2}; border-radius: 12px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {ACC}; border-radius: 2px; }}
+QSlider::add-page:horizontal {{ background: {LINE}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: white; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }}
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 4px 1px; }}
+QScrollBar::handle:vertical {{ background: #2a3040; border-radius: 3px; min-height: 36px; }}
+QScrollBar::handle:vertical:hover {{ background: #3b4359; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
+QScrollBar:horizontal {{ height: 0; }}
+QSplitter::handle {{ background: transparent; }}
+QProgressBar {{ background: {LINE}; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }}
+QProgressBar::chunk {{ background: {ACC}; border-radius: 2px; }}
+QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 12px; }}
+QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACC}; }}
+QComboBox::drop-down {{ border: none; width: 20px; }}
+#controls {{ background: {SURF}; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }}
+#loginbg {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #10131c, stop:0.6 #0c0e13, stop:1 #171035); }}
+#logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
+"""
+
+# ------------------------------------------------------------------ icons (رسومات بسيطة خاصة بالبرنامج)
+ICONS = {
+    "live": '<rect x="2.5" y="6.5" width="19" height="13" rx="3"/><path d="M8 2.5l4 4 4-4"/>',
+    "movie": '<rect x="3" y="3" width="18" height="18" rx="3"/>'
+             '<path d="M7.5 3v18M16.5 3v18M3 8h4.5M3 16h4.5M16.5 8H21M16.5 16H21"/>',
+    "series": '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
+    "user": '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.2 3.6-6.5 8-6.5s8 2.3 8 6.5"/>',
+    "search": '<circle cx="11" cy="11" r="7"/><path d="M20.5 20.5l-4.2-4.2"/>',
+    "play": '<path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/>',
+    "pause": '<path d="M7 4.5h3.5v15H7zM13.5 4.5H17v15h-3.5z" fill="currentColor" stroke="none"/>',
+    "full": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    "star": '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+    "starf": '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" fill="currentColor"/>',
+    "up": '<path d="M6 15l6-6 6 6"/>',
+    "down": '<path d="M6 9l6 6 6-6"/>',
+    "vol": '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/>',
+    "mute": '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
+    "back": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    "refresh": '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    "clock": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    "logout": '<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
+    "tv": '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
+    "grid": '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>'
+            '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+}
 
 
-class LoginDialog(tk.Toplevel):
-    def __init__(self, master, settings):
-        super().__init__(master)
-        self.title("إعداد الاشتراك")
-        self.configure(bg=BG)
-        self.resizable(False, False)
-        self.transient(master)
-        self.result = None
-
-        nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=12, pady=12)
-
-        xt = ttk.Frame(nb, padding=12)
-        m3 = ttk.Frame(nb, padding=12)
-        nb.add(xt, text="Xtream Codes")
-        nb.add(m3, text="رابط M3U")
-        self.nb = nb
-
-        x = settings.get("xtream", {})
-        self.server = self._row(xt, "السيرفر (مع المنفذ):", x.get("server", ""), 0)
-        self.user = self._row(xt, "اسم المستخدم:", x.get("username", ""), 1)
-        self.pwd = self._row(xt, "كلمة المرور:", x.get("password", ""), 2, show="•")
-        ttk.Label(xt, text="مثال: http://example.com:8080", foreground=MUTED).grid(
-            row=3, column=1, sticky="w", pady=(4, 0))
-
-        self.m3u = self._row(m3, "الرابط أو الملف:", settings.get("m3u", ""), 0, width=48)
-        ttk.Button(m3, text="اختيار ملف…", command=self._browse).grid(row=1, column=1, sticky="w", pady=6)
-
-        if settings.get("mode") == "m3u":
-            nb.select(1)
-
-        bar = ttk.Frame(self, padding=(12, 0, 12, 12))
-        bar.pack(fill="x")
-        ttk.Button(bar, text="دخول", style="Accent.TButton", command=self._ok).pack(side="right")
-        ttk.Button(bar, text="إلغاء", command=self.destroy).pack(side="right", padx=6)
-        self.bind("<Return>", lambda e: self._ok())
-        self.bind("<Escape>", lambda e: self.destroy())
-
-        self.grab_set()
-        self.update_idletasks()
-        px = master.winfo_rootx() + (master.winfo_width() - self.winfo_width()) // 2
-        py = master.winfo_rooty() + (master.winfo_height() - self.winfo_height()) // 3
-        self.geometry(f"+{max(px, 0)}+{max(py, 0)}")
-
-    @staticmethod
-    def _row(parent, label, value, r, show=None, width=36):
-        ttk.Label(parent, text=label).grid(row=r, column=0, sticky="e", padx=(0, 8), pady=4)
-        var = tk.StringVar(value=value)
-        ttk.Entry(parent, textvariable=var, width=width, show=show or "").grid(row=r, column=1, sticky="we", pady=4)
-        return var
-
-    def _browse(self):
-        f = filedialog.askopenfilename(parent=self, filetypes=[("M3U", "*.m3u *.m3u8"), ("الكل", "*.*")])
-        if f:
-            self.m3u.set(f)
-
-    def _ok(self):
-        if self.nb.index(self.nb.select()) == 0:
-            s, u, p = self.server.get().strip(), self.user.get().strip(), self.pwd.get().strip()
-            if not (s and u and p):
-                messagebox.showwarning("تنبيه", "عبّ كل الحقول", parent=self)
-                return
-            self.result = {"mode": "xtream", "xtream": {"server": s, "username": u, "password": p}}
-        else:
-            m = self.m3u.get().strip()
-            if not m:
-                messagebox.showwarning("تنبيه", "حط الرابط أو اختر ملف", parent=self)
-                return
-            self.result = {"mode": "m3u", "m3u": m}
-        self.destroy()
+@functools.lru_cache(maxsize=256)
+def svg_pixmap(name, color, size):
+    body = ICONS[name].replace("currentColor", color)
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+           f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
+    dpr = QApplication.instance().devicePixelRatio()
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    QSvgRenderer(QByteArray(svg.encode())).render(p)
+    p.end()
+    pm.setDevicePixelRatio(dpr)
+    return pm
 
 
-class App(tk.Tk):
+def icon(name, color=MUTED, active=None, size=22):
+    ic = QIcon()
+    ic.addPixmap(svg_pixmap(name, color, size), QIcon.Normal, QIcon.Off)
+    ic.addPixmap(svg_pixmap(name, active or color, size), QIcon.Normal, QIcon.On)
+    return ic
+
+
+def ghost(name, tip="", size=20, color=TXT):
+    b = QPushButton()
+    b.setObjectName("ghost")
+    b.setIcon(icon(name, color, size=size))
+    b.setIconSize(QSize(size, size))
+    b.setToolTip(tip)
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def label(text="", obj=None, wrap=False):
+    lb = QLabel(text)
+    if obj:
+        lb.setObjectName(obj)
+    lb.setWordWrap(wrap)
+    return lb
+
+
+def fmt_ms(ms):
+    s = max(0, int(ms // 1000))
+    h, m, s = s // 3600, s % 3600 // 60, s % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def hhmm(ts):
+    return datetime.datetime.fromtimestamp(ts).strftime("%H:%M")
+
+
+def repolish(w):
+    w.style().unpolish(w)
+    w.style().polish(w)
+
+
+# ------------------------------------------------------------------ background jobs
+class _Job(QObject):
+    done = Signal(object, object)
+
+
+_jobs = set()
+
+
+def run_async(fn, cb):
+    """Run fn() in a thread, then cb(result, error) on the GUI thread."""
+    job = _Job()
+    _jobs.add(job)
+
+    def finish(res, err):
+        _jobs.discard(job)
+        cb(res, err)
+
+    job.done.connect(finish, Qt.QueuedConnection)
+
+    def work():
+        try:
+            job.done.emit(fn(), None)
+        except Exception as e:  # noqa: BLE001
+            job.done.emit(None, e)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+# ------------------------------------------------------------------ images (logos / posters)
+class ImageCache(QObject):
+    loaded = Signal(str)
+
     def __init__(self):
         super().__init__()
-        self.title("LiteIPTV")
-        self.geometry("1150x680")
-        self.minsize(800, 480)
-        self.configure(bg=BG)
-        self._style()
+        self.nam = QNetworkAccessManager(self)
+        self.mem = OrderedDict()
+        self.pending, self.failed = set(), set()
+        self.dir = core.app_dir("cache")
 
-        self.settings = core.load_settings()
-        self.favs = set(self.settings.get("favorites", []))
-        self.channels = []
-        self.groups = {}
-        self.visible = []          # القنوات المعروضة حاليا في القائمة
-        self.current = None        # القناة الشغالة
-        self.fullscreen = False
-        self._search_job = None
+    def get(self, url, w, h, fill=False):
+        if not url or not url.lower().startswith("http"):
+            return None
+        key = (url, w, h, fill)
+        pm = self.mem.get(key)
+        if pm is not None:
+            self.mem.move_to_end(key)
+            return pm
+        if url in self.failed:
+            return None
+        path = os.path.join(self.dir, hashlib.md5(url.encode()).hexdigest())
+        if os.path.exists(path):
+            img = QImage(path)
+            if not img.isNull():
+                return self._store(key, img)
+        if url not in self.pending and len(self.pending) < 24:
+            self.pending.add(url)
+            req = QNetworkRequest(QUrl(url))
+            req.setHeader(QNetworkRequest.UserAgentHeader, core.USER_AGENT)
+            req.setTransferTimeout(15000)
+            reply = self.nam.get(req)
+            reply.finished.connect(lambda r=reply, u=url, p=path: self._done(r, u, p))
+        return None
 
-        self._build_ui()
-        self._init_player()
-        self._bind_keys()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+    def _store(self, key, img):
+        _, w, h, fill = key
+        dpr = QApplication.instance().devicePixelRatio()
+        mode = Qt.KeepAspectRatioByExpanding if fill else Qt.KeepAspectRatio
+        pm = QPixmap.fromImage(img.scaled(QSize(int(w * dpr), int(h * dpr)), mode, Qt.SmoothTransformation))
+        pm.setDevicePixelRatio(dpr)
+        self.mem[key] = pm
+        if len(self.mem) > 900:
+            self.mem.popitem(last=False)
+        return pm
 
-        if self.settings.get("mode"):
-            self.after(200, self.reload)
-        else:
-            self.after(200, self.open_login)
-
-    # ------------------------------------------------------------ UI
-    def _style(self):
-        st = ttk.Style(self)
-        st.theme_use("clam")
-        st.configure(".", background=BG, foreground=FG, fieldbackground=PANEL, font=FONT, bordercolor=PANEL)
-        st.configure("TFrame", background=BG)
-        st.configure("Panel.TFrame", background=PANEL)
-        st.configure("TLabel", background=BG, foreground=FG)
-        st.configure("Panel.TLabel", background=PANEL, foreground=FG)
-        st.configure("Muted.TLabel", background=PANEL, foreground=MUTED)
-        st.configure("TButton", background=PANEL, foreground=FG, padding=(10, 5), borderwidth=0)
-        st.map("TButton", background=[("active", "#2b2f38")])
-        st.configure("Accent.TButton", background=ACCENT, foreground="white")
-        st.map("Accent.TButton", background=[("active", "#3a76e8")])
-        st.configure("Icon.TButton", padding=(4, 4), font=("Segoe UI", 11))
-        st.configure("TEntry", foreground=FG, insertcolor=FG, padding=5,
-                     bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL)
-        st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
-        st.configure("TNotebook", background=BG, borderwidth=0)
-        st.configure("TNotebook.Tab", background=PANEL, foreground=FG, padding=(12, 5))
-        st.map("TNotebook.Tab", background=[("selected", ACCENT)])
-        st.configure("Horizontal.TScale", background=ACCENT, troughcolor=BG, bordercolor=PANEL,
-                     lightcolor=ACCENT, darkcolor=ACCENT, sliderlength=14, sliderthickness=14)
-        st.configure("Vertical.TScrollbar", background="#2b2f38", troughcolor=PANEL, arrowcolor=MUTED,
-                     bordercolor=PANEL, lightcolor="#2b2f38", darkcolor="#2b2f38", gripcount=0, arrowsize=12)
-        st.map("Vertical.TScrollbar", background=[("active", "#3a3f4b")])
-
-    def _listbox(self, parent):
-        wrap = ttk.Frame(parent, style="Panel.TFrame")
-        lb = tk.Listbox(wrap, bg=PANEL, fg=FG, selectbackground=ACCENT, selectforeground="white",
-                        highlightthickness=0, borderwidth=0, activestyle="none", font=("Segoe UI", 11),
-                        justify="right", exportselection=False)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=lb.yview)
-        lb.configure(yscrollcommand=sb.set)
-        sb.pack(side="left", fill="y")
-        lb.pack(side="right", fill="both", expand=True)
-        return wrap, lb
-
-    def _build_ui(self):
-        # الشريط العلوي
-        self.top = ttk.Frame(self, padding=(10, 8))
-        self.top.pack(side="top", fill="x")
-        ttk.Button(self.top, text="⚙ الاشتراك", command=self.open_login).pack(side="right")
-        ttk.Button(self.top, text="⟳ تحديث", command=self.reload).pack(side="right", padx=6)
-        self.search_var = tk.StringVar()
-        self.search_var.trace_add("write", lambda *a: self._schedule_filter())
-        self.search = ttk.Entry(self.top, textvariable=self.search_var, width=30, justify="right")
-        self.search.pack(side="right", padx=(18, 6))
-        ttk.Label(self.top, text="🔍").pack(side="right")
-        self.account_lbl = ttk.Label(self.top, text="", foreground=MUTED)
-        self.account_lbl.pack(side="left")
-
-        body = ttk.Frame(self)
-        body.pack(fill="both", expand=True)
-
-        # القائمة الجانبية (يمين)
-        self.side = ttk.Frame(body, style="Panel.TFrame", width=330)
-        self.side.pack(side="right", fill="y", padx=(0, 10), pady=(0, 10))
-        self.side.pack_propagate(False)
-        ttk.Label(self.side, text="التصنيفات", style="Muted.TLabel", anchor="e").pack(fill="x", padx=10, pady=(8, 2))
-        cw, self.cat_lb = self._listbox(self.side)
-        cw.pack(fill="x", padx=6)
-        self.cat_lb.configure(height=9)
-        self.cat_lb.bind("<<ListboxSelect>>", lambda e: self._filter())
-        ttk.Label(self.side, text="القنوات", style="Muted.TLabel", anchor="e").pack(fill="x", padx=10, pady=(10, 2))
-        chw, self.ch_lb = self._listbox(self.side)
-        chw.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-        self.ch_lb.bind("<Double-Button-1>", lambda e: self.play_selected())
-        self.ch_lb.bind("<Return>", lambda e: self.play_selected())
-
-        # منطقة الفيديو
-        main = ttk.Frame(body)
-        main.pack(side="left", fill="both", expand=True, padx=(10, 10), pady=(0, 10))
-        self.video = tk.Frame(main, bg="black", highlightthickness=0)
-        self.video.pack(fill="both", expand=True)
-        self.overlay = tk.Label(self.video, text="اختر قناة من القائمة", bg="black", fg=MUTED,
-                                font=("Segoe UI", 14))
-        self.overlay.place(relx=0.5, rely=0.5, anchor="center")
-        for w in (self.video, self.overlay):
-            w.bind("<Double-Button-1>", lambda e: self.toggle_fullscreen())
-
-        # أزرار التحكم
-        self.controls = ttk.Frame(main, style="Panel.TFrame", padding=(8, 6))
-        self.controls.pack(fill="x", pady=(8, 0))
-        ttk.Button(self.controls, text="⏹", width=3, style="Icon.TButton", command=self.stop).pack(side="left")
-        ttk.Button(self.controls, text="▲", width=3, style="Icon.TButton", command=lambda: self.step(-1)).pack(side="left", padx=(6, 0))
-        ttk.Button(self.controls, text="▼", width=3, style="Icon.TButton", command=lambda: self.step(1)).pack(side="left", padx=(4, 0))
-        ttk.Button(self.controls, text="⛶", width=3, style="Icon.TButton", command=self.toggle_fullscreen).pack(side="left", padx=(6, 0))
-        self.fav_btn = ttk.Button(self.controls, text="☆", width=3, style="Icon.TButton", command=self.toggle_fav)
-        self.fav_btn.pack(side="left", padx=(6, 0))
-        self.vol = tk.IntVar(value=self.settings.get("volume", 80))
-        ttk.Scale(self.controls, from_=0, to=100, variable=self.vol, length=120,
-                  command=lambda v: self._set_volume()).pack(side="left", padx=(14, 0))
-        ttk.Label(self.controls, text="🔊", style="Panel.TLabel").pack(side="left", padx=(4, 0))
-        self.status = ttk.Label(self.controls, text="", style="Panel.TLabel", anchor="e")
-        self.status.pack(side="right", fill="x", expand=True)
-
-    def _bind_keys(self):
-        self.bind("<F11>", lambda e: self.toggle_fullscreen())
-        self.bind("<Escape>", lambda e: self.fullscreen and self.toggle_fullscreen())
-        self.bind("<Control-f>", lambda e: self.search.focus_set())
-        self.bind("<Prior>", lambda e: self.step(-1))   # Page Up
-        self.bind("<Next>", lambda e: self.step(1))     # Page Down
-        self.bind("<Control-Up>", lambda e: self._nudge_volume(5))
-        self.bind("<Control-Down>", lambda e: self._nudge_volume(-5))
-        self.bind("<Control-m>", lambda e: self.player and self.player.audio_toggle_mute())
-
-    # ------------------------------------------------------------ player
-    def _init_player(self):
-        self.player = None
-        if vlc is None:
-            self.overlay.configure(text="مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org ثم أعد التشغيل.")
+    def _done(self, reply, url, path):
+        self.pending.discard(url)
+        data = bytes(reply.readAll())
+        ok = reply.error() == QNetworkReply.NoError and not QImage.fromData(data).isNull()
+        reply.deleteLater()
+        if not ok:
+            self.failed.add(url)
             return
         try:
-            self.vlc = vlc.Instance(["--network-caching=1500", "--no-video-title-show", "--quiet",
-                                     f"--http-user-agent={core.USER_AGENT}"])
-            self.player = self.vlc.media_player_new()
-        except Exception as e:  # noqa: BLE001
-            self.overlay.configure(text=f"تعذر تشغيل VLC:\n{e}")
-            return
-        self.player.video_set_mouse_input(False)
-        self.player.video_set_key_input(False)
-        self.update_idletasks()
-        wid = self.video.winfo_id()
-        if sys.platform.startswith("win"):
-            self.player.set_hwnd(wid)
-        elif sys.platform == "darwin":
-            self.player.set_nsobject(wid)
-        else:
-            self.player.set_xwindow(wid)
-        self._set_volume()
-        em = self.player.event_manager()
-        em.event_attach(vlc.EventType.MediaPlayerPlaying, lambda e: self.after(0, self._on_playing))
-        em.event_attach(vlc.EventType.MediaPlayerEncounteredError, lambda e: self.after(0, self._on_error))
-        em.event_attach(vlc.EventType.MediaPlayerBuffering, lambda e: self.after(0, self._on_buffer, e.u.new_cache))
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError:
+            pass
+        self.loaded.emit(url)
 
-    def play(self, ch):
-        if not self.player:
-            return
-        self.current = ch
-        self.overlay.place_forget()
-        self.player.set_media(self.vlc.media_new(ch.url))
-        self.player.play()
-        self.status.configure(text=f"جاري الاتصال… {ch.name}")
-        self.fav_btn.configure(text="★" if ch.url in self.favs else "☆")
-        self.title(f"{ch.name} — LiteIPTV")
 
-    def play_selected(self):
-        sel = self.ch_lb.curselection()
+# ------------------------------------------------------------------ models & delegates
+class ListModel(QAbstractListModel):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+
+    def set_items(self, items):
+        self.beginResetModel()
+        self.items = list(items)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.items)
+
+    def data(self, idx, role=Qt.DisplayRole):
+        if not idx.isValid():
+            return None
+        it = self.items[idx.row()]
+        if role == Qt.UserRole:
+            return it
+        if role == Qt.DisplayRole:
+            return it[0] if isinstance(it, tuple) else it.name
+        return None
+
+
+def _rounded(p, rect, radius, color):
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(rect), radius, radius)
+    p.fillPath(path, QColor(color))
+
+
+class _Box:
+    """Places boxes measured from the leading edge (the right side in Arabic)."""
+
+    def __init__(self, rect, rtl):
+        self.r, self.rtl = rect, rtl
+
+    def __call__(self, x, y, w, h):
+        if self.rtl:
+            return QRect(self.r.right() - x - w + 1, self.r.top() + y, w, h)
+        return QRect(self.r.left() + x, self.r.top() + y, w, h)
+
+    def lead(self):
+        return Qt.AlignAbsolute | (Qt.AlignRight if self.rtl else Qt.AlignLeft)
+
+
+def _font(base, scale=1.0, bold=False):
+    f = QFont(base)
+    f.setPointSizeF(base.pointSizeF() * scale)
+    f.setBold(bold)
+    return f
+
+
+class CategoryDelegate(QStyledItemDelegate):
+    ICON = {"FAV": "starf", "RECENT": "clock", "CONTINUE": "play", "ALL": "grid"}
+
+    def sizeHint(self, opt, idx):
+        return QSize(100, 42)
+
+    def paint(self, p, opt, idx):
+        name, count, special = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(6, 2, -6, -2)
+        sel = bool(opt.state & QStyle.State_Selected)
         if sel:
-            self.play(self.visible[sel[0]])
+            _rounded(p, r, 11, "#252f58")
+        elif opt.state & QStyle.State_MouseOver:
+            _rounded(p, r, 11, SURF2)
+        box = _Box(r, opt.direction == Qt.RightToLeft)
+        x = 12
+        if special:
+            col = GOLD if special == "FAV" else ("#ffffff" if sel else MUTED)
+            p.drawPixmap(box(x, (r.height() - 16) // 2, 16, 16), svg_pixmap(self.ICON[special], col, 16))
+            x += 26
+        f = _font(opt.font, bold=sel)
+        small = _font(opt.font, 0.85, True)
+        cw = QFontMetrics(small).horizontalAdvance(str(count)) + 16
+        tw = r.width() - x - cw - 18
+        p.setFont(f)
+        p.setPen(QColor("white" if sel else TXT))
+        p.drawText(box(x, 0, tw, r.height()), box.lead() | Qt.AlignVCenter,
+                   QFontMetrics(f).elidedText(name, Qt.ElideRight, tw))
+        br = box(r.width() - cw - 8, (r.height() - 20) // 2, cw, 20)
+        _rounded(p, br, 10, ACC if sel else SURF2)
+        p.setFont(small)
+        p.setPen(QColor("white" if sel else MUTED))
+        p.drawText(br, Qt.AlignCenter, str(count))
+        p.restore()
 
-    def step(self, d):
-        if not self.visible:
+
+class ChannelDelegate(QStyledItemDelegate):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def sizeHint(self, opt, idx):
+        return QSize(100, 62)
+
+    def paint(self, p, opt, idx):
+        it = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(6, 2, -6, -2)
+        playing = self.win.current is not None and self.win.current.key == it.key
+        if playing:
+            _rounded(p, r, 12, "#222a4a")
+        elif opt.state & QStyle.State_Selected:
+            _rounded(p, r, 12, "#1f2433")
+        elif opt.state & QStyle.State_MouseOver:
+            _rounded(p, r, 12, SURF2)
+        box = _Box(r, opt.direction == Qt.RightToLeft)
+        if playing:
+            _rounded(p, box(0, 14, 3, r.height() - 28), 1.5, ACC)
+
+        small = _font(opt.font, 0.88)
+        p.setFont(small)
+        p.setPen(QColor(ACC if playing else DIM))
+        p.drawText(box(6, 0, 36, r.height()), Qt.AlignCenter, str(it.num or ""))
+
+        lr = box(46, (r.height() - 42) // 2, 42, 42)
+        _rounded(p, lr, 10, "#0f1218")
+        pm = self.win.images.get(it.logo, 34, 34)
+        if pm:
+            sz = pm.deviceIndependentSize()
+            p.drawPixmap(int(lr.center().x() - sz.width() / 2 + 1), int(lr.center().y() - sz.height() / 2 + 1), pm)
+        else:
+            p.setFont(_font(opt.font, 1.15, True))
+            p.setPen(QColor(MUTED))
+            p.drawText(lr, Qt.AlignCenter, it.name[:1].upper())
+
+        x = 100
+        fav = it.key in self.win.favs
+        tw = r.width() - x - (34 if fav else 12)
+        now = self.win.epg_now(it)
+        bold = _font(opt.font, bold=True)
+        p.setFont(bold)
+        p.setPen(QColor("white"))
+        p.drawText(box(x, 10 if now else 0, tw, 22 if now else r.height()), box.lead() | Qt.AlignVCenter,
+                   QFontMetrics(bold).elidedText(it.name, Qt.ElideRight, tw))
+        if now:
+            p.setFont(small)
+            p.setPen(QColor(MUTED))
+            p.drawText(box(x, 32, tw, 18), box.lead() | Qt.AlignVCenter,
+                       QFontMetrics(small).elidedText(now["title"], Qt.ElideRight, tw))
+        if fav:
+            p.drawPixmap(box(r.width() - 28, (r.height() - 16) // 2, 16, 16), svg_pixmap("starf", GOLD, 16))
+        p.restore()
+
+
+class PosterDelegate(QStyledItemDelegate):
+    W, PH, H = 150, 222, 268
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def sizeHint(self, opt, idx):
+        return QSize(self.W + 18, self.H + 12)
+
+    def paint(self, p, opt, idx):
+        it = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRect(opt.rect.center().x() - self.W // 2, opt.rect.top() + 6, self.W, self.H)
+        pr = QRect(r.left(), r.top(), self.W, self.PH)
+        hover = bool(opt.state & (QStyle.State_MouseOver | QStyle.State_Selected))
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(pr), 12, 12)
+        p.fillPath(path, QColor(SURF2))
+        pm = self.win.images.get(it.logo, self.W, self.PH, fill=True)
+        p.setClipPath(path)
+        if pm:
+            sz = pm.deviceIndependentSize()
+            p.drawPixmap(int(pr.center().x() - sz.width() / 2), int(pr.center().y() - sz.height() / 2), pm)
+        else:
+            g = QLinearGradient(pr.topLeft(), pr.bottomRight())
+            g.setColorAt(0, QColor("#252c44"))
+            g.setColorAt(1, QColor("#161a24"))
+            p.fillRect(pr, g)
+            p.setFont(_font(opt.font, 1.05, True))
+            p.setPen(QColor(MUTED))
+            p.drawText(pr.adjusted(12, 12, -12, -12), Qt.AlignCenter | Qt.TextWordWrap, it.name)
+        p.setClipping(False)
+        if hover:
+            pen = p.pen()
+            pen.setColor(QColor(ACC))
+            pen.setWidthF(2.4)
+            p.setPen(pen)
+            p.drawPath(path)
+        rtl = opt.direction == Qt.RightToLeft
+        box = _Box(pr, rtl)
+        small = _font(opt.font, 0.85, True)
+        if it.rating:
+            p.setFont(small)
+            txt = f"★ {it.rating}"
+            bw = QFontMetrics(small).horizontalAdvance(txt) + 14
+            br = box(8, 8, bw, 20)
+            _rounded(p, br, 7, "#d90c0e13")
+            p.setPen(QColor(GOLD))
+            p.drawText(br, Qt.AlignCenter, txt)
+        if it.key in self.win.positions:
+            pos, length = self.win.positions[it.key]
+            bar = QRect(pr.left() + 8, pr.bottom() - 11, pr.width() - 16, 4)
+            _rounded(p, bar, 2, "#b3000000")
+            done = QRect(bar)
+            done.setWidth(max(4, int(bar.width() * min(1, pos / max(length, 1)))))
+            if rtl:
+                done.moveRight(bar.right())
+            _rounded(p, done, 2, ACC)
+        if it.key in self.win.favs:
+            p.drawPixmap(box(pr.width() - 26, 8, 18, 18), svg_pixmap("starf", GOLD, 18))
+        bold = _font(opt.font, bold=True)
+        p.setFont(bold)
+        p.setPen(QColor("white" if hover else TXT))
+        tb = _Box(QRect(r.left(), pr.bottom() + 7, self.W, 40), rtl)
+        p.drawText(tb(2, 0, self.W - 4, 22), tb.lead() | Qt.AlignVCenter,
+                   QFontMetrics(bold).elidedText(it.name, Qt.ElideRight, self.W - 4))
+        if it.year:
+            p.setFont(_font(opt.font, 0.85))
+            p.setPen(QColor(DIM))
+            p.drawText(tb(2, 21, self.W - 4, 18), tb.lead() | Qt.AlignVCenter, it.year)
+        p.restore()
+
+
+class EpisodeDelegate(QStyledItemDelegate):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def sizeHint(self, opt, idx):
+        return QSize(100, 66)
+
+    def paint(self, p, opt, idx):
+        it = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(0, 3, -6, -3)
+        _rounded(p, r, 12, "#232838" if opt.state & QStyle.State_MouseOver else SURF2)
+        box = _Box(r, opt.direction == Qt.RightToLeft)
+        nr = box(12, (r.height() - 38) // 2, 38, 38)
+        _rounded(p, nr, 19, "#2a3150")
+        bold = _font(opt.font, bold=True)
+        p.setFont(bold)
+        p.setPen(QColor("white"))
+        p.drawText(nr, Qt.AlignCenter, str(it.num))
+        tw = r.width() - 64 - 60
+        p.drawText(box(64, 10, tw, 22), box.lead() | Qt.AlignVCenter,
+                   QFontMetrics(bold).elidedText(it.name, Qt.ElideRight, tw))
+        p.setFont(_font(opt.font, 0.88))
+        p.setPen(QColor(MUTED))
+        sub = it.extra.get("duration") or ""
+        if it.key in self.win.positions:
+            sub = (sub + "  ·  " if sub else "") + f"وصلت إلى {fmt_ms(self.win.positions[it.key][0])}"
+        p.drawText(box(64, 33, tw, 18), box.lead() | Qt.AlignVCenter, sub)
+        p.drawPixmap(box(r.width() - 42, (r.height() - 22) // 2, 22, 22), svg_pixmap("play", ACC, 22))
+        p.restore()
+
+
+def make_list(delegate, grid=False):
+    v = QListView()
+    v.setItemDelegate(delegate)
+    v.setMouseTracking(True)
+    v.setVerticalScrollMode(QListView.ScrollPerPixel)
+    v.verticalScrollBar().setSingleStep(24)
+    v.setUniformItemSizes(True)
+    v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    v.setSelectionMode(QListView.SingleSelection)
+    v.setCursor(Qt.PointingHandCursor)
+    if grid:
+        v.setViewMode(QListView.IconMode)
+        v.setResizeMode(QListView.Adjust)
+        v.setMovement(QListView.Static)
+        v.setWrapping(True)
+        v.setSpacing(4)
+    return v
+
+
+# ------------------------------------------------------------------ player
+class VideoWidget(QFrame):
+    double_clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WA_NativeWindow, True)
+        self.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
+        self.setStyleSheet("background:#000;")
+        self.setMinimumSize(320, 180)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        lay = QVBoxLayout(self)
+        self.msg = QLabel()
+        self.msg.setAlignment(Qt.AlignCenter)
+        self.msg.setWordWrap(True)
+        self.msg.setStyleSheet(f"color:{MUTED}; font-size:12pt; background:transparent;")
+        lay.addWidget(self.msg)
+
+    def mouseDoubleClickEvent(self, e):
+        self.double_clicked.emit()
+
+
+class Player(QObject):
+    state = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.mp = None
+        self.error = ""
+        if vlc is None:
+            self.error = "مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org"
             return
-        sel = self.ch_lb.curselection()
-        i = (sel[0] + d) if sel else 0
-        i = max(0, min(len(self.visible) - 1, i))
-        self.ch_lb.selection_clear(0, "end")
-        self.ch_lb.selection_set(i)
-        self.ch_lb.see(i)
-        self.play(self.visible[i])
+        try:
+            self.inst = vlc.Instance(["--no-video-title-show", "--quiet", f"--http-user-agent={core.USER_AGENT}",
+                                      "--http-reconnect"])
+            self.mp = self.inst.media_player_new()
+        except Exception as e:  # noqa: BLE001
+            self.mp = None
+            self.error = f"تعذر تشغيل VLC:\n{e}"
+            return
+        self.mp.video_set_mouse_input(False)
+        self.mp.video_set_key_input(False)
+        em = self.mp.event_manager()
+        ev = vlc.EventType
+        em.event_attach(ev.MediaPlayerPlaying, lambda e: self.state.emit("playing"))
+        em.event_attach(ev.MediaPlayerPaused, lambda e: self.state.emit("paused"))
+        em.event_attach(ev.MediaPlayerEncounteredError, lambda e: self.state.emit("error"))
+        em.event_attach(ev.MediaPlayerEndReached, lambda e: self.state.emit("ended"))
+        em.event_attach(ev.MediaPlayerBuffering, lambda e: self.state.emit(f"buf:{e.u.new_cache}"))
+
+    @property
+    def ok(self):
+        return self.mp is not None
+
+    def attach(self, widget):
+        if not self.ok:
+            return
+        wid = int(widget.winId())
+        if sys.platform.startswith("win"):
+            self.mp.set_hwnd(wid)
+        elif sys.platform == "darwin":
+            self.mp.set_nsobject(wid)
+        else:
+            self.mp.set_xwindow(wid)
+
+    def play(self, url, start_s=0, buffer_ms=1500):
+        if not self.ok:
+            return
+        m = self.inst.media_new(url)
+        m.add_option(f":network-caching={buffer_ms}")
+        if start_s:
+            m.add_option(f":start-time={int(start_s)}")
+        self.mp.set_media(m)
+        self.mp.play()
 
     def stop(self):
-        if self.player:
-            self.player.stop()
-        self.current = None
-        self.status.configure(text="متوقف")
-        self.overlay.configure(text="اختر قناة من القائمة")
-        self.overlay.place(relx=0.5, rely=0.5, anchor="center")
-        self.title("LiteIPTV")
+        if self.ok:
+            self.mp.stop()
 
-    def _on_playing(self):
-        if self.current:
-            self.status.configure(text=f"▶ {self.current.name}")
+    def toggle_pause(self):
+        if self.ok:
+            self.mp.pause()
 
-    def _on_buffer(self, pct):
-        if self.current and pct < 100:
-            self.status.configure(text=f"تحميل {int(pct)}% — {self.current.name}")
-        elif self.current:
-            self._on_playing()
+    def set_volume(self, v):
+        if self.ok:
+            self.mp.audio_set_volume(int(v))
 
-    def _on_error(self):
-        name = self.current.name if self.current else ""
-        self.status.configure(text=f"✖ تعذر تشغيل القناة {name}")
-        self.overlay.configure(text="القناة لا تعمل حالياً — جرّب قناة ثانية")
-        self.overlay.place(relx=0.5, rely=0.5, anchor="center")
+    def toggle_mute(self):
+        if self.ok:
+            self.mp.audio_toggle_mute()
+            return not bool(self.mp.audio_get_mute())  # value updates asynchronously
+        return False
 
-    def _set_volume(self):
-        if self.player:
-            self.player.audio_set_volume(int(self.vol.get()))
+    def time(self):
+        return max(0, self.mp.get_time()) if self.ok else 0
 
-    def _nudge_volume(self, d):
-        self.vol.set(max(0, min(100, self.vol.get() + d)))
-        self._set_volume()
+    def length(self):
+        return max(0, self.mp.get_length()) if self.ok else 0
 
-    def toggle_fullscreen(self):
-        self.fullscreen = not self.fullscreen
-        self.attributes("-fullscreen", self.fullscreen)
-        if self.fullscreen:
-            self.top.pack_forget()
-            self.side.pack_forget()
-            self.controls.pack_forget()
-        else:
-            self.top.pack(side="top", fill="x", before=self.nametowidget(self.side.winfo_parent()))
-            self.side.pack(side="right", fill="y", padx=(0, 10), pady=(0, 10),
-                           before=self.nametowidget(self.video.winfo_parent()))
-            self.controls.pack(fill="x", pady=(8, 0))
+    def seek(self, ms):
+        if self.ok:
+            self.mp.set_time(int(max(0, ms)))
 
-    def toggle_fav(self):
-        if not self.current:
+
+# ------------------------------------------------------------------ pages
+class SectionPage(QWidget):
+    """Categories column + content (channel list or poster grid) with search."""
+    kind = "live"
+    title = ""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.by_cat = {}
+        self.cats = []
+        self.items = None
+
+        self.cat_panel = QFrame()
+        self.cat_panel.setObjectName("panel")
+        cl = QVBoxLayout(self.cat_panel)
+        cl.setContentsMargins(4, 16, 4, 8)
+        cl.setSpacing(8)
+        hdr = label(self.title, "h2")
+        hdr.setContentsMargins(14, 0, 14, 2)
+        cl.addWidget(hdr)
+        self.cat_model = ListModel()
+        self.cat_view = make_list(CategoryDelegate())
+        self.cat_view.setModel(self.cat_model)
+        self.cat_view.selectionModel().currentChanged.connect(lambda *a: self.apply_filter())
+        cl.addWidget(self.cat_view)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("بحث…")
+        self.search.addAction(icon("search", DIM, size=18), QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
+        self._search_timer = QTimer(self, singleShot=True, interval=220, timeout=self.apply_filter)
+        self.search.textChanged.connect(lambda *a: self._search_timer.start())
+
+        self.count_lbl = label("", "badge")
+        self.model = ListModel()
+
+    def specials(self):
+        return [(ALL, "ALL"), (FAV, "FAV")]
+
+    def set_data(self, order, items):
+        self.by_cat = {}
+        for it in items:
+            self.by_cat.setdefault(it.cat, []).append(it)
+        self.items = items
+        names = [n for n in order if n in self.by_cat] + [n for n in self.by_cat if n not in order]
+        self.refresh_cats(names)
+        self.cat_view.setCurrentIndex(self.cat_model.index(0))
+        self.apply_filter()
+
+    def refresh_cats(self, names=None):
+        if names is not None:
+            self.cats = names
+        if self.items is None:
             return
-        u = self.current.url
-        if u in self.favs:
-            self.favs.discard(u)
-        else:
-            self.favs.add(u)
-        self.fav_btn.configure(text="★" if u in self.favs else "☆")
-        self.settings["favorites"] = sorted(self.favs)
-        core.save_settings(self.settings)
-        if self._selected_group() == FAV:
-            self._filter()
+        cur = self.cat_view.currentIndex().row()
+        rows = [(name, len(self.special_items(sp)), sp) for name, sp in self.specials()]
+        rows += [(n, len(self.by_cat[n]), None) for n in self.cats]
+        self.cat_view.selectionModel().blockSignals(True)
+        self.cat_model.set_items(rows)
+        if cur >= 0:
+            self.cat_view.setCurrentIndex(self.cat_model.index(min(cur, len(rows) - 1)))
+        self.cat_view.selectionModel().blockSignals(False)
 
-    # ------------------------------------------------------------ data
-    def open_login(self):
-        dlg = LoginDialog(self, self.settings)
-        self.wait_window(dlg)
-        if dlg.result:
-            self.settings.update(dlg.result)
-            core.save_settings(self.settings)
-            self.reload()
+    def special_items(self, sp):
+        items = self.items or []
+        if sp == "ALL":
+            return items
+        if sp == "FAV":
+            return [i for i in items if i.key in self.win.favs]
+        idx = {i.key: i for i in items}
+        if sp == "RECENT":
+            return [idx[k] for k in self.win.recent if k in idx]
+        if sp == "CONTINUE":
+            return [idx[k] for k in reversed(list(self.win.positions)) if k in idx]
+        return []
 
-    def reload(self):
-        s = dict(self.settings)
-        if not s.get("mode"):
-            return
-        self.status.configure(text="جاري تحميل القنوات…")
-        self.config(cursor="watch")
+    def current_special(self):
+        idx = self.cat_view.currentIndex()
+        return idx.data(Qt.UserRole)[2] if idx.isValid() else "ALL"
 
-        def work():
-            try:
-                info = {}
-                if s["mode"] == "xtream":
-                    x = s["xtream"]
-                    chans, info = core.load_xtream(x["server"], x["username"], x["password"])
-                else:
-                    chans = core.load_m3u(s["m3u"])
-                self.after(0, self._loaded, chans, info, None)
-            except Exception as e:  # noqa: BLE001
-                self.after(0, self._loaded, [], {}, e)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _loaded(self, chans, info, err):
-        self.config(cursor="")
-        if err:
-            self.status.configure(text="فشل التحميل")
-            messagebox.showerror("خطأ", f"تعذر تحميل القنوات:\n{err}")
-            return
-        self.channels = chans
-        self.groups = {}
-        for c in chans:
-            self.groups.setdefault(c.group, []).append(c)
-        self.cat_lb.delete(0, "end")
-        for g in [ALL, FAV, *self.groups.keys()]:
-            self.cat_lb.insert("end", g)
-        self.cat_lb.selection_set(0)
-        self._filter()
-        self.status.configure(text=f"تم تحميل {len(chans)} قناة")
-
-        exp = info.get("exp_date")
-        if exp and str(exp).isdigit():
-            import datetime as dt
-            d = dt.datetime.fromtimestamp(int(exp)).strftime("%Y-%m-%d")
-            self.account_lbl.configure(text=f"الاشتراك ينتهي: {d}")
-        else:
-            self.account_lbl.configure(text="")
-
-    def _selected_group(self):
-        sel = self.cat_lb.curselection()
-        return self.cat_lb.get(sel[0]) if sel else ALL
-
-    def _schedule_filter(self):
-        if self._search_job:
-            self.after_cancel(self._search_job)
-        self._search_job = self.after(200, self._filter)
-
-    def _filter(self):
-        g = self._selected_group()
-        if g == ALL:
-            items = self.channels
-        elif g == FAV:
-            items = [c for c in self.channels if c.url in self.favs]
-        else:
-            items = self.groups.get(g, [])
-        q = self.search_var.get().strip().lower()
+    def apply_filter(self):
+        idx = self.cat_view.currentIndex()
+        row = idx.data(Qt.UserRole) if idx.isValid() else (ALL, 0, "ALL")
+        q = self.search.text().strip().lower()
         if q:
-            items = [c for c in items if q in c.name.lower()]
-        self.visible = items
-        self.ch_lb.delete(0, "end")
-        self.ch_lb.insert("end", *[c.name for c in items])
+            res = [i for i in self.items or [] if q in i.name.lower()]
+        elif row[2]:
+            res = self.special_items(row[2])
+        else:
+            res = self.by_cat.get(row[0], [])
+        self.model.set_items(res)
+        self.count_lbl.setText(f"{len(res)}")
+        self.set_heading("نتائج البحث" if q else row[0])
+        self.on_filtered()
 
-    def _on_close(self):
-        self.settings["volume"] = int(self.vol.get())
-        core.save_settings(self.settings)
-        if self.player:
-            self.player.stop()
-        self.destroy()
+    def set_heading(self, text):
+        pass
+
+    def on_filtered(self):
+        pass
+
+    def set_loading(self, text):
+        self.count_lbl.setText("…")
+        self.model.set_items([])
+
+
+class LivePage(SectionPage):
+    kind = "live"
+    title = "التصنيفات"
+
+    def __init__(self, win):
+        super().__init__(win)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setHandleWidth(12)
+        self.split.setChildrenCollapsible(False)
+        lay.addWidget(self.split)
+
+        self.cat_panel.setMinimumWidth(200)
+        self.split.addWidget(self.cat_panel)
+
+        self.ch_panel = QFrame()
+        self.ch_panel.setObjectName("panel")
+        chl = QVBoxLayout(self.ch_panel)
+        chl.setContentsMargins(4, 16, 4, 8)
+        chl.setSpacing(8)
+        top = QHBoxLayout()
+        top.setContentsMargins(14, 0, 14, 0)
+        self.heading = label(ALL, "h2")
+        top.addWidget(self.heading)
+        top.addStretch(1)
+        top.addWidget(self.count_lbl)
+        chl.addLayout(top)
+        sw = QHBoxLayout()
+        sw.setContentsMargins(8, 0, 8, 2)
+        sw.addWidget(self.search)
+        chl.addLayout(sw)
+        self.view = make_list(ChannelDelegate(win))
+        self.view.setModel(self.model)
+        self.view.clicked.connect(lambda i: win.play(i.data(Qt.UserRole)))
+        self.view.doubleClicked.connect(lambda i: win.set_theater(True))
+        self.view.activated.connect(lambda i: win.play(i.data(Qt.UserRole)))
+        chl.addWidget(self.view)
+        self.empty = label("", "muted", wrap=True)
+        self.empty.setAlignment(Qt.AlignCenter)
+        chl.addWidget(self.empty, 1)
+        self.empty.hide()
+        self.ch_panel.setMinimumWidth(300)
+        self.split.addWidget(self.ch_panel)
+
+        self.right = QWidget()
+        rl = QVBoxLayout(self.right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(12)
+        self.player_box = QFrame()
+        pbl = QVBoxLayout(self.player_box)
+        pbl.setContentsMargins(0, 0, 0, 0)
+        pbl.setSpacing(0)
+        self.video = VideoWidget()
+        self.video.double_clicked.connect(win.toggle_theater)
+        pbl.addWidget(self.video, 1)
+        self.controls = ControlBar(win)
+        pbl.addWidget(self.controls)
+        rl.addWidget(self.player_box, 3)
+        self.info = InfoCard(win)
+        rl.addWidget(self.info, 2)
+        self.split.addWidget(self.right)
+        self.split.setStretchFactor(2, 1)
+        self.split.setSizes([220, 360, 760])
+
+    def specials(self):
+        return [(ALL, "ALL"), (FAV, "FAV"), (RECENT, "RECENT")]
+
+    def set_heading(self, text):
+        self.heading.setText(text)
+
+    def on_filtered(self):
+        n = self.model.rowCount()
+        self.view.setVisible(n > 0)
+        self.empty.setVisible(n == 0)
+        sp = self.current_special()
+        self.empty.setText("ما أضفت قنوات للمفضلة بعد.\nشغّل قناة واضغط ☆" if sp == "FAV" and not self.search.text()
+                           else "لا توجد نتائج")
+
+    def set_loading(self, text):
+        super().set_loading(text)
+        self.view.hide()
+        self.empty.setText(text)
+        self.empty.show()
+
+    def set_theater(self, on):
+        for w in (self.cat_panel, self.ch_panel, self.info):
+            w.setVisible(not on)
+        self.layout().setContentsMargins(*((0, 0, 0, 0) if on else (14, 14, 14, 14)))
+        self.split.setHandleWidth(0 if on else 12)
+
+
+class GridPage(SectionPage):
+    def __init__(self, win, kind, title):
+        self.kind, self.title = kind, title
+        super().__init__(win)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        split = QSplitter(Qt.Horizontal)
+        split.setHandleWidth(12)
+        split.setChildrenCollapsible(False)
+        lay.addWidget(split)
+        self.cat_panel.setMinimumWidth(220)
+        split.addWidget(self.cat_panel)
+
+        content = QFrame()
+        content.setObjectName("panel")
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(16, 16, 8, 8)
+        cl.setSpacing(12)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.heading = label(ALL, "h2")
+        row.addWidget(self.heading)
+        row.addWidget(self.count_lbl)
+        row.addStretch(1)
+        self.search.setFixedWidth(280)
+        row.addWidget(self.search)
+        cl.addLayout(row)
+        self.view = make_list(PosterDelegate(win), grid=True)
+        self.view.setModel(self.model)
+        self.view.clicked.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
+        self.view.activated.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
+        cl.addWidget(self.view)
+        self.empty = label("", "muted", wrap=True)
+        self.empty.setAlignment(Qt.AlignCenter)
+        cl.addWidget(self.empty, 1)
+        self.empty.hide()
+        split.addWidget(content)
+        split.setStretchFactor(1, 1)
+        split.setSizes([240, 1000])
+
+    def specials(self):
+        sp = [(ALL, "ALL"), (FAV, "FAV")]
+        if self.kind == "vod":
+            sp.append((CONTINUE, "CONTINUE"))
+        return sp
+
+    def set_heading(self, text):
+        self.heading.setText(text)
+
+    def on_filtered(self):
+        n = self.model.rowCount()
+        self.empty.setVisible(n == 0)
+        self.view.setVisible(n > 0)
+        sp = self.current_special()
+        self.empty.setText({"FAV": "المفضلة فاضية", "CONTINUE": "ما فيه أفلام بديت تشوفها"}.get(sp, "لا يوجد شيء هنا")
+                           if not self.search.text() else "لا توجد نتائج")
+
+    def set_loading(self, text):
+        super().set_loading(text)
+        self.empty.setText(text)
+        self.empty.show()
+        self.view.hide()
+
+
+class ControlBar(QFrame):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("controls")
+        self.setFixedHeight(66)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 6, 12, 6)
+        lay.setSpacing(4)
+
+        self.btn_play = ghost("pause", "تشغيل / إيقاف مؤقت (مسافة)", 22)
+        self.btn_play.clicked.connect(win.toggle_pause)
+        self.btn_up = ghost("up", "القناة السابقة (Page Up)")
+        self.btn_up.clicked.connect(lambda: win.step(-1))
+        self.btn_down = ghost("down", "القناة التالية (Page Down)")
+        self.btn_down.clicked.connect(lambda: win.step(1))
+        for b in (self.btn_play, self.btn_up, self.btn_down):
+            lay.addWidget(b)
+        lay.addSpacing(8)
+
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        trow = QHBoxLayout()
+        trow.setSpacing(8)
+        self.live_tag = label("مباشر", "live")
+        self.title = label("", "h3")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        trow.addWidget(self.live_tag)
+        trow.addWidget(self.title, 1)
+        info.addLayout(trow)
+        self.sub = label("", "dim")
+        self.sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        info.addWidget(self.sub)
+        self.seek_row = QWidget()
+        sr = QHBoxLayout(self.seek_row)
+        sr.setContentsMargins(0, 2, 0, 0)
+        self.t_cur = label("00:00", "dim")
+        self.seek = QSlider(Qt.Horizontal)
+        self.seek.setRange(0, 1000)
+        self.seek.sliderReleased.connect(self._seek)
+        self.t_len = label("00:00", "dim")
+        sr.addWidget(self.t_cur)
+        sr.addWidget(self.seek, 1)
+        sr.addWidget(self.t_len)
+        info.addWidget(self.seek_row)
+        lay.addLayout(info, 1)
+        lay.addSpacing(10)
+
+        self.btn_fav = ghost("star", "المفضلة")
+        self.btn_fav.clicked.connect(lambda: win.toggle_fav())
+        lay.addWidget(self.btn_fav)
+        self.btn_mute = ghost("vol", "كتم الصوت (M)")
+        self.btn_mute.clicked.connect(win.toggle_mute)
+        lay.addWidget(self.btn_mute)
+        self.vol = QSlider(Qt.Horizontal)
+        self.vol.setRange(0, 100)
+        self.vol.setFixedWidth(96)
+        self.vol.setValue(int(win.settings.get("volume", 80)))
+        self.vol.valueChanged.connect(win.player_volume)
+        lay.addWidget(self.vol)
+        self.btn_full = ghost("full", "ملء الشاشة (F11 أو دبل كلك)")
+        self.btn_full.clicked.connect(win.toggle_theater)
+        lay.addWidget(self.btn_full)
+        self.set_mode(None)
+
+    def set_mode(self, item):
+        live = item is not None and item.kind == "live"
+        vod = item is not None and not live
+        self.live_tag.setVisible(live)
+        self.btn_up.setVisible(live)
+        self.btn_down.setVisible(live)
+        self.seek_row.setVisible(vod)
+        self.sub.setVisible(not vod)
+        self.btn_fav.setVisible(item is not None and item.kind != "episode")
+        self.title.setText(item.name if item else "لا يوجد تشغيل")
+        self.sub.setText((item.cat if live else "") if item else "اختر قناة للمشاهدة")
+        if vod:
+            self.update_time(0, 0)
+        self.update_fav(item)
+
+    def update_fav(self, item):
+        on = item is not None and item.key in self.win.favs
+        self.btn_fav.setIcon(icon("starf" if on else "star", GOLD if on else TXT, size=20))
+
+    def set_playing(self, playing):
+        self.btn_play.setIcon(icon("pause" if playing else "play", TXT, size=22))
+
+    def update_time(self, cur, length):
+        if not self.seek.isSliderDown():
+            self.seek.setValue(int(cur * 1000 / length) if length > 0 else 0)
+        self.t_cur.setText(fmt_ms(cur))
+        self.t_len.setText(fmt_ms(length))
+
+    def _seek(self):
+        length = self.win.player.length()
+        if length > 0:
+            self.win.player.seek(self.seek.value() * length / 1000)
+
+
+class InfoCard(QFrame):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        self.logo = QLabel()
+        self.logo.setFixedSize(60, 60)
+        self.logo.setAlignment(Qt.AlignCenter)
+        self.logo.setStyleSheet("background:#0f1218; border-radius:14px;")
+        top.addWidget(self.logo)
+        tv = QVBoxLayout()
+        tv.setSpacing(2)
+        self.name = label("", "h2")
+        self.cat = label("", "muted")
+        tv.addStretch(1)
+        tv.addWidget(self.name)
+        tv.addWidget(self.cat)
+        tv.addStretch(1)
+        top.addLayout(tv, 1)
+        lay.addLayout(top)
+        lay.addSpacing(8)
+
+        nrow = QHBoxLayout()
+        self.now_tag = label("يعرض الآن", "badge")
+        self.now_tag.setStyleSheet(f"color:{ACC}; font-weight:700;")
+        self.now_time = label("", "dim")
+        nrow.addWidget(self.now_tag)
+        nrow.addStretch(1)
+        nrow.addWidget(self.now_time)
+        lay.addLayout(nrow)
+        self.now_title = label("", "h3", wrap=True)
+        lay.addWidget(self.now_title)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setRange(0, 1000)
+        lay.addWidget(self.progress)
+        self.now_desc = label("", "muted", wrap=True)
+        self.now_desc.setAlignment(Qt.AlignTop | Qt.AlignLeading)
+        self.now_desc.setMaximumHeight(64)
+        lay.addWidget(self.now_desc)
+        lay.addStretch(1)
+        self.next = label("", "dim", wrap=True)
+        lay.addWidget(self.next)
+        self.show_item(None)
+
+    def show_item(self, it):
+        self.name.setText(it.name if it else "المعاينة")
+        self.cat.setText(it.cat if it else "اختر قناة من القائمة وتبدأ المعاينة هنا")
+        pm = self.win.images.get(it.logo, 46, 46) if it else None
+        self.logo.setPixmap(pm if pm else svg_pixmap("tv", MUTED, 28))
+        self.show_epg(it)
+
+    def show_epg(self, it):
+        lst = self.win.epg.get(it.key) if it else None
+        now = self.win.epg_now(it) if it else None
+        for w in (self.now_tag, self.now_time, self.progress, self.now_desc):
+            w.setVisible(now is not None)
+        if now is None:
+            if it is None:
+                txt = ""
+            elif lst is not None or self.win.client_kind() != "xtream":
+                txt = "لا يوجد دليل برامج لهذي القناة"
+            else:
+                txt = "جاري تحميل دليل البرامج…"
+            self.now_title.setText(txt)
+            self.now_title.setStyleSheet(f"color:{MUTED}; font-weight:400;")
+            self.next.setText("")
+            return
+        self.now_title.setStyleSheet("")
+        self.now_title.setText(now["title"])
+        self.now_time.setText(f"{hhmm(now['start'])} – {hhmm(now['stop'])}")
+        span = max(1, now["stop"] - now["start"])
+        self.progress.setValue(int(1000 * min(1, max(0, (time.time() - now["start"]) / span))))
+        self.now_desc.setText(now["desc"])
+        nxt = [e for e in lst if e["start"] >= now["stop"]]
+        self.next.setText(f"التالي   {hhmm(nxt[0]['start'])}   {nxt[0]['title']}" if nxt else "")
+
+
+class DetailPage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.item = None
+        self.info = {}
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(30, 22, 30, 22)
+        outer.setSpacing(16)
+        top = QHBoxLayout()
+        back = QPushButton("  رجوع")
+        back.setIcon(icon("back", TXT, size=18))
+        back.setCursor(Qt.PointingHandCursor)
+        back.clicked.connect(win.go_back)
+        top.addWidget(back)
+        top.addStretch(1)
+        outer.addLayout(top)
+
+        body = QHBoxLayout()
+        body.setSpacing(32)
+        self.poster = QLabel()
+        self.poster.setFixedSize(250, 370)
+        self.poster.setAlignment(Qt.AlignCenter)
+        self.poster.setStyleSheet(f"background:{SURF2}; border-radius:16px;")
+        pc = QVBoxLayout()
+        pc.addWidget(self.poster)
+        pc.addStretch(1)
+        body.addLayout(pc)
+
+        col = QVBoxLayout()
+        col.setSpacing(12)
+        self.title = label("", "h1", wrap=True)
+        col.addWidget(self.title)
+        self.meta = QHBoxLayout()
+        self.meta.setSpacing(8)
+        col.addLayout(self.meta)
+        self.plot = label("", wrap=True)
+        self.plot.setStyleSheet("color:#c9cedb; font-size:10.5pt;")
+        self.plot.setMaximumWidth(860)
+        col.addWidget(self.plot)
+        self.credits = label("", "muted", wrap=True)
+        self.credits.setMaximumWidth(860)
+        col.addWidget(self.credits)
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        self.btn_resume = QPushButton()
+        self.btn_resume.setObjectName("primary")
+        self.btn_resume.setIcon(icon("play", "#ffffff", size=18))
+        self.btn_resume.clicked.connect(lambda: self._play(resume=True))
+        self.btn_play = QPushButton()
+        self.btn_play.setIcon(icon("play", "#ffffff", size=18))
+        self.btn_play.clicked.connect(lambda: self._play(resume=False))
+        self.btn_fav = QPushButton()
+        self.btn_fav.clicked.connect(self._fav)
+        for b in (self.btn_resume, self.btn_play, self.btn_fav):
+            b.setCursor(Qt.PointingHandCursor)
+            btns.addWidget(b)
+        btns.addStretch(1)
+        col.addSpacing(4)
+        col.addLayout(btns)
+
+        self.series_box = QWidget()
+        sb = QVBoxLayout(self.series_box)
+        sb.setContentsMargins(0, 10, 0, 0)
+        sb.setSpacing(10)
+        self.season_row = QHBoxLayout()
+        self.season_row.setSpacing(8)
+        sb.addLayout(self.season_row)
+        self.season_group = QButtonGroup(self)
+        self.ep_model = ListModel()
+        self.ep_view = make_list(EpisodeDelegate(win))
+        self.ep_view.setModel(self.ep_model)
+        self.ep_view.clicked.connect(lambda i: self._play_episode(i.data(Qt.UserRole)))
+        self.ep_view.activated.connect(lambda i: self._play_episode(i.data(Qt.UserRole)))
+        sb.addWidget(self.ep_view, 1)
+        col.addWidget(self.series_box, 1)
+        self.status = label("", "muted")
+        col.addWidget(self.status)
+        col.addStretch(0)
+        body.addLayout(col, 1)
+        outer.addLayout(body, 1)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(BG))
+        url = self.info.get("backdrop") or (self.item.logo if self.item else "")
+        pm = self.win.images.get(url, self.width(), self.height(), fill=True) if url else None
+        if pm:
+            p.setOpacity(0.2)
+            sz = pm.deviceIndependentSize()
+            p.drawPixmap(int((self.width() - sz.width()) / 2), int((self.height() - sz.height()) / 2), pm)
+            p.setOpacity(1)
+            g = QLinearGradient(0, 0, 0, self.height())
+            g.setColorAt(0, QColor(12, 14, 19, 110))
+            g.setColorAt(0.7, QColor(12, 14, 19, 245))
+            g.setColorAt(1, QColor(12, 14, 19, 255))
+            p.fillRect(self.rect(), g)
+
+    def open(self, item):
+        self.item = item
+        self.info = {}
+        self.title.setText(item.name)
+        self.plot.setText(item.extra.get("plot", ""))
+        self.credits.setText("")
+        self._meta(item.year, item.rating, item.extra.get("genre", ""), "")
+        self._poster()
+        is_series = item.kind == "series" and not item.url
+        self.series_box.setVisible(is_series)
+        self.btn_play.setVisible(not is_series)
+        self.ep_model.set_items([])
+        self._clear_seasons()
+        self.refresh_buttons()
+        self.update()
+        if self.win.client_kind() != "xtream" or not (is_series or item.kind == "vod"):
+            self.status.setText("")
+            return
+        self.status.setText("جاري تحميل التفاصيل…")
+        fn = self.win.client.series_info if is_series else self.win.client.vod_info
+        run_async(lambda: fn(item), lambda res, err, it=item: self._loaded(it, res, err))
+
+    def _loaded(self, item, info, err):
+        if item is not self.item:
+            return
+        if err:
+            self.status.setText(f"تعذر تحميل التفاصيل: {err}")
+            return
+        self.status.setText("")
+        self.info = info
+        if info.get("plot"):
+            self.plot.setText(info["plot"])
+        cr = []
+        if info.get("director"):
+            cr.append(f"إخراج: {info['director']}")
+        if info.get("cast"):
+            cr.append(f"بطولة: {info['cast']}")
+        self.credits.setText("\n".join(cr))
+        self._meta(info.get("year"), info.get("rating"), info.get("genre"), info.get("duration"))
+        self._poster()
+        if "seasons" in info:
+            self._seasons(info["seasons"])
+        self.update()
+
+    def _meta(self, year, rating, genre, duration):
+        while self.meta.count():
+            w = self.meta.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if rating:
+            b = label(f"★ {rating}", "badge")
+            b.setStyleSheet(f"color:{GOLD}; font-weight:700;")
+            self.meta.addWidget(b)
+        for v in (year, duration, genre):
+            if v:
+                self.meta.addWidget(label(str(v), "badge"))
+        self.meta.addStretch(1)
+
+    def _poster(self):
+        url = self.info.get("poster") or (self.item.logo if self.item else "")
+        pm = self.win.images.get(url, 250, 370, fill=True)
+        if not pm:
+            self.poster.setPixmap(svg_pixmap("movie", DIM, 56))
+            return
+        out = QPixmap(pm.size())
+        out.setDevicePixelRatio(pm.devicePixelRatio())
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, 250, 370), 16, 16)
+        p.setClipPath(path)
+        sz = pm.deviceIndependentSize()
+        p.drawPixmap(int((250 - sz.width()) / 2), int((370 - sz.height()) / 2), pm)
+        p.end()
+        self.poster.setPixmap(out)
+
+    def image_loaded(self, url):
+        if self.item and url in (self.info.get("poster"), self.info.get("backdrop"), self.item.logo):
+            self._poster()
+            self.update()
+
+    def _clear_seasons(self):
+        for b in self.season_group.buttons():
+            self.season_group.removeButton(b)
+            b.deleteLater()
+        while self.season_row.count():
+            self.season_row.takeAt(0)
+
+    def _seasons(self, seasons):
+        self._clear_seasons()
+        if not seasons:
+            self.status.setText("لا توجد حلقات")
+            return
+        for i, (s, eps) in enumerate(seasons.items()):
+            b = QPushButton(f"الموسم {s}")
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setMinimumWidth(QFontMetrics(_font(b.font(), bold=True)).horizontalAdvance(b.text()) + 44)
+            b.clicked.connect(lambda _=False, e=eps: self.ep_model.set_items(e))
+            self.season_group.addButton(b)
+            self.season_row.addWidget(b)
+            if i == 0:
+                b.setChecked(True)
+                self.ep_model.set_items(eps)
+        self.season_row.addStretch(1)
+
+    def refresh_buttons(self):
+        it = self.item
+        if not it:
+            return
+        pos = self.win.positions.get(it.key) if it.url else None
+        self.btn_resume.setVisible(bool(pos))
+        if pos:
+            self.btn_resume.setText(f"  استكمال من {fmt_ms(pos[0])}")
+            self.btn_play.setObjectName("")
+            self.btn_play.setText("  من البداية")
+        else:
+            self.btn_play.setObjectName("primary")
+            self.btn_play.setText("  تشغيل")
+        repolish(self.btn_play)
+        fav = it.key in self.win.favs
+        self.btn_fav.setIcon(icon("starf" if fav else "star", GOLD if fav else TXT, size=18))
+        self.btn_fav.setText("  في المفضلة" if fav else "  أضف للمفضلة")
+        self.ep_view.viewport().update()
+
+    def _play(self, resume):
+        pos = self.win.positions.get(self.item.key) if resume else None
+        self.win.play(self.item, start_ms=pos[0] if pos else 0)
+
+    def _play_episode(self, ep):
+        pos = self.win.positions.get(ep.key)
+        s = ep.extra.get("season", "")
+        play_item = core.Item("episode", f"{self.item.name} — م{s} ح{ep.num}  {ep.name}", ep.url,
+                              self.item.name, ep.logo or self.item.logo, ep.id, ep.num)
+        self.win.play(play_item, start_ms=pos[0] if pos else 0)
+
+    def _fav(self):
+        self.win.toggle_fav(self.item)
+        self.refresh_buttons()
+
+
+class AccountPage(QWidget):
+    BUFFERS = [(800, "قليل — تبديل أسرع"), (1500, "متوسط (افتراضي)"), (3000, "كبير"),
+               (6000, "كبير جداً — للنت الضعيف")]
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(30, 26, 30, 26)
+        lay.setSpacing(16)
+        lay.addWidget(label("الحساب والإعدادات", "h1"))
+
+        card = QFrame()
+        card.setObjectName("card")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(24, 20, 24, 20)
+        cl.setSpacing(10)
+        cl.addWidget(label("الاشتراك", "h2"))
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(9)
+        cl.addLayout(self.rows)
+        row = QHBoxLayout()
+        b1 = QPushButton("  تحديث القوائم")
+        b1.setIcon(icon("refresh", TXT, size=18))
+        b1.clicked.connect(win.reload_all)
+        b2 = QPushButton("  تغيير الاشتراك")
+        b2.setIcon(icon("logout", TXT, size=18))
+        b2.clicked.connect(win.logout)
+        for b in (b1, b2):
+            b.setCursor(Qt.PointingHandCursor)
+            row.addWidget(b)
+        row.addStretch(1)
+        cl.addSpacing(8)
+        cl.addLayout(row)
+        lay.addWidget(card)
+
+        card2 = QFrame()
+        card2.setObjectName("card")
+        c2 = QVBoxLayout(card2)
+        c2.setContentsMargins(24, 20, 24, 20)
+        c2.setSpacing(12)
+        c2.addWidget(label("التشغيل", "h2"))
+        r = QHBoxLayout()
+        r.addWidget(label("التخزين المؤقت (لو القنوات تقطّع كبّره):"))
+        self.buffer = QComboBox()
+        for ms, t in self.BUFFERS:
+            self.buffer.addItem(f"{t}  ({ms / 1000:g} ث)", ms)
+        values = [b[0] for b in self.BUFFERS]
+        cur = int(win.settings.get("buffer", 1500))
+        self.buffer.setCurrentIndex(values.index(cur) if cur in values else 1)
+        self.buffer.currentIndexChanged.connect(self._buffer)
+        r.addWidget(self.buffer)
+        r.addStretch(1)
+        c2.addLayout(r)
+        c2.addWidget(label("الاختصارات", "h3"))
+        keys = [("F11 / دبل كلك", "ملء الشاشة"), ("Esc", "رجوع"), ("↑ ↓  أو  Page Up/Down", "تغيير القناة"),
+                ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("مسافة", "إيقاف مؤقت"),
+                ("← →", "تقديم وترجيع ١٠ ثواني"), ("M", "كتم الصوت"), ("Ctrl + F", "بحث")]
+        grid = QHBoxLayout()
+        grid.setSpacing(24)
+        for chunk in (keys[:5], keys[5:]):
+            col = QVBoxLayout()
+            col.setSpacing(6)
+            for k, v in chunk:
+                rr = QHBoxLayout()
+                kl = label(k, "badge")
+                kl.setStyleSheet("color:white;")
+                rr.addWidget(kl)
+                rr.addWidget(label(v, "muted"))
+                rr.addStretch(1)
+                col.addLayout(rr)
+            grid.addLayout(col)
+        grid.addStretch(1)
+        c2.addLayout(grid)
+        lay.addWidget(card2)
+        lay.addStretch(1)
+
+    def _buffer(self):
+        self.win.settings["buffer"] = self.buffer.currentData()
+        self.win.save()
+
+    def refresh(self, info):
+        while self.rows.count():
+            it = self.rows.takeAt(0)
+            lay = it.layout()
+            while lay and lay.count():
+                w = lay.takeAt(0).widget()
+                if w:
+                    w.deleteLater()
+        s = self.win.settings
+        rows = []
+        if s.get("mode") == "xtream":
+            ui = (info or {}).get("user_info", {})
+            exp = ui.get("exp_date")
+            exp_s = "غير محدود"
+            if exp and str(exp).isdigit():
+                d = datetime.datetime.fromtimestamp(int(exp))
+                exp_s = f"{d:%Y-%m-%d}   (باقي {max((d - datetime.datetime.now()).days, 0)} يوم)"
+            status = {"Active": "فعّال ✓", "Expired": "منتهي", "Banned": "محظور", "Disabled": "موقوف"}.get(
+                ui.get("status"), ui.get("status") or "—")
+            rows = [("النوع", "Xtream Codes"), ("السيرفر", s["xtream"]["server"]),
+                    ("اسم المستخدم", s["xtream"]["username"]), ("الحالة", status), ("ينتهي في", exp_s),
+                    ("الاتصالات", f"{ui.get('active_cons', '0')} من {ui.get('max_connections', '—')}")]
+        elif s.get("mode") == "m3u":
+            rows = [("النوع", "قائمة M3U"), ("المصدر", s.get("m3u", ""))]
+        for k, v in rows:
+            r = QHBoxLayout()
+            kl = label(k, "muted")
+            kl.setFixedWidth(130)
+            r.addWidget(kl)
+            vl = label(str(v))
+            vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            r.addWidget(vl)
+            r.addStretch(1)
+            self.rows.addLayout(r)
+
+
+class LoginPage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("loginbg")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        outer = QVBoxLayout(self)
+        outer.addStretch(1)
+        h = QHBoxLayout()
+        h.addStretch(1)
+        card = QFrame()
+        card.setObjectName("logincard")
+        card.setFixedWidth(460)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(36, 32, 36, 32)
+        cl.setSpacing(12)
+        logo = QLabel()
+        logo.setPixmap(svg_pixmap("live", ACC, 46))
+        logo.setAlignment(Qt.AlignCenter)
+        cl.addWidget(logo)
+        t = label(APP_NAME, "h1")
+        t.setAlignment(Qt.AlignCenter)
+        cl.addWidget(t)
+        st = label("قنوات مباشرة، أفلام ومسلسلات — في برنامج واحد خفيف", "muted")
+        st.setAlignment(Qt.AlignCenter)
+        cl.addWidget(st)
+        cl.addSpacing(10)
+
+        seg = QFrame()
+        seg.setObjectName("segbox")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(4, 4, 4, 4)
+        sl.setSpacing(4)
+        self.b_xt = QPushButton("Xtream Codes")
+        self.b_m3 = QPushButton("رابط M3U")
+        grp = QButtonGroup(self)
+        for b in (self.b_xt, self.b_m3):
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            grp.addButton(b)
+            sl.addWidget(b)
+        cl.addWidget(seg)
+
+        self.stack = QStackedWidget()
+        xt = QWidget()
+        xl = QVBoxLayout(xt)
+        xl.setContentsMargins(0, 6, 0, 0)
+        xl.setSpacing(8)
+        s = win.settings.get("xtream", {})
+        self.server = self._field(xl, "السيرفر", "http://example.com:8080", s.get("server", ""))
+        self.user = self._field(xl, "اسم المستخدم", "", s.get("username", ""))
+        self.pwd = self._field(xl, "كلمة المرور", "", s.get("password", ""))
+        self.pwd.setEchoMode(QLineEdit.Password)
+        self.stack.addWidget(xt)
+        m3 = QWidget()
+        ml = QVBoxLayout(m3)
+        ml.setContentsMargins(0, 6, 0, 0)
+        ml.setSpacing(8)
+        self.m3u = self._field(ml, "رابط القائمة أو ملف", "http://…/get.php?…", win.settings.get("m3u", ""))
+        br = QPushButton("اختيار ملف من الجهاز…")
+        br.setCursor(Qt.PointingHandCursor)
+        br.clicked.connect(self._browse)
+        ml.addWidget(br)
+        ml.addStretch(1)
+        self.stack.addWidget(m3)
+        cl.addWidget(self.stack)
+        self.b_xt.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.b_m3.clicked.connect(lambda: self.stack.setCurrentIndex(1))
+        if win.settings.get("mode") == "m3u":
+            self.b_m3.setChecked(True)
+            self.stack.setCurrentIndex(1)
+        else:
+            self.b_xt.setChecked(True)
+
+        self.error = label("", "error", wrap=True)
+        self.error.hide()
+        cl.addWidget(self.error)
+        cl.addSpacing(4)
+        self.go = QPushButton("دخول")
+        self.go.setObjectName("primary")
+        self.go.setCursor(Qt.PointingHandCursor)
+        self.go.setMinimumHeight(46)
+        self.go.clicked.connect(self.submit)
+        cl.addWidget(self.go)
+        for f in (self.server, self.user, self.pwd, self.m3u):
+            f.returnPressed.connect(self.submit)
+        h.addWidget(card)
+        h.addStretch(1)
+        outer.addLayout(h)
+        outer.addStretch(1)
+
+    @staticmethod
+    def _field(lay, title, ph, val):
+        lay.addWidget(label(title, "muted"))
+        e = QLineEdit(val)
+        e.setPlaceholderText(ph)
+        lay.addWidget(e)
+        return e
+
+    def _browse(self):
+        f, _ = QFileDialog.getOpenFileName(self, "اختيار قائمة", "", "M3U (*.m3u *.m3u8);;الكل (*.*)")
+        if f:
+            self.m3u.setText(f)
+
+    def set_busy(self, busy, error=""):
+        self.go.setEnabled(not busy)
+        self.go.setText("جاري الاتصال…" if busy else "دخول")
+        self.error.setText(error)
+        self.error.setVisible(bool(error))
+
+    def submit(self):
+        if self.stack.currentIndex() == 0:
+            s, u, p = self.server.text().strip(), self.user.text().strip(), self.pwd.text().strip()
+            if not (s and u and p):
+                self.set_busy(False, "عبّ كل الحقول")
+                return
+            acc = {"mode": "xtream", "xtream": {"server": s, "username": u, "password": p}}
+        else:
+            m = self.m3u.text().strip()
+            if not m:
+                self.set_busy(False, "حط الرابط أو اختر ملف")
+                return
+            acc = {"mode": "m3u", "m3u": m}
+        self.win.login(acc)
+
+
+# ------------------------------------------------------------------ main window
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.resize(1360, 820)
+        self.setMinimumSize(1000, 620)
+        self.settings = core.load_settings()
+        self.favs = set(self.settings.get("favorites", []))
+        self.recent = list(self.settings.get("recent", []))
+        self.positions = OrderedDict((k, tuple(v)) for k, v in self.settings.get("positions", {}).items())
+        self.client = None
+        self.data = {}
+        self.loading = set()
+        self.epg = {}
+        self.current = None
+        self.prev_live = None
+        self.paused_live = None
+        self.theater = False
+        self.back_page = None      # where "رجوع" in the detail page goes
+        self.vod_return = None     # where to go after a movie/episode stops
+        self._was_max = False
+        self._num_buf = ""
+        self._last_cursor = QPoint()
+        self.images = ImageCache()
+        self.player = Player()
+        self.player.state.connect(self._player_state)
+
+        self.root = QStackedWidget()
+        self.setCentralWidget(self.root)
+        self.login_page = LoginPage(self)
+        self.root.addWidget(self.login_page)
+
+        self.shell = QWidget()
+        self.shell.setObjectName("shell")
+        sl = QHBoxLayout(self.shell)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        self.nav = QFrame()
+        self.nav.setObjectName("nav")
+        self.nav.setFixedWidth(90)
+        nl = QVBoxLayout(self.nav)
+        nl.setContentsMargins(9, 18, 9, 16)
+        nl.setSpacing(6)
+        brand = QLabel()
+        brand.setPixmap(svg_pixmap("live", ACC, 32))
+        brand.setAlignment(Qt.AlignCenter)
+        nl.addWidget(brand)
+        nl.addSpacing(20)
+        self.nav_group = QButtonGroup(self)
+        self.nav_btns = {}
+        for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات")):
+            nl.addWidget(self._nav_btn(key, ic, text))
+        nl.addStretch(1)
+        nl.addWidget(self._nav_btn("account", "user", "الحساب"))
+        sl.addWidget(self.nav)
+
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("pages")
+        self.live = LivePage(self)
+        self.vod = GridPage(self, "vod", "الأفلام")
+        self.series = GridPage(self, "series", "المسلسلات")
+        self.detail = DetailPage(self)
+        self.account = AccountPage(self)
+        for p in (self.live, self.vod, self.series, self.detail, self.account):
+            self.pages.addWidget(p)
+        sl.addWidget(self.pages, 1)
+        self.root.addWidget(self.shell)
+
+        self.images.loaded.connect(self._image_loaded)
+        self.live.video.msg.setText(self.player.error or "اختر قناة من القائمة")
+
+        self._tick = QTimer(self, interval=500, timeout=self._on_tick)
+        self._tick.start()
+        self._hide_timer = QTimer(self, singleShot=True, interval=3000, timeout=self._autohide)
+        self._num_timer = QTimer(self, singleShot=True, interval=1400, timeout=self._jump_number)
+        self._shortcuts()
+        QApplication.instance().installEventFilter(self)
+
+        if self.settings.get("mode"):
+            self.login(self.settings, startup=True)
+        else:
+            self.root.setCurrentWidget(self.login_page)
+
+    # -------------------------------------------------- helpers
+    def _nav_btn(self, key, ic, text):
+        b = QToolButton()
+        b.setObjectName("navbtn")
+        b.setText(text)
+        b.setIcon(icon(ic, MUTED, "#ffffff", 24))
+        b.setIconSize(QSize(24, 24))
+        b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        b.setCheckable(True)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        b.clicked.connect(lambda: self.show_section(key))
+        self.nav_group.addButton(b)
+        self.nav_btns[key] = b
+        return b
+
+    def save(self):
+        self.settings["favorites"] = sorted(self.favs)
+        self.settings["recent"] = self.recent[:40]
+        while len(self.positions) > 300:
+            self.positions.popitem(last=False)
+        self.settings["positions"] = {k: list(v) for k, v in self.positions.items()}
+        try:
+            core.save_settings(self.settings)
+        except OSError:
+            pass
+
+    def client_kind(self):
+        return self.client.kind if self.client else None
+
+    def epg_now(self, it):
+        now = time.time()
+        for e in self.epg.get(it.key) or ():
+            if e["start"] <= now < e["stop"]:
+                return e
+        return None
+
+    def _shortcuts(self):
+        def sc(keys, fn):
+            for k in keys:
+                QShortcut(QKeySequence(k), self, activated=fn)
+        sc(["F11", "F"], self.toggle_theater)
+        sc(["Esc"], self.escape)
+        sc(["PgUp"], lambda: self.step(-1))
+        sc(["PgDown"], lambda: self.step(1))
+        sc(["Backspace"], self.previous_channel)
+        sc(["M"], self.toggle_mute)
+        sc(["Ctrl+F"], self.focus_search)
+        for d in "0123456789":
+            sc([d], lambda d=d: self._type_number(d))
+
+    def eventFilter(self, obj, ev):
+        # In full screen the arrows and space control the player instead of the lists.
+        if self.theater and ev.type() == QEvent.KeyPress and self.isActiveWindow():
+            k = ev.key()
+            live = self.current is not None and self.current.kind == "live"
+            if k in (Qt.Key_Up, Qt.Key_Down) and live:
+                self.step(-1 if k == Qt.Key_Up else 1)
+                return True
+            if k in (Qt.Key_Left, Qt.Key_Right) and self.current and not live:
+                self.player.seek(self.player.time() + (10000 if k == Qt.Key_Right else -10000))
+                self._show_controls()
+                return True
+            if k == Qt.Key_Space:
+                self.toggle_pause()
+                return True
+        return super().eventFilter(obj, ev)
+
+    # -------------------------------------------------- account
+    def login(self, acc, startup=False):
+        if acc["mode"] == "xtream":
+            x = acc["xtream"]
+            client = core.XtreamClient(x["server"], x["username"], x["password"])
+        else:
+            client = core.M3UClient(acc["m3u"])
+        if startup:
+            self.root.setCurrentWidget(self.shell)
+            self.show_section("live", load=False)
+            self.live.set_loading("جاري الاتصال بالسيرفر…")
+        else:
+            self.login_page.set_busy(True)
+        run_async(client.auth, lambda info, err: self._logged_in(acc, client, info, err))
+
+    def _logged_in(self, acc, client, info, err):
+        if err:
+            self.login_page.set_busy(False, f"تعذر الدخول: {err}")
+            self.root.setCurrentWidget(self.login_page)
+            return
+        self.login_page.set_busy(False)
+        self.settings.update({k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")})
+        self.save()
+        self.client = client
+        self.data.clear()
+        self.epg.clear()
+        self.account.refresh(info or {})
+        self.root.setCurrentWidget(self.shell)
+        self.show_section("live")
+
+    def logout(self):
+        self.stop_playback()
+        self.client = None
+        self.data.clear()
+        for p in (self.live, self.vod, self.series):
+            p.items = None
+        self.root.setCurrentWidget(self.login_page)
+
+    def reload_all(self):
+        if not self.client:
+            return
+        if self.client.kind == "m3u":
+            self.client._items = None
+        self.data.clear()
+        self.epg.clear()
+        for k in ("live", "vod", "series"):
+            self.load_section(k)
+        run_async(self.client.auth, lambda info, err: None if err else self.account.refresh(info))
+
+    def load_section(self, kind):
+        if not self.client or kind in self.loading:
+            return
+        self.loading.add(kind)
+        page = self._page(kind)
+        page.set_loading("جاري تحميل القائمة…")
+        client = self.client
+        run_async(lambda: client.section(kind), lambda res, err: self._section_loaded(client, kind, res, err))
+
+    def _page(self, kind):
+        return {"live": self.live, "vod": self.vod, "series": self.series}[kind]
+
+    def _section_loaded(self, client, kind, res, err):
+        self.loading.discard(kind)
+        if client is not self.client:
+            return
+        page = self._page(kind)
+        if err:
+            page.set_loading(f"تعذر التحميل:\n{err}")
+            return
+        self.data[kind] = res
+        page.set_data(*res)
+
+    # -------------------------------------------------- navigation
+    def show_section(self, key, load=True):
+        if self.theater:
+            self.toggle_theater()
+        page = {"live": self.live, "vod": self.vod, "series": self.series, "account": self.account}[key]
+        leaving_live = self.pages.currentWidget() is self.live and page is not self.live
+        self.pages.setCurrentWidget(page)
+        self.nav_btns[key].setChecked(True)
+        if leaving_live and self.current and self.current.kind == "live":
+            self.player.stop()   # no sound from a hidden preview
+            self.paused_live = self.current
+        if page is self.live and self.paused_live is not None and self.current is self.paused_live:
+            self.paused_live = None
+            self.play(self.current, record=False)
+        if load and key in ("live", "vod", "series") and key not in self.data:
+            self.load_section(key)
+
+    def open_detail(self, item):
+        self.back_page = self.pages.currentWidget()
+        self.detail.open(item)
+        self.pages.setCurrentWidget(self.detail)
+
+    def go_back(self):
+        if self.pages.currentWidget() is self.detail:
+            self.pages.setCurrentWidget(self.back_page or self.vod)
+
+    def escape(self):
+        if self.theater:
+            self.toggle_theater()
+        elif self.pages.currentWidget() is self.detail:
+            self.go_back()
+        elif isinstance(self.focusWidget(), QLineEdit):
+            self.focusWidget().clear()
+
+    def focus_search(self):
+        page = self.pages.currentWidget()
+        if isinstance(page, SectionPage):
+            page.search.setFocus()
+            page.search.selectAll()
+
+    # -------------------------------------------------- playback
+    def play(self, item, start_ms=0, record=True):
+        if self.current and self.current.kind != "live":
+            self._save_position()
+        if item.kind == "live" and self.current and self.current.kind == "live" and self.current.key != item.key:
+            self.prev_live = self.current
+        self.current = item
+        self.live.video.msg.setText(self.player.error or "جاري الاتصال…")
+        self.live.controls.set_mode(item)
+        self.live.controls.set_playing(True)
+        self.setWindowTitle(f"{item.name} — {APP_NAME}")
+        if item.kind == "live":
+            self.live.info.show_item(item)
+            if record:
+                if item.key in self.recent:
+                    self.recent.remove(item.key)
+                self.recent.insert(0, item.key)
+                self.save()
+                self.live.refresh_cats()
+            self._load_epg(item)
+            self.live.view.viewport().update()
+        else:
+            if self.pages.currentWidget() is not self.live:
+                self.vod_return = self.pages.currentWidget()
+            self.pages.setCurrentWidget(self.live)
+            self.set_theater(True)
+        self.player.play(item.url, start_ms / 1000, int(self.settings.get("buffer", 1500)))
+        if self.theater:
+            self._show_controls()
+
+    def stop_playback(self):
+        if self.current and self.current.kind != "live":
+            self._save_position()
+        self.player.stop()
+        self.current = None
+        self.live.controls.set_mode(None)
+        self.live.info.show_item(None)
+        self.live.video.msg.setText(self.player.error or "اختر قناة من القائمة")
+        self.setWindowTitle(APP_NAME)
+
+    def _save_position(self):
+        it = self.current
+        t, length = self.player.time(), self.player.length()
+        if not it or length <= 0:
+            return
+        self.positions.pop(it.key, None)
+        if 60000 < t < length - 90000:
+            self.positions[it.key] = (t, length)
+        self.save()
+
+    def _load_epg(self, item):
+        if self.client_kind() != "xtream" or item.key in self.epg:
+            return
+        client = self.client
+
+        def done(res, err, it=item):
+            self.epg[it.key] = res or []
+            if self.current is it:
+                self.live.info.show_epg(it)
+                self._update_sub()
+            self.live.view.viewport().update()
+        run_async(lambda: client.short_epg(item), done)
+
+    def _update_sub(self):
+        it = self.current
+        if it and it.kind == "live":
+            now = self.epg_now(it)
+            self.live.controls.sub.setText(
+                f"{now['title']}   ·   {hhmm(now['start'])} – {hhmm(now['stop'])}" if now else it.cat)
+
+    def step(self, d):
+        page = self.live
+        n = page.model.rowCount()
+        if not n or (self.current and self.current.kind != "live"):
+            return
+        items = page.model.items
+        i = next((k for k, it in enumerate(items) if self.current and it.key == self.current.key), -1)
+        i = (i + d) % n if i >= 0 else 0
+        page.view.setCurrentIndex(page.model.index(i))
+        self.play(items[i])
+
+    def previous_channel(self):
+        if self.prev_live and (not self.current or self.current.kind == "live"):
+            self.play(self.prev_live)
+
+    def _type_number(self, d):
+        if self.pages.currentWidget() is not self.live or "live" not in self.data:
+            return
+        self._num_buf = (self._num_buf + d)[-5:]
+        self.live.controls.sub.setText(f"الانتقال للقناة رقم  {self._num_buf}…")
+        self._show_controls()
+        self._num_timer.start()
+
+    def _jump_number(self):
+        num, self._num_buf = self._num_buf, ""
+        for it in self.data.get("live", ([], []))[1]:
+            if str(it.num) == num:
+                self.play(it)
+                return
+        self.live.controls.sub.setText(f"ما فيه قناة رقم {num}")
+
+    def toggle_pause(self):
+        if self.current:
+            self.player.toggle_pause()
+
+    def toggle_mute(self):
+        muted = self.player.toggle_mute()
+        self.live.controls.btn_mute.setIcon(icon("mute" if muted else "vol", TXT, size=20))
+
+    def player_volume(self, v):
+        self.player.set_volume(v)
+        self.settings["volume"] = int(v)
+
+    def toggle_fav(self, item=None):
+        item = item or self.current
+        if not item:
+            return
+        if item.key in self.favs:
+            self.favs.discard(item.key)
+        else:
+            self.favs.add(item.key)
+        self.save()
+        self.live.controls.update_fav(self.current)
+        for page in (self.live, self.vod, self.series):
+            page.refresh_cats()
+            if page.current_special() == "FAV":
+                page.apply_filter()
+            page.view.viewport().update()
+
+    def _player_state(self, st):
+        msg = self.live.video.msg
+        if st == "playing":
+            msg.setText("")
+            self.live.controls.set_playing(True)
+            self._update_sub()
+        elif st == "paused":
+            self.live.controls.set_playing(False)
+        elif st == "error":
+            msg.setText("تعذر التشغيل — جرّب قناة ثانية أو كبّر التخزين المؤقت من صفحة الحساب")
+            self.live.controls.sub.setText("تعذر التشغيل")
+        elif st == "ended":
+            if self.current and self.current.kind != "live":
+                self.positions.pop(self.current.key, None)
+                self.save()
+                self._finish_vod()
+        elif st.startswith("buf:") and self.current:
+            pct = float(st[4:])
+            if pct < 100:
+                self.live.controls.sub.setText(f"تحميل {pct:.0f}%")
+            else:
+                self._update_sub()
+
+    def _on_tick(self):
+        if self.current and self.current.kind != "live" and self.player.ok:
+            self.live.controls.update_time(self.player.time(), self.player.length())
+        if self.theater:
+            pos = QCursor.pos()
+            if pos != self._last_cursor:
+                self._last_cursor = pos
+                self._show_controls()
+        if self.current and self.current.kind == "live":
+            now = self.epg_now(self.current)
+            if now and self.live.info.now_title.text() != now["title"]:
+                self.live.info.show_epg(self.current)
+                self._update_sub()
+
+    # -------------------------------------------------- full screen
+    def toggle_theater(self):
+        if self.theater and self.current and self.current.kind != "live":
+            self._save_position()
+            self._finish_vod()
+            return
+        if self.pages.currentWidget() is not self.live or (not self.current and not self.theater):
+            return
+        self.set_theater(not self.theater)
+
+    def _finish_vod(self):
+        self.player.stop()
+        self.set_theater(False)
+        self.current = None
+        self.live.controls.set_mode(None)
+        self.live.video.msg.setText("")
+        self.setWindowTitle(APP_NAME)
+        target = self.vod_return or self.vod
+        self.pages.setCurrentWidget(target)
+        self.detail.refresh_buttons()
+        for p in (self.vod, self.series):
+            p.refresh_cats()
+            p.view.viewport().update()
+
+    def set_theater(self, on):
+        if on == self.theater:
+            return
+        self.theater = on
+        self.nav.setVisible(not on)
+        self.live.set_theater(on)
+        if on:
+            self._was_max = self.isMaximized()
+            self.showFullScreen()
+            self._show_controls()
+        else:
+            self._hide_timer.stop()
+            self.live.controls.show()
+            if self._was_max:
+                self.showMaximized()
+            else:
+                self.showNormal()
+
+    def _show_controls(self):
+        self.live.controls.show()
+        if self.theater:
+            self._hide_timer.start()
+
+    def _autohide(self):
+        if self.theater and not self.live.controls.underMouse():
+            self.live.controls.hide()
+
+    def _image_loaded(self, url):
+        for v in (self.live.view, self.vod.view, self.series.view, self.detail.ep_view):
+            v.viewport().update()
+        if self.current and self.current.logo == url and self.current.kind == "live":
+            self.live.info.show_item(self.current)
+        if self.pages.currentWidget() is self.detail:
+            self.detail.image_loaded(url)
+
+    def init_player(self):
+        self.player.attach(self.live.video)
+        self.player.set_volume(self.live.controls.vol.value())
+
+    def closeEvent(self, e):
+        if self.current and self.current.kind != "live":
+            self._save_position()
+        self.save()
+        self.player.stop()
+        super().closeEvent(e)
+
+
+def main():
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LiteIPTV.Player")
+        except Exception:  # noqa: BLE001
+            pass
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setLayoutDirection(Qt.RightToLeft)
+    f = QFont()
+    f.setFamilies(["Segoe UI", "Noto Sans Arabic", "Noto Sans", "Tahoma"])
+    f.setPointSizeF(10)
+    app.setFont(f)
+    app.setStyle("Fusion")
+    app.setStyleSheet(QSS)
+    w = MainWindow()
+    w.show()
+    QTimer.singleShot(0, w.init_player)
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":
-    if sys.platform.startswith("win"):
-        try:  # نص واضح على الشاشات عالية الدقة
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:  # noqa: BLE001
-            pass
-    App().mainloop()
+    main()

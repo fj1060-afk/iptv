@@ -28,6 +28,11 @@
 | Ctrl + M | كتم الصوت |
 | Ctrl + F | البحث |
 
+## بناء الـ exe على جهازك
+1. ثبّت [Python](https://www.python.org/downloads/) نسخة 64-bit، وفعّل خيار *Add to PATH* وقت التثبيت.
+2. نزّل المستودع (Code ← Download ZIP) وفك الضغط.
+3. دبل كلك على `build.bat` ← البرنامج يطلع في `dist\LiteIPTV\LiteIPTV.exe` (VLC مدمج).
+
 ## التشغيل من الكود
 ```
 pip install -r requirements.txt

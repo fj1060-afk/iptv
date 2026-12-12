@@ -163,7 +163,7 @@ def clean_name(name):
     out = _NOISE_RE.sub(" ", out)
     out = re.sub(r"[\(\[]\s*[\)\]]", " ", out)
     out, _ = _strip_trailing(re.sub(r"\s+", " ", out))
-    out = re.sub(r"\s*[|\-•◉&+]+\s*$", "", out).strip(" |-•&+")
+    out = re.sub(r"\s*[|\-•◉&+:]+\s*$", "", out).strip(" |-•&+:")
     return out or (name or "").strip()
 
 

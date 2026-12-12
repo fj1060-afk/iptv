@@ -2,6 +2,7 @@
 import datetime
 import functools
 import hashlib
+import re
 import os
 import sys
 import threading
@@ -44,7 +45,7 @@ ACC, ACC2, RED, GOLD = "#5b7cfa", "#8b5cf6", "#ff4d5e", "#f5c451"
 
 ALL, FAV, RECENT, CONTINUE = "الكل", "المفضلة", "آخر المشاهدات", "متابعة المشاهدة"
 
-QSS = f"""
+_QSS_T = f"""
 * {{ color: {TXT}; font-size: 10pt; outline: 0; }}
 QMainWindow, #shell, #pages {{ background: {BG}; }}
 QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding: 4px 8px; }}
@@ -90,6 +91,7 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QScrollBar:horizontal {{ height: 0; }}
 QSplitter::handle {{ background: transparent; }}
+QSplitter::handle:hover {{ background: rgba(91,124,250,0.35); border-radius: 3px; }}
 QProgressBar {{ background: {LINE}; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }}
 QProgressBar::chunk {{ background: {ACC}; border-radius: 2px; }}
 QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 12px; }}
@@ -118,6 +120,30 @@ QLabel#rec {{ background: {RED}; color: white; border-radius: 5px; padding: 1px 
 #loginbg {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #10131c, stop:0.6 #0c0e13, stop:1 #171035); }}
 #logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
 """
+
+
+UI = {"scale": 1.0}   # text size chosen in the account page
+
+
+def px(v):
+    """A size in pixels scaled with the chosen text size."""
+    return int(round(v * UI["scale"]))
+
+
+def make_qss(scale):
+    return re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * scale:.1f}pt", _QSS_T)
+
+
+QSS = make_qss(1.0)
+
+
+def iso(text):
+    """Keep Latin names ("beIN SPORTS 1 :") in their own order inside the right-to-left UI."""
+    return "\u200f\u2068" + (text or "") + "\u2069" if text else ""   # RLM keeps the line itself right-to-left
+
+
+def elide(fm, text, width):
+    return iso(fm.elidedText(text or "", Qt.ElideRight, width))
 
 # ------------------------------------------------------------------ icons (رسومات بسيطة خاصة بالبرنامج)
 ICONS = {
@@ -381,7 +407,7 @@ class CategoryDelegate(QStyledItemDelegate):
     ICON = {"FAV": "starf", "RECENT": "clock", "CONTINUE": "play", "ALL": "grid"}
 
     def sizeHint(self, opt, idx):
-        return QSize(100, 42)
+        return QSize(100, px(42))
 
     def paint(self, p, opt, idx):
         name, count, special = idx.data(Qt.UserRole)
@@ -406,7 +432,7 @@ class CategoryDelegate(QStyledItemDelegate):
         p.setFont(f)
         p.setPen(QColor("white" if sel else TXT))
         p.drawText(box(x, 0, tw, r.height()), box.lead() | Qt.AlignVCenter,
-                   QFontMetrics(f).elidedText(name, Qt.ElideRight, tw))
+                   elide(QFontMetrics(f), name, tw))
         br = box(r.width() - cw - 8, (r.height() - 20) // 2, cw, 20)
         _rounded(p, br, 10, ACC if sel else SURF2)
         p.setFont(small)
@@ -421,7 +447,7 @@ class ChannelDelegate(QStyledItemDelegate):
         self.win = win
 
     def sizeHint(self, opt, idx):
-        return QSize(100, 62)
+        return QSize(100, px(62))
 
     def paint(self, p, opt, idx):
         it = idx.data(Qt.UserRole)
@@ -468,9 +494,13 @@ class ChannelDelegate(QStyledItemDelegate):
         pill = _font(opt.font, 0.78, True)
         p.setFont(pill)
         fm = QFontMetrics(pill)
-        for txt, fg, bg in self.win.quality_pills(it):
+        pills = self.win.quality_pills(it)
+        # narrow list: drop badges (quality first) so the name keeps at least ~110px
+        while pills and r.width() - x - tx - sum(fm.horizontalAdvance(t) + 17 for t, _, _ in pills) < px(80):
+            pills.pop(0)
+        for txt, fg, bg in pills:
             pw = fm.horizontalAdvance(txt) + 12
-            pr = box(r.width() - tx - pw, (r.height() - 18) // 2, pw, 18)
+            pr = box(r.width() - tx - pw, (r.height() - px(18)) // 2, pw, px(18))
             _rounded(p, pr, 6, bg)
             p.setPen(QColor(fg))
             p.drawText(pr, Qt.AlignCenter, txt)
@@ -480,13 +510,13 @@ class ChannelDelegate(QStyledItemDelegate):
         bold = _font(opt.font, bold=True)
         p.setFont(bold)
         p.setPen(QColor("white"))
-        p.drawText(box(x, 10 if now else 0, tw, 22 if now else r.height()), box.lead() | Qt.AlignVCenter,
-                   QFontMetrics(bold).elidedText(it.name, Qt.ElideRight, tw))
+        p.drawText(box(x, px(10) if now else 0, tw, px(22) if now else r.height()), box.lead() | Qt.AlignVCenter,
+                   elide(QFontMetrics(bold), core.clean_name(it.name), tw))
         if now:
             p.setFont(small)
             p.setPen(QColor(MUTED))
-            p.drawText(box(x, 32, tw, 18), box.lead() | Qt.AlignVCenter,
-                       QFontMetrics(small).elidedText(now["title"], Qt.ElideRight, tw))
+            p.drawText(box(x, px(32), tw, px(18)), box.lead() | Qt.AlignVCenter,
+                       elide(QFontMetrics(small), now["title"], tw))
         p.restore()
 
 
@@ -557,7 +587,7 @@ class PosterDelegate(QStyledItemDelegate):
         p.setPen(QColor("white" if hover else TXT))
         tb = _Box(QRect(r.left(), pr.bottom() + 7, self.W, 40), rtl)
         p.drawText(tb(2, 0, self.W - 4, 22), tb.lead() | Qt.AlignVCenter,
-                   QFontMetrics(bold).elidedText(it.name, Qt.ElideRight, self.W - 4))
+                   elide(QFontMetrics(bold), it.name, self.W - 4))
         if it.year:
             p.setFont(_font(opt.font, 0.85))
             p.setPen(QColor(DIM))
@@ -571,7 +601,7 @@ class EpisodeDelegate(QStyledItemDelegate):
         self.win = win
 
     def sizeHint(self, opt, idx):
-        return QSize(100, 66)
+        return QSize(100, px(66))
 
     def paint(self, p, opt, idx):
         it = idx.data(Qt.UserRole)
@@ -588,7 +618,7 @@ class EpisodeDelegate(QStyledItemDelegate):
         p.drawText(nr, Qt.AlignCenter, str(it.num))
         tw = r.width() - 64 - 60
         p.drawText(box(64, 10, tw, 22), box.lead() | Qt.AlignVCenter,
-                   QFontMetrics(bold).elidedText(it.name, Qt.ElideRight, tw))
+                   elide(QFontMetrics(bold), it.name, tw))
         p.setFont(_font(opt.font, 0.88))
         p.setPen(QColor(MUTED))
         sub = it.extra.get("duration") or ""
@@ -634,7 +664,7 @@ class VideoWidget(QFrame):
         self.msg = QLabel()
         self.msg.setAlignment(Qt.AlignCenter)
         self.msg.setWordWrap(True)
-        self.msg.setStyleSheet(f"color:{MUTED}; font-size:12pt; background:transparent;")
+        self.msg.setStyleSheet(f"color:{MUTED}; font-size:{12 * UI['scale']:.1f}pt; background:transparent;")
         lay.addWidget(self.msg)
 
     def mouseDoubleClickEvent(self, e):
@@ -726,6 +756,22 @@ class Player(QObject):
         self.mp.set_media(m)
         self.mp.play()
         self.mp.set_rate(1.0)
+        if sys.platform.startswith("win") and self.widget is not None:
+            for ms in (300, 1000, 2500):
+                QTimer.singleShot(ms, self._pass_clicks)
+
+    def _pass_clicks(self):
+        """VLC draws in its own child window, which eats mouse clicks on Windows (double-click for full
+        screen, moving the mouse to show the controls). A disabled child window lets them through."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            cb = proc(lambda h, _: (user32.EnableWindow(h, False), True)[1])
+            user32.EnumChildWindows(wintypes.HWND(int(self.widget.winId())), cb, 0)
+        except Exception:  # noqa: BLE001
+            pass
 
     # tracks / picture --------------------------------------------------
     @staticmethod
@@ -974,7 +1020,7 @@ class LivePage(SectionPage):
         self.split.setChildrenCollapsible(False)
         lay.addWidget(self.split)
 
-        self.cat_panel.setMinimumWidth(200)
+        self.cat_panel.setMinimumWidth(160)
         self.split.addWidget(self.cat_panel)
 
         self.ch_panel = QFrame()
@@ -1003,7 +1049,7 @@ class LivePage(SectionPage):
         self.empty.setAlignment(Qt.AlignCenter)
         chl.addWidget(self.empty, 1)
         self.empty.hide()
-        self.ch_panel.setMinimumWidth(300)
+        self.ch_panel.setMinimumWidth(250)
         self.split.addWidget(self.ch_panel)
 
         self.right = QWidget()
@@ -1022,15 +1068,46 @@ class LivePage(SectionPage):
         rl.addWidget(self.player_box, 3)
         self.info = InfoCard(win)
         rl.addWidget(self.info, 2)
+        self.right.setMinimumWidth(380)
         self.split.addWidget(self.right)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 0)
         self.split.setStretchFactor(2, 1)
-        self.split.setSizes([220, 360, 760])
+        self.split.splitterMoved.connect(self._split_moved)
+        self.lists_hidden = bool(win.settings.get("lists_hidden", False))
+        self.theater = False
+        self._apply_lists()
+
+    def restore_split(self):
+        """Called once the window has its real size, so the saved widths are not squeezed."""
+        sizes = self.win.settings.get("live_split")
+        if not (isinstance(sizes, list) and len(sizes) == 3 and min(sizes) > 0):
+            sizes = [px(190), px(300)]
+            sizes.append(max(380, self.split.width() - sum(sizes) - 2 * self.split.handleWidth()))
+        self.split.setSizes(sizes)
+
+    def _split_moved(self, *_):
+        if not self.lists_hidden and not self.theater:
+            self.win.settings["live_split"] = self.split.sizes()
+
+    def toggle_lists(self):
+        self.lists_hidden = not self.lists_hidden
+        self.win.settings["lists_hidden"] = self.lists_hidden
+        self.win.save()
+        self._apply_lists()
+
+    def _apply_lists(self):
+        show = not self.lists_hidden and not self.theater
+        self.cat_panel.setVisible(show)
+        self.ch_panel.setVisible(show)
+        self.controls.btn_lists.setIcon(icon("list", ACC if self.lists_hidden else TXT, size=20))
+        self.controls.btn_lists.setToolTip("إظهار القوائم (L)" if self.lists_hidden else "إخفاء القوائم وتكبير الشاشة (L)")
 
     def specials(self):
         return [(ALL, "ALL"), (FAV, "FAV"), (RECENT, "RECENT")]
 
     def set_heading(self, text):
-        self.heading.setText(text)
+        self.heading.setText(iso(text))
 
     def on_filtered(self):
         n = self.model.rowCount()
@@ -1047,8 +1124,9 @@ class LivePage(SectionPage):
         self.empty.show()
 
     def set_theater(self, on):
-        for w in (self.cat_panel, self.ch_panel, self.info):
-            w.setVisible(not on)
+        self.theater = on
+        self.info.setVisible(not on)
+        self._apply_lists()
         self.layout().setContentsMargins(*((0, 0, 0, 0) if on else (14, 14, 14, 14)))
         self.split.setHandleWidth(0 if on else 12)
 
@@ -1100,7 +1178,7 @@ class GridPage(SectionPage):
         return sp
 
     def set_heading(self, text):
-        self.heading.setText(text)
+        self.heading.setText(iso(text))
 
     def on_filtered(self):
         n = self.model.rowCount()
@@ -1122,7 +1200,7 @@ class ControlBar(QFrame):
         super().__init__()
         self.win = win
         self.setObjectName("controls")
-        self.setFixedHeight(66)
+        self.setFixedHeight(px(66))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 6, 12, 6)
         lay.setSpacing(4)
@@ -1195,19 +1273,38 @@ class ControlBar(QFrame):
         self.btn_gear.setMenu(self.menu)
         self.btn_gear.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
         lay.addWidget(self.btn_gear)
+        volbox = QWidget()   # volume reads left (quiet) to right (loud) like every player, even in the RTL UI
+        volbox.setLayoutDirection(Qt.LeftToRight)
+        vl = QHBoxLayout(volbox)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(4)
         self.btn_mute = ghost("vol", "كتم الصوت (M)")
         self.btn_mute.clicked.connect(win.toggle_mute)
-        lay.addWidget(self.btn_mute)
+        vl.addWidget(self.btn_mute)
         self.vol = QSlider(Qt.Horizontal)
         self.vol.setRange(0, 100)
-        self.vol.setFixedWidth(96)
+        self.vol.setFixedWidth(76)
         self.vol.setValue(int(win.settings.get("volume", 80)))
         self.vol.valueChanged.connect(win.player_volume)
-        lay.addWidget(self.vol)
+        vl.addWidget(self.vol)
+        lay.addWidget(volbox)
+        self.btn_lists = ghost("list", "إخفاء القوائم وتكبير الشاشة (L)")
+        self.btn_lists.clicked.connect(lambda: win.live.toggle_lists())
+        lay.addWidget(self.btn_lists)
         self.btn_full = ghost("full", "ملء الشاشة (F11 أو دبل كلك)")
         self.btn_full.clicked.connect(win.toggle_theater)
         lay.addWidget(self.btn_full)
         self.set_mode(None)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self):
+        w = self.width()   # narrow player: drop the less used controls first (keys R / M still work)
+        self.vol.setVisible(w >= px(600))
+        self.btn_fav.setVisible(getattr(self, "_fav_ok", False) and w >= px(540))
+        self.btn_rec.setVisible(getattr(self, "_rec_ok", False) and (w >= px(500) or getattr(self.win, "recording", None) is not None))
 
     def set_mode(self, item):
         live = item is not None and item.kind == "live"
@@ -1217,12 +1314,13 @@ class ControlBar(QFrame):
         self.btn_down.setVisible(live)
         self.seek_row.setVisible(vod)
         self.sub.setVisible(not vod)
-        self.btn_fav.setVisible(item is not None and item.kind in ("live", "vod", "series"))
-        self.btn_rec.setVisible(live)
+        self._fav_ok = item is not None and item.kind in ("live", "vod", "series")
+        self._rec_ok = bool(live)
+        self._fit()
         self.btn_gear.setVisible(item is not None)
         self.q_lbl.hide()
         self.btn_q.setVisible(live and len(item.extra.get("variants", [])) > 1)
-        self.title.setText(item.name if item else "لا يوجد تشغيل")
+        self.title.setText(iso(item.name) if item else "لا يوجد تشغيل")
         self.sub.setText((item.cat if live else "") if item else "اختر قناة للمشاهدة")
         if vod:
             self.update_time(0, 0)
@@ -1311,7 +1409,7 @@ class InfoCard(QFrame):
         self.qinfo.setText("")
         self.btn_sched.setVisible(it is not None and self.win.client_kind() == "xtream")
         self.btn_sched.setText("  البرامج والأرشيف" if it is not None and it.extra.get("archive") else "  جدول البرامج")
-        self.name.setText(it.name if it else "المعاينة")
+        self.name.setText(iso(it.name) if it else "المعاينة")
         cat = getattr(self.win.live, "cat_map", {}).get(it.cat, it.cat) if it else "اختر قناة من القائمة وتبدأ المعاينة هنا"
         vs = it.extra.get("variants", []) if it else []
         if len(vs) > 1:
@@ -1385,7 +1483,7 @@ class DetailPage(QWidget):
         self.meta.setSpacing(8)
         col.addLayout(self.meta)
         self.plot = label("", wrap=True)
-        self.plot.setStyleSheet("color:#c9cedb; font-size:10.5pt;")
+        self.plot.setStyleSheet(f"color:#c9cedb; font-size:{10.5 * UI['scale']:.1f}pt;")
         self.plot.setMaximumWidth(860)
         col.addWidget(self.plot)
         self.credits = label("", "muted", wrap=True)
@@ -1449,7 +1547,7 @@ class DetailPage(QWidget):
     def open(self, item):
         self.item = item
         self.info = {}
-        self.title.setText(item.name)
+        self.title.setText(iso(item.name))
         self.plot.setText(item.extra.get("plot", ""))
         self.credits.setText("")
         self._meta(item.year, item.rating, item.extra.get("genre", ""), "")
@@ -1610,7 +1708,7 @@ class ScheduleDelegate(QStyledItemDelegate):
         self.can_archive = can_archive
 
     def sizeHint(self, opt, idx):
-        return QSize(100, 40 if isinstance(idx.data(Qt.UserRole), str) else 58)
+        return QSize(100, px(40) if isinstance(idx.data(Qt.UserRole), str) else px(58))
 
     def paint(self, p, opt, idx):
         row = idx.data(Qt.UserRole)
@@ -1643,7 +1741,7 @@ class ScheduleDelegate(QStyledItemDelegate):
         p.setFont(bold)
         p.setPen(QColor("white" if (not past or playable) else DIM))
         p.drawText(b(110, 0, tw, r.height()), b.lead() | Qt.AlignVCenter,
-                   QFontMetrics(bold).elidedText(row["title"], Qt.ElideRight, tw))
+                   elide(QFontMetrics(bold), row["title"], tw))
         tag, col = (("مباشر الآن", RED) if live else ("▶  إعادة", ACC) if playable else ("", None))
         if tag:
             small = _font(opt.font, 0.85, True)
@@ -1831,7 +1929,7 @@ class MVCell(QFrame):
     def set_channel(self, item):
         self.item = item
         self.retries = 0
-        self.title.setText(f"{item.num}  {item.name}" if item.num else item.name)
+        self.title.setText(f"{item.num}  {iso(item.name)}" if item.num else iso(item.name))
         if not self._ensure_player():
             self.video.msg.setText(self.player.error)
             return
@@ -2082,6 +2180,17 @@ class AccountPage(QWidget):
         c2.setContentsMargins(24, 20, 24, 20)
         c2.setSpacing(12)
         c2.addWidget(label("التشغيل", "h2"))
+        r0 = QHBoxLayout()
+        r0.addWidget(label("حجم الخط:"))
+        self.fsize = QComboBox()
+        for v, t in ((1.0, "صغير"), (1.15, "متوسط"), (1.3, "كبير"), (1.5, "كبير جداً")):
+            self.fsize.addItem(t, v)
+        cur = float(win.settings.get("ui_scale", 1.15))
+        self.fsize.setCurrentIndex(min(range(4), key=lambda i: abs(self.fsize.itemData(i) - cur)))
+        self.fsize.currentIndexChanged.connect(self._fsize)
+        r0.addWidget(self.fsize)
+        r0.addStretch(1)
+        c2.addLayout(r0)
         r = QHBoxLayout()
         r.addWidget(label("التخزين المؤقت (لو القنوات تقطّع كبّره):"))
         self.buffer = QComboBox()
@@ -2122,7 +2231,7 @@ class AccountPage(QWidget):
         keys = [("F11 / دبل كلك", "ملء الشاشة"), ("Esc", "رجوع"), ("↑ ↓  أو  Page Up/Down", "تغيير القناة"),
                 ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("R", "تسجيل القناة"),
                 ("مسافة", "إيقاف مؤقت"), ("← →", "تقديم وترجيع ١٠ ثواني"), ("N", "الحلقة التالية"),
-                ("M", "كتم الصوت"), ("Ctrl + F", "بحث")]
+                ("M", "كتم الصوت"), ("L", "إخفاء القوائم وتكبير الشاشة"), ("Ctrl + F", "بحث")]
         grid = QHBoxLayout()
         grid.setSpacing(24)
         for chunk in (keys[:6], keys[6:]):
@@ -2141,6 +2250,11 @@ class AccountPage(QWidget):
         c2.addLayout(grid)
         lay.addWidget(card2)
         lay.addStretch(1)
+
+    def _fsize(self):
+        self.win.settings["ui_scale"] = self.fsize.currentData()
+        self.win.save()
+        self.win.apply_scale(self.fsize.currentData())
 
     def _buffer(self):
         self.win.settings["buffer"] = self.buffer.currentData()
@@ -2433,7 +2547,7 @@ class MainWindow(QMainWindow):
         sl.setSpacing(0)
         self.nav = QFrame()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(90)
+        self.nav.setFixedWidth(px(90))
         nl = QVBoxLayout(self.nav)
         nl.setContentsMargins(9, 18, 9, 16)
         nl.setSpacing(6)
@@ -2532,6 +2646,7 @@ class MainWindow(QMainWindow):
         sc(["PgDown"], lambda: self.step(1))
         sc(["Backspace"], self.previous_channel)
         sc(["M"], self.toggle_mute)
+        sc(["L"], lambda: self.live.toggle_lists())
         sc(["R"], self.toggle_record)
         sc(["N"], self.next_episode)
         sc(["Ctrl+F"], self.focus_search)
@@ -3220,7 +3335,19 @@ class MainWindow(QMainWindow):
         if self.pages.currentWidget() is self.detail:
             self.detail.image_loaded(url)
 
+    def apply_scale(self, scale):
+        apply_scale(QApplication.instance(), scale)
+        self.nav.setFixedWidth(px(90))
+        self.live.cat_panel.setMinimumWidth(160)
+        self.live.ch_panel.setMinimumWidth(250)
+        self.live.right.setMinimumWidth(380)
+        self.live.controls.setFixedHeight(px(66))
+        for v in self.findChildren(QListView):     # rows are measured once: measure again with the new size
+            v.doItemsLayout()
+            v.viewport().update()
+
     def init_player(self):
+        self.live.restore_split()
         self.player.attach(self.live.video)
         self.player.set_volume(self.live.controls.vol.value())
 
@@ -3230,6 +3357,19 @@ class MainWindow(QMainWindow):
         self.player.stop()
         self.multi.stop_all()
         super().closeEvent(e)
+
+
+def apply_scale(app, scale):
+    try:
+        scale = min(1.8, max(0.8, float(scale)))
+    except (TypeError, ValueError):
+        scale = 1.15
+    UI["scale"] = scale
+    f = QFont()
+    f.setFamilies(["Segoe UI", "Noto Sans Arabic", "Noto Sans", "Tahoma"])
+    f.setPointSizeF(10 * scale)
+    app.setFont(f)
+    app.setStyleSheet(make_qss(scale))
 
 
 def main():
@@ -3242,12 +3382,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setLayoutDirection(Qt.RightToLeft)
-    f = QFont()
-    f.setFamilies(["Segoe UI", "Noto Sans Arabic", "Noto Sans", "Tahoma"])
-    f.setPointSizeF(10)
-    app.setFont(f)
     app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
+    apply_scale(app, core.load_settings().get("ui_scale", 1.15))
     w = MainWindow()
     w.show()
     QTimer.singleShot(0, w.init_player)

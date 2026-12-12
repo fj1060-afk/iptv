@@ -32,6 +32,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, Q
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
+from PySide6.QtWidgets import QWidgetAction
 from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, \
     QHBoxLayout, QCheckBox, QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, \
     QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
@@ -42,8 +43,9 @@ APP_NAME = "LiteIPTV"
 
 # ------------------------------------------------------------------ theme
 BG, SURF, SURF2, LINE = "#0b0d12", "#151820", "#1d212d", "#272c3a"
-TXT, MUTED, DIM = "#f5f6fa", "#a0a8bc", "#7a8296"    # secondary text a step brighter for readability
-ACC, ACC2, RED, GOLD = "#637bff", "#8b5cf6", "#ff4757", "#ffb547"
+TXT, MUTED, DIM = "#f5f6fa", "#a0a8bc", "#858da3"    # secondary text a step brighter for readability
+ACC, ACC2, RED, GOLD = "#7088ff", "#8b5cf6", "#ff4757", "#ffb547"
+ACCF, REDF = "#4f63e8", "#d92d3c"     # darker fills under white text (contrast ≥ 4.5:1)
 
 ALL, FAV, RECENT, CONTINUE = "الكل", "المفضلة", "آخر المشاهدات", "متابعة المشاهدة"
 
@@ -61,26 +63,26 @@ QLabel#h2 {{ font-size: 12pt; font-weight: 700; color: white; }}
 QLabel#h3 {{ font-size: 10.5pt; font-weight: 700; color: white; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#dim {{ color: {DIM}; font-size: 9pt; }}
-QLabel#live {{ background: {RED}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
+QLabel#live {{ background: {REDF}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
 QLabel#badge {{ background: {SURF2}; color: {MUTED}; border-radius: 8px; padding: 3px 10px; font-size: 9pt; }}
 QLabel#error {{ color: {RED}; }}
 QLineEdit {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 12px;
-    selection-background-color: {ACC}; }}
+    selection-background-color: {ACCF}; }}
 QLineEdit:focus {{ border-color: {ACC}; }}
 QListView {{ background: transparent; border: none; }}
 QPushButton {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 18px; }}
 QPushButton:hover {{ background: #232838; border-color: #30364a; }}
 QPushButton:disabled {{ color: {DIM}; }}
-QPushButton#primary {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACC2}, stop:1 {ACC});
+QPushButton#primary {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7547e0, stop:1 {ACCF});
     border: none; color: white; font-weight: 700; padding: 10px 24px; }}
-QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #9a70ff, stop:1 #6f8dff); }}
+QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8152ef, stop:1 #586cf0); }}
 QPushButton#primary:disabled {{ background: {SURF2}; color: {MUTED}; }}
 QPushButton#ghost {{ background: transparent; border: none; padding: 7px; border-radius: 10px; }}
 QPushButton#ghost:hover {{ background: {SURF2}; }}
 QPushButton#chip {{ border-radius: 15px; padding: 6px 16px; background: {SURF2}; }}
-QPushButton#chip:checked {{ background: {ACC}; border-color: {ACC}; color: white; font-weight: 600; }}
+QPushButton#chip:checked {{ background: {ACCF}; border-color: {ACCF}; color: white; font-weight: 600; }}
 QPushButton#seg {{ border-radius: 10px; padding: 8px 14px; background: transparent; border: none; color: {MUTED}; }}
-QPushButton#seg:checked {{ background: {ACC}; color: white; font-weight: 600; }}
+QPushButton#seg:checked {{ background: {ACCF}; color: white; font-weight: 600; }}
 #segbox {{ background: {SURF2}; border-radius: 12px; }}
 QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {ACC}; border-radius: 2px; }}
@@ -96,13 +98,14 @@ QSplitter::handle {{ background: transparent; }}
 QSplitter::handle:hover {{ background: rgba(91,124,250,0.35); border-radius: 3px; }}
 QProgressBar {{ background: {LINE}; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }}
 QProgressBar::chunk {{ background: {ACC}; border-radius: 2px; }}
-QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 12px; }}
-QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACC}; }}
+QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 12px 7px 30px; }}
+QComboBox:hover {{ border-color: {ACC}; }}
+QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACCF}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
 #controls {{ background: {SURF}; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }}
 QMenu {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px; }}
-QMenu::item {{ padding: 7px 26px 7px 18px; border-radius: 7px; }}
-QMenu::item:selected {{ background: {ACC}; color: white; }}
+QMenu::item {{ padding: 7px 48px 7px 24px; border-radius: 7px; }}   /* RTL: the 48px side is where the sub-menu arrow sits */
+QMenu::item:selected {{ background: {ACCF}; color: white; }}
 QMenu::item:disabled {{ color: {DIM}; }}
 QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
 QMenu::indicator {{ width: 14px; height: 14px; }}
@@ -121,7 +124,7 @@ QListView:focus {{ border: none; }}
 #mvcell {{ background: #000; border: 2px solid {LINE}; border-radius: 12px; }}
 #mvcell[active="true"] {{ border-color: {ACC}; }}
 #mvhead {{ background: {SURF}; border-top-left-radius: 10px; border-top-right-radius: 10px; }}
-QLabel#rec {{ background: {RED}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
+QLabel#rec {{ background: {REDF}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
 #loginbg {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #10131c, stop:0.6 #0c0e13, stop:1 #171035); }}
 #logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
 """
@@ -135,8 +138,26 @@ def px(v):
     return int(round(v * UI["scale"]))
 
 
+def _arrow_file():
+    """Drop-down chevron for combo boxes (style sheets need a file)."""
+    import tempfile
+    path = os.path.join(tempfile.gettempdir(), "LiteIPTV_chevron.svg")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{MUTED}" '
+                    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>')
+    except OSError:
+        return ""
+    return path.replace("\\", "/")
+
+
 def make_qss(scale):
-    return re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * scale:.1f}pt", _QSS_T)
+    qss = re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * scale:.1f}pt", _QSS_T)
+    arrow = _arrow_file()
+    if arrow:
+        qss += (f"\nQComboBox::down-arrow {{ image: url({arrow}); width: 14px; height: 14px; }}"
+                "\nQComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center left; width: 26px; }")
+    return qss
 
 
 QSS = make_qss(1.0)
@@ -217,8 +238,61 @@ def ghost(name, tip="", size=20, color=TXT):
     return b
 
 
-def label(text="", obj=None, wrap=False):
+class ElideLabel(QLabel):
+    """One-line label that shortens itself with … instead of being cut off; full text in the tooltip."""
+
+    def __init__(self, text=""):
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = text or ""
+        self._elide()
+
+    def text(self):
+        return self._full
+
+    def sizeHint(self):
+        m = self.contentsMargins()
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + m.left() + m.right() + 2,
+                     super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._elide()
+
+    def _elide(self):
+        m = self.contentsMargins()
+        w = self.width() - m.left() - m.right()
+        shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, w)) if w > 0 else self._full
+        QLabel.setText(self, shown)
+        self.setToolTip(self._full if shown != self._full else "")
+
+
+def menu_header(menu, text):
+    """Section title inside a menu (QMenu.addSection draws no text under style sheets)."""
+    if menu.actions():
+        menu.addSeparator()
     lb = QLabel(text)
+    lb.setStyleSheet(f"color:{ACC}; font-weight:700; padding:6px 24px 4px 24px; background:transparent;")
+    act = QWidgetAction(menu)
+    act.setDefaultWidget(lb)
+    act.setEnabled(False)
+    menu.addAction(act)
+
+
+def label(text="", obj=None, wrap=False, elide=False):
+    lb = ElideLabel(text) if elide else QLabel(text)
     if obj:
         lb.setObjectName(obj)
     lb.setWordWrap(wrap)
@@ -440,7 +514,7 @@ class CategoryDelegate(QStyledItemDelegate):
         p.drawText(box(x, 0, tw, r.height()), box.lead() | Qt.AlignVCenter,
                    elide(QFontMetrics(f), name, tw))
         br = box(r.width() - cw - 8, (r.height() - 20) // 2, cw, 20)
-        _rounded(p, br, 10, ACC if sel else SURF2)
+        _rounded(p, br, 10, ACCF if sel else SURF2)
         p.setFont(small)
         p.setPen(QColor("white" if sel else MUTED))
         p.drawText(br, Qt.AlignCenter, str(count))
@@ -1134,7 +1208,10 @@ class LivePage(SectionPage):
             self.video.setMaximumHeight(16777215)
             return
         w = self.right.width()
-        avail = self.right.height() - self.controls.height() - 12 - px(150)
+        lay = self.right.layout()
+        gaps = lay.spacing() * 2 + lay.contentsMargins().top() + lay.contentsMargins().bottom() if lay else 12
+        card = max(px(150), self.info.minimumSizeHint().height()) if self.info.isVisible() else 0
+        avail = self.right.height() - self.controls.height() - gaps - card
         self.video.setFixedHeight(max(px(160), min(w * 9 // 16, avail)))
 
     def refresh_cats(self, names=None):
@@ -1170,6 +1247,7 @@ class LivePage(SectionPage):
         self.win.settings["lists_hidden"] = self.lists_hidden
         self.win.save()
         self._apply_lists()
+        QTimer.singleShot(0, self._fit_video)
 
     def _apply_lists(self):
         show = not self.lists_hidden and not self.theater
@@ -1178,7 +1256,10 @@ class LivePage(SectionPage):
         self.cat_combo.setVisible(show and narrow)
         if narrow:
             self.cat_combo.setCurrentIndex(max(0, self.cat_view.currentIndex().row()))
+        was = self.ch_panel.isVisible()
         self.ch_panel.setVisible(show)
+        if show and not was and self.isVisible():
+            self.restore_split()     # give the lists their width back right away
         self.controls.btn_lists.setIcon(icon("list", ACC if self.lists_hidden else TXT, size=20))
         self.controls.btn_lists.setToolTip("إظهار القوائم (L)" if self.lists_hidden else "إخفاء القوائم وتكبير الشاشة (L)")
 
@@ -1207,6 +1288,8 @@ class LivePage(SectionPage):
         self.info.setVisible(not on)
         self._apply_lists()
         self._fit_video()
+        QTimer.singleShot(0, self._fit_video)
+        QTimer.singleShot(60, self._fit_video)
         self.layout().setContentsMargins(*((0, 0, 0, 0) if on else (14, 14, 14, 14)))
         self.split.setHandleWidth(0 if on else 12)
 
@@ -1240,6 +1323,8 @@ class GridPage(SectionPage):
         cl.addLayout(row)
         self.view = make_list(PosterDelegate(win), grid=True)
         self.view.setModel(self.model)
+        self.view.setSpacing(0)
+        self.view.viewport().installEventFilter(self)     # spread the posters over the full width
         self.view.clicked.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
         self.view.activated.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
         cl.addWidget(self.view)
@@ -1273,6 +1358,14 @@ class GridPage(SectionPage):
         self.empty.setText(text)
         self.empty.show()
         self.view.hide()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.view.viewport() and ev.type() == QEvent.Resize:
+            cw, ch = PosterDelegate.W + 18, PosterDelegate.H + 12
+            avail = ev.size().width() - 2
+            cols = max(1, avail // cw)
+            self.view.setGridSize(QSize(max(cw, avail // cols), ch))
+        return super().eventFilter(obj, ev)
 
 
 class ControlBar(QFrame):
@@ -1310,8 +1403,7 @@ class ControlBar(QFrame):
         self.live_tag = label("مباشر", "live")
         self.live_tag.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         trow.addWidget(self.live_tag)
-        self.title = label("", "h3")
-        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title = label("", "h3", elide=True)
         trow.addWidget(self.title, 1)
         info.addLayout(trow)
         srow = QHBoxLayout()
@@ -1326,8 +1418,7 @@ class ControlBar(QFrame):
         self.q_lbl.setMenu(self.q_menu)
         self.q_lbl.hide()
         srow.addWidget(self.q_lbl)
-        self.sub = label("", "dim")
-        self.sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.sub = label("", "dim", elide=True)
         srow.addWidget(self.sub, 1)
         info.addLayout(srow)
         self.seek_row = QWidget()
@@ -1501,10 +1592,8 @@ class InfoCard(QFrame):
         top.addWidget(self.logo)
         tv = QVBoxLayout()
         tv.setSpacing(0)
-        self.name = label("", "h2")
-        self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.cat = label("", "dim")
-        self.cat.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.name = label("", "h2", elide=True)
+        self.cat = label("", "dim", elide=True)
         tv.addWidget(self.name)
         tv.addWidget(self.cat)
         top.addLayout(tv, 1)
@@ -1522,8 +1611,7 @@ class InfoCard(QFrame):
 
         nrow = QHBoxLayout()
         nrow.setSpacing(8)
-        self.now_title = label("", "h3")
-        self.now_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.now_title = label("", "h3", elide=True)
         self.now_time = label("", "muted")
         nrow.addWidget(self.now_title, 1)
         nrow.addWidget(self.now_time)
@@ -1563,7 +1651,7 @@ class InfoCard(QFrame):
         if n < 1:      # no room for even one line: show nothing rather than a clipped header
             self.next.setText("")
             return
-        rows = "".join(f"<tr><td style='padding:3px 0 3px 16px; color:{DIM};'>{hhmm(e['start'])}</td>"
+        rows = "".join(f"<tr><td style='padding:3px 0; color:{DIM};'>{hhmm(e['start'])}</td><td width='18'></td>"
                        f"<td style='padding:3px 0; color:{MUTED if i else TXT};'>{html.escape(e['title'])}</td></tr>"
                        for i, e in enumerate(ups[:n]))
         self.next.setText(f"<div dir='rtl' style='color:{DIM}; margin-bottom:4px;'>التالي</div>"
@@ -1909,16 +1997,21 @@ class ScheduleDelegate(QStyledItemDelegate):
         elif opt.state & QStyle.State_MouseOver:
             _rounded(p, r, 11, SURF2)
         b = _Box(r, opt.direction == Qt.RightToLeft)
-        p.setFont(_font(opt.font, 0.92))
+        tf = _font(opt.font, 0.92)
+        p.setFont(tf)
         p.setPen(QColor(MUTED if not past or playable else DIM))
-        p.drawText(b(12, 0, 92, r.height()), b.lead() | Qt.AlignVCenter, f"{hhmm(row['start'])} – {hhmm(row['stop'])}")
+        times = f"\u200f{hhmm(row['start'])} – {hhmm(row['stop'])}"
+        tcol = QFontMetrics(tf).horizontalAdvance(times) + 6          # time column follows the font size
+        p.drawText(b(12, 0, tcol, r.height()), b.lead() | Qt.AlignVCenter, times)
+        tag, col = (("مباشر الآن", REDF) if live else ("▶  إعادة", ACCF) if playable else ("", None))
+        tagw = QFontMetrics(_font(opt.font, 0.85, True)).horizontalAdvance(tag) + 18 if tag else 0
         bold = _font(opt.font, bold=True)
-        tw = r.width() - 112 - 110
+        x0 = 12 + tcol + 16
+        tw = r.width() - x0 - tagw - 24
         p.setFont(bold)
         p.setPen(QColor("white" if (not past or playable) else DIM))
-        p.drawText(b(110, 0, tw, r.height()), b.lead() | Qt.AlignVCenter,
+        p.drawText(b(x0, 0, tw, r.height()), b.lead() | Qt.AlignVCenter,
                    elide(QFontMetrics(bold), row["title"], tw))
-        tag, col = (("مباشر الآن", RED) if live else ("▶  إعادة", ACC) if playable else ("", None))
         if tag:
             small = _font(opt.font, 0.85, True)
             p.setFont(small)
@@ -1934,14 +2027,13 @@ class ScheduleDialog(QDialog):
     def __init__(self, win, channel):
         super().__init__(win)
         self.win, self.channel = win, channel
-        self.setWindowTitle(f"جدول البرامج — {channel.name}")
-        self.resize(620, 680)
+        self.setWindowTitle(f"جدول البرامج — {core.clean_name(channel.name)}")
+        self.resize(min(620, win.width() - 40), min(680, win.height() - 60))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 18, 18, 18)
         lay.setSpacing(10)
         head = QHBoxLayout()
-        head.addWidget(label(channel.name, "h2"))
-        head.addStretch(1)
+        head.addWidget(label(iso(core.clean_name(channel.name)), "h2", elide=True), 1)
         arch = channel.extra.get("archive")
         tag = label(f"أرشيف {channel.extra.get('archive_days') or ''} أيام" if arch else "بدون أرشيف", "badge")
         if arch:
@@ -2193,7 +2285,7 @@ class MultiViewPage(QWidget):
             tl.addWidget(b)
             self.mode_btns[n] = b
         tl.addSpacing(10)
-        self.hint = label("", "muted")
+        self.hint = label("", "muted", wrap=True)
         tl.addWidget(self.hint, 1)
         stop = QPushButton("  إيقاف الكل")
         stop.setIcon(icon("close", TXT, size=16))
@@ -2542,7 +2634,7 @@ class LoginPage(QWidget):
         t = label(APP_NAME, "h1")
         t.setAlignment(Qt.AlignCenter)
         cl.addWidget(t)
-        st = label("قنوات مباشرة، أفلام ومسلسلات — في برنامج واحد خفيف", "muted")
+        st = label("قنوات مباشرة، أفلام ومسلسلات — في برنامج واحد خفيف", "muted", wrap=True)
         st.setAlignment(Qt.AlignCenter)
         cl.addWidget(st)
         cl.addSpacing(10)
@@ -3029,7 +3121,7 @@ class MainWindow(QMainWindow):
         if it is None or it.kind != "live":
             menu.addAction("لا يوجد بث مباشر").setEnabled(False)
             return
-        menu.addSection("معلومات البث")
+        menu_header(menu, "معلومات البث")
         q = getattr(self, "last_q", None)
         claimed = core.claimed_of(self.variant) if self.variant is not None else 0
         rows = [("الجودة المعلنة", core.quality_label(claimed) or core.variant_label(self.variant) or "غير مذكورة")]
@@ -3048,7 +3140,7 @@ class MainWindow(QMainWindow):
         vs = it.extra.get("variants", [])
         if len(vs) < 2:
             return
-        menu.addSection(f"نسخ القناة ({len(vs)})")
+        menu_header(menu, f"نسخ القناة ({len(vs)})")
         grp = QActionGroup(menu)
         choice = self.variant_choice.get(it.key)
         best = core.sort_variants(vs, self.quality)[0]
@@ -3060,20 +3152,29 @@ class MainWindow(QMainWindow):
         if q and q["bad"] and self.variant is not None and best.key != self.variant.key:
             menu.addAction(f"↑  جرّب النسخة الأفضل الآن ({core.variant_label(best) or best.name})",
                            lambda k=best.key: self.choose_variant(k))
-        for v in core.sort_variants(vs, self.quality):
+        ordered = core.sort_variants(vs, self.quality)
+        # keep the menu inside small screens: the first copies inline, the rest in a sub-menu
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry().height()
+        room = max(3, (scr - menu.fontMetrics().height() * 2 * (len(rows) + 4)) // (menu.fontMetrics().height() * 2) - 1)
+        target = menu
+        for i, v in enumerate(ordered):
+            if i == room and len(ordered) > room + 1:
+                target = menu.addMenu(f"نسخ أخرى ({len(ordered) - room})")
             claimed = core.claimed_of(v)
             real = self.quality.get(v.key)
             tag = core.variant_label(v)
-            txt = f"{tag or core.quality_label(claimed) or 'نسخة'}   {v.name}"
+            nm = core.clean_name(v.name)
+            nm = nm if len(nm) <= 40 else nm[:39] + "…"
+            txt = f"\u200f{tag or core.quality_label(claimed) or 'نسخة'}   ·   {iso(nm)}"
             if real:
                 txt += f"   —   الحقيقي {real}p" + ("  ⚠" if claimed and real < claimed * 0.8 else "  ✓")
             if self.variant is not None and v.key == self.variant.key:
-                txt += "   ◀ يشتغل الآن"
+                txt += "   ●  يشتغل الآن"
             act = QAction(txt, menu, checkable=True)
             act.setChecked(choice == v.key)
             act.triggered.connect(lambda _=False, k=v.key: self.choose_variant(k))
             grp.addAction(act)
-            menu.addAction(act)
+            target.addAction(act)
 
     def choose_variant(self, key):
         if not self.current:
@@ -3349,7 +3450,7 @@ class MainWindow(QMainWindow):
         if it and it.kind == "live":
             now = self.epg_now(it)
             self.live.controls.sub.setText(
-                f"{now['title']}   ·   {hhmm(now['start'])} – {hhmm(now['stop'])}" if now else it.cat)
+                f"\u200f{hhmm(now['start'])} – {hhmm(now['stop'])}   ·   {now['title']}" if now else it.cat)   # time first: the title is what gets shortened
 
     def step(self, d):
         page = self.live

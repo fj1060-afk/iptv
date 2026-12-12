@@ -1,2 +1,2 @@
-PySide6-Essentials>=6.6
+PySide6-Essentials>=6.12
 python-vlc>=3.0.20123

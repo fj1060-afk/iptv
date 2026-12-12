@@ -12,7 +12,7 @@ import urllib.request
 
 USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
 UNCATEGORIZED = "بدون تصنيف"
-_ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
+_ATTR_RE = re.compile(r'(?<![\w-])([\w-]{1,40})="([^"]{0,4000})"')   # bounded: linear time on hostile lines
 
 
 # A playlist or server is untrusted: only network streaming schemes may be opened. file:, smb:, UNC paths
@@ -40,7 +40,7 @@ def num(v):
     """Server number field ("12", 12, None, "") -> int, 0 when missing."""
     try:
         return int(float(v))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -125,14 +125,15 @@ class Item:
     def __init__(self, kind, name, url="", cat="", logo="", id=None, num=0, rating="", year="", extra=None):
         self.kind = kind            # live | vod | series | episode
         self.id = id
-        self.name = (name or "").strip() or url
-        self.url = url.strip()
-        self.cat = (cat or "").strip() or UNCATEGORIZED
-        self.logo = logo or ""
-        self.num = num
-        self.rating = rating or ""
-        self.year = year or ""
-        self.extra = extra or {}
+        url = _s(url).strip()
+        self.name = _clean(name, 300) or url
+        self.url = url
+        self.cat = _clean(cat, 200) or UNCATEGORIZED
+        self.logo = _s(logo).strip()
+        self.num = num if isinstance(num, int) and not isinstance(num, bool) and 0 <= num < 10 ** 7 else 0
+        self.rating = _s(rating)
+        self.year = _s(year)[:4]
+        self.extra = extra if isinstance(extra, dict) else {}
         self._ku = self._kv = None
 
     @property
@@ -185,11 +186,49 @@ def _json(url, timeout=60):
         raise ValueError("السيرفر رجّع رد غير مفهوم") from None
 
 
+def _s(v):
+    """Server field -> text. JSON from a provider can hold numbers, lists or null anywhere."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return ""
+
+
+_INVISIBLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def _clean(v, limit):
+    """Display text from a provider: no control or direction-override characters (they can make
+    a name look like something else), whitespace collapsed, length capped."""
+    return " ".join(_INVISIBLE.sub(" ", _s(v)).split())[:limit]
+
+
+def _d(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _l(v):
+    return v if isinstance(v, list) else []
+
+
+def _sid(v):
+    """Stream/series id as it goes into a link: digits/letters only (no '../' or '?')."""
+    v = _s(v).strip()
+    return v if re.fullmatch(r"[\w-]{1,32}", v) else None
+
+
+def _ext(v, default):
+    v = _s(v).strip().lower()
+    return v if re.fullmatch(r"[a-z0-9]{1,5}", v) else default
+
+
 def _b64(s):
+    s = _s(s)
     if not s:
         return ""
     try:
-        return base64.b64decode(s).decode("utf-8", errors="replace")
+        return base64.b64decode(s, validate=True).decode("utf-8")
     except Exception:  # noqa: BLE001 - some servers send plain text
         return s
 
@@ -197,7 +236,7 @@ def _b64(s):
 def _rating(v):
     try:
         f = float(v)
-        return f"{f:.1f}" if f > 0 else ""
+        return f"{f:.1f}" if 0 < f <= 10 else ""
     except (TypeError, ValueError):
         return ""
 
@@ -205,7 +244,7 @@ def _rating(v):
 def _int(s):
     try:
         return int(s)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 10 ** 6
 
 
@@ -455,8 +494,8 @@ class XtreamClient:
         return info
 
     def _cats(self, action):
-        cats = self._api(action=action) or []
-        return [(str(c.get("category_id")), c.get("category_name", "")) for c in cats if isinstance(c, dict)]
+        cats = _l(self._api(action=action))
+        return [(_s(c.get("category_id")), _s(c.get("category_name"))) for c in cats if isinstance(c, dict)]
 
     def section(self, kind):
         """Return (category names in order, items) for live / vod / series."""
@@ -468,37 +507,37 @@ class XtreamClient:
         cat_action, list_action = actions[kind]
         cats = self._cats(cat_action)
         names = dict(cats)
-        rows = self._api(timeout=120, action=list_action) or []
+        rows = _l(self._api(timeout=120, action=list_action))
         items = []
         for i, s in enumerate(rows):
             if not isinstance(s, dict):
                 continue
-            cat = names.get(str(s.get("category_id")), "")
+            cat = names.get(_s(s.get("category_id")), "")
             if kind == "live":
-                sid = s.get("stream_id")
+                sid = _sid(s.get("stream_id"))
                 if sid is None:
                     continue
                 archive = str(s.get("tv_archive") or "0") == "1"
                 items.append(Item("live", s.get("name"), f"{self.server}/live/{self._u}/{self._p}/{sid}.{self.live_ext}",
-                                  cat, s.get("stream_icon"), sid, s.get("num") or i + 1,
+                                  cat, s.get("stream_icon"), sid, num(s.get("num")) or i + 1,
                                   extra={"archive": archive, "archive_days": _int(s.get("tv_archive_duration"))
                                          if archive else 0}))
             elif kind == "vod":
-                sid = s.get("stream_id")
+                sid = _sid(s.get("stream_id"))
                 if sid is None:
                     continue
-                ext = s.get("container_extension") or "mp4"
+                ext = _ext(s.get("container_extension"), "mp4")
                 items.append(Item("vod", s.get("name"), f"{self.server}/movie/{self._u}/{self._p}/{sid}.{ext}",
                                   cat, s.get("stream_icon"), sid, rating=_rating(s.get("rating")),
-                                  year=str(s.get("year") or "")))
+                                  year=_s(s.get("year"))))
             else:
-                sid = s.get("series_id")
+                sid = _sid(s.get("series_id"))
                 if sid is None:
                     continue
-                year = (s.get("releaseDate") or s.get("release_date") or "")[:4]
+                year = (_s(s.get("releaseDate")) or _s(s.get("release_date")))[:4]
                 items.append(Item("series", s.get("name"), "", cat, s.get("cover"), sid,
                                   rating=_rating(s.get("rating")), year=year,
-                                  extra={"plot": s.get("plot", ""), "genre": s.get("genre", "")}))
+                                  extra={"plot": _s(s.get("plot")), "genre": _s(s.get("genre"))}))
         order = [n for _, n in cats]
         return order, items
 
@@ -506,62 +545,57 @@ class XtreamClient:
     def _backdrop(info):
         bd = info.get("backdrop_path") or []
         if isinstance(bd, list):
-            return bd[0] if bd else ""
-        return bd if isinstance(bd, str) else ""
+            return _s(bd[0]) if bd else ""
+        return _s(bd)
 
     def vod_info(self, item):
-        d = self._api(action="get_vod_info", vod_id=item.id) or {}
-        info = d.get("info") or {}
-        if not isinstance(info, dict):
-            info = {}
+        d = _d(self._api(action="get_vod_info", vod_id=item.id))
+        info = _d(d.get("info"))
+        g = lambda *ks: next((_s(info.get(k)) for k in ks if _s(info.get(k))), "")  # noqa: E731
         return {
-            "plot": info.get("plot") or info.get("description") or "",
-            "genre": info.get("genre") or "",
-            "cast": info.get("cast") or info.get("actors") or "",
-            "director": info.get("director") or "",
-            "duration": info.get("duration") or "",
-            "year": (info.get("releasedate") or info.get("release_date") or item.year or "")[:4],
+            "plot": _clean(g("plot", "description"), 4000),
+            "genre": g("genre"),
+            "cast": g("cast", "actors"),
+            "director": g("director"),
+            "duration": g("duration"),
+            "year": (g("releasedate", "release_date") or item.year)[:4],
             "rating": _rating(info.get("rating")) or item.rating,
-            "poster": info.get("movie_image") or info.get("cover_big") or item.logo,
+            "poster": g("movie_image", "cover_big") or item.logo,
             "backdrop": self._backdrop(info),
         }
 
     def series_info(self, item):
-        d = self._api(action="get_series_info", series_id=item.id) or {}
-        info = d.get("info") or {}
-        if not isinstance(info, dict):
-            info = {}
+        d = _d(self._api(action="get_series_info", series_id=item.id))
+        info = _d(d.get("info"))
         eps = d.get("episodes") or {}
         if isinstance(eps, list):  # some servers send a list of seasons
             eps = {str(i + 1): s for i, s in enumerate(eps)}
         seasons = {}
-        for season, lst in eps.items():
+        for season, lst in _d(eps).items():
             out = []
-            for e in lst or []:
-                if not isinstance(e, dict) or e.get("id") is None:
+            for e in _l(lst):
+                eid = _sid(e.get("id")) if isinstance(e, dict) else None
+                if eid is None:
                     continue
-                eid = e["id"]
-                ext = e.get("container_extension") or "mp4"
-                ei = e.get("info") or {}
-                if not isinstance(ei, dict):
-                    ei = {}
-                num = e.get("episode_num") or len(out) + 1
-                out.append(Item("episode", e.get("title") or f"الحلقة {num}",
+                ext = _ext(e.get("container_extension"), "mp4")
+                ei = _d(e.get("info"))
+                n = num(e.get("episode_num")) or len(out) + 1
+                out.append(Item("episode", _s(e.get("title")) or f"الحلقة {n}",
                                 f"{self.server}/series/{self._u}/{self._p}/{eid}.{ext}",
-                                item.name, ei.get("movie_image") or item.logo, eid, num,
-                                extra={"duration": ei.get("duration", ""), "plot": ei.get("plot", ""),
+                                item.name, _s(ei.get("movie_image")) or item.logo, eid, n,
+                                extra={"duration": _s(ei.get("duration")), "plot": _s(ei.get("plot")),
                                        "season": str(season)}))
             if out:
                 seasons[str(season)] = out
         return {
-            "plot": info.get("plot") or item.extra.get("plot", ""),
-            "genre": info.get("genre") or item.extra.get("genre", ""),
-            "cast": info.get("cast") or "",
-            "director": info.get("director") or "",
+            "plot": _clean(info.get("plot"), 4000) or item.extra.get("plot", ""),
+            "genre": _s(info.get("genre")) or item.extra.get("genre", ""),
+            "cast": _s(info.get("cast")),
+            "director": _s(info.get("director")),
             "duration": "",
-            "year": (info.get("releaseDate") or info.get("release_date") or item.year or "")[:4],
+            "year": (_s(info.get("releaseDate")) or _s(info.get("release_date")) or item.year)[:4],
             "rating": _rating(info.get("rating")) or item.rating,
-            "poster": info.get("cover") or item.logo,
+            "poster": _s(info.get("cover")) or item.logo,
             "backdrop": self._backdrop(info),
             "seasons": dict(sorted(seasons.items(), key=lambda kv: _int(kv[0]))),
         }
@@ -569,13 +603,17 @@ class XtreamClient:
     def short_epg(self, item, limit=4):
         d = self._api(timeout=15, action="get_short_epg", stream_id=item.id, limit=limit) or {}
         out = []
-        for e in (d.get("epg_listings") or []) if isinstance(d, dict) else []:
+        for e in _l(_d(d).get("epg_listings")):
+            if not isinstance(e, dict):
+                continue
             try:
                 start = int(e.get("start_timestamp") or 0)
                 stop = int(e.get("stop_timestamp") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-            out.append({"title": _b64(e.get("title")), "desc": _b64(e.get("description")),
+            if not (946684800 <= start < stop <= start + 2 * 86400 and stop < 4102444800):
+                continue                                # nonsense times would break date formatting
+            out.append({"title": _clean(_b64(e.get("title")), 300), "desc": _clean(_b64(e.get("description")), 4000),
                         "start": start, "stop": stop})
         return out
 
@@ -584,13 +622,17 @@ class XtreamClient:
         """Full schedule for a channel (past and coming), with catch-up availability."""
         d = self._api(timeout=30, action="get_simple_data_table", stream_id=item.id) or {}
         out = []
-        for e in (d.get("epg_listings") or []) if isinstance(d, dict) else []:
+        for e in _l(_d(d).get("epg_listings")):
+            if not isinstance(e, dict):
+                continue
             try:
                 start = int(e.get("start_timestamp") or 0)
                 stop = int(e.get("stop_timestamp") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-            out.append({"title": _b64(e.get("title")), "desc": _b64(e.get("description")),
+            if not (946684800 <= start < stop <= start + 2 * 86400 and stop < 4102444800):
+                continue                                # nonsense times would break date formatting
+            out.append({"title": _clean(_b64(e.get("title")), 300), "desc": _clean(_b64(e.get("description")), 4000),
                         "start": start, "stop": stop, "start_str": str(e.get("start") or ""),
                         "archive": str(e.get("has_archive") or "0") == "1"})
         out.sort(key=lambda e: e["start"])
@@ -619,6 +661,7 @@ def parse_m3u(text):
         if not line:
             continue
         if line.startswith("#EXTINF"):
+            line = line[:16000]                     # a real #EXTINF line is a few hundred characters
             attrs = dict(_ATTR_RE.findall(line))
             last_q = line.rfind('"')
             comma = line.find(",", last_q + 1 if last_q >= 0 else 0)

@@ -1,7 +1,7 @@
 @echo off
 REM Build LiteIPTV.exe locally (needs Python 3.10+ 64-bit from python.org)
 setlocal
-set VLC_VERSION=3.0.21
+set VLC_VERSION=3.0.24
 cd /d "%~dp0"
 
 python -m pip install --upgrade pyinstaller -r requirements.txt || goto :err

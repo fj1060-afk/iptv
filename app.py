@@ -146,17 +146,23 @@ class App(tk.Tk):
         st.map("TButton", background=[("active", "#2b2f38")])
         st.configure("Accent.TButton", background=ACCENT, foreground="white")
         st.map("Accent.TButton", background=[("active", "#3a76e8")])
-        st.configure("TEntry", foreground=FG, insertcolor=FG, padding=5)
+        st.configure("Icon.TButton", padding=(4, 4), font=("Segoe UI", 11))
+        st.configure("TEntry", foreground=FG, insertcolor=FG, padding=5,
+                     bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL)
+        st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
         st.configure("TNotebook", background=BG, borderwidth=0)
         st.configure("TNotebook.Tab", background=PANEL, foreground=FG, padding=(12, 5))
         st.map("TNotebook.Tab", background=[("selected", ACCENT)])
-        st.configure("Horizontal.TScale", background=PANEL, troughcolor=BG)
-        st.configure("Vertical.TScrollbar", background=PANEL, troughcolor=BG, arrowcolor=MUTED, borderwidth=0)
+        st.configure("Horizontal.TScale", background=ACCENT, troughcolor=BG, bordercolor=PANEL,
+                     lightcolor=ACCENT, darkcolor=ACCENT, sliderlength=14, sliderthickness=14)
+        st.configure("Vertical.TScrollbar", background="#2b2f38", troughcolor=PANEL, arrowcolor=MUTED,
+                     bordercolor=PANEL, lightcolor="#2b2f38", darkcolor="#2b2f38", gripcount=0, arrowsize=12)
+        st.map("Vertical.TScrollbar", background=[("active", "#3a3f4b")])
 
     def _listbox(self, parent):
         wrap = ttk.Frame(parent, style="Panel.TFrame")
         lb = tk.Listbox(wrap, bg=PANEL, fg=FG, selectbackground=ACCENT, selectforeground="white",
-                        highlightthickness=0, borderwidth=0, activestyle="none", font=FONT,
+                        highlightthickness=0, borderwidth=0, activestyle="none", font=("Segoe UI", 11),
                         justify="right", exportselection=False)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=lb.yview)
         lb.configure(yscrollcommand=sb.set)
@@ -210,11 +216,11 @@ class App(tk.Tk):
         # أزرار التحكم
         self.controls = ttk.Frame(main, style="Panel.TFrame", padding=(8, 6))
         self.controls.pack(fill="x", pady=(8, 0))
-        ttk.Button(self.controls, text="⏹", width=3, command=self.stop).pack(side="left")
-        ttk.Button(self.controls, text="▲", width=3, command=lambda: self.step(-1)).pack(side="left", padx=(6, 0))
-        ttk.Button(self.controls, text="▼", width=3, command=lambda: self.step(1)).pack(side="left", padx=(4, 0))
-        ttk.Button(self.controls, text="⛶", width=3, command=self.toggle_fullscreen).pack(side="left", padx=(6, 0))
-        self.fav_btn = ttk.Button(self.controls, text="☆", width=3, command=self.toggle_fav)
+        ttk.Button(self.controls, text="⏹", width=3, style="Icon.TButton", command=self.stop).pack(side="left")
+        ttk.Button(self.controls, text="▲", width=3, style="Icon.TButton", command=lambda: self.step(-1)).pack(side="left", padx=(6, 0))
+        ttk.Button(self.controls, text="▼", width=3, style="Icon.TButton", command=lambda: self.step(1)).pack(side="left", padx=(4, 0))
+        ttk.Button(self.controls, text="⛶", width=3, style="Icon.TButton", command=self.toggle_fullscreen).pack(side="left", padx=(6, 0))
+        self.fav_btn = ttk.Button(self.controls, text="☆", width=3, style="Icon.TButton", command=self.toggle_fav)
         self.fav_btn.pack(side="left", padx=(6, 0))
         self.vol = tk.IntVar(value=self.settings.get("volume", 80))
         ttk.Scale(self.controls, from_=0, to=100, variable=self.vol, length=120,

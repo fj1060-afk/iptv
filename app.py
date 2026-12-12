@@ -437,6 +437,7 @@ class ImageCache(QObject):
         self.mem = OrderedDict()
         self.pending, self.failed = set(), set()
         self.dir = core.app_dir("cache")
+        threading.Thread(target=self._prune, daemon=True).start()
 
     def get(self, url, w, h, fill=False):
         if not url or not url.lower().startswith("http"):
@@ -455,6 +456,10 @@ class ImageCache(QObject):
         if os.path.exists(path):
             img = QImage(path)
             if not img.isNull():
+                try:
+                    os.utime(path)                  # recently used: kept when the folder is trimmed
+                except OSError:
+                    pass
                 return self._store(key, img)
         if url not in self.pending and len(self.pending) < 24:
             self.pending.add(url)
@@ -462,8 +467,31 @@ class ImageCache(QObject):
             req.setHeader(QNetworkRequest.UserAgentHeader, core.USER_AGENT)
             req.setTransferTimeout(15000)
             reply = self.nam.get(req)
+            reply.downloadProgress.connect(lambda got, _t, r=reply: got > self.MAX_IMAGE and r.abort())
             reply.finished.connect(lambda r=reply, u=url, p=path: self._done(r, u, p))
         return None
+
+    MAX_IMAGE = 8 * 1024 * 1024              # a logo/poster is never this big: stop the download
+    MAX_DISK, KEEP_DISK = 400 << 20, 250 << 20
+
+    def _prune(self):
+        """Keep the logo/poster folder from growing forever: drop the oldest files past 400 MB."""
+        try:
+            files = []
+            for e in os.scandir(self.dir):
+                if e.is_file():
+                    st = e.stat()
+                    files.append((st.st_mtime, st.st_size, e.path))
+            total = sum(f[1] for f in files)
+            if total <= self.MAX_DISK:
+                return
+            for _, size, path in sorted(files):
+                os.remove(path)
+                total -= size
+                if total <= self.KEEP_DISK:
+                    break
+        except OSError:
+            pass
 
     def _store(self, key, img):
         _, w, h, fill = key

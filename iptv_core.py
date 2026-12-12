@@ -1,9 +1,11 @@
 """Pure logic: Xtream Codes API, M3U parsing, settings. No GUI here."""
 import base64
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -34,9 +36,15 @@ def mask_secret_url(url):
     return re.sub(r"(?i)(://[^/:@]+:)[^/@]*@", r"\1••••@", url)
 
 
+def url_key(url):
+    """Stable id for a stream link that does not contain it. Xtream/M3U links carry the
+    username and password, and keys end up in settings.json (favourites, history...)."""
+    return "u:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+
+
 class Item:
     """A channel, movie, series or episode."""
-    __slots__ = ("kind", "id", "name", "url", "cat", "logo", "num", "rating", "year", "extra")
+    __slots__ = ("kind", "id", "name", "url", "cat", "logo", "num", "rating", "year", "extra", "_ku", "_kv")
 
     def __init__(self, kind, name, url="", cat="", logo="", id=None, num=0, rating="", year="", extra=None):
         self.kind = kind            # live | vod | series | episode
@@ -49,19 +57,48 @@ class Item:
         self.rating = rating or ""
         self.year = year or ""
         self.extra = extra or {}
+        self._ku = self._kv = None
 
     @property
     def key(self):
-        return self.url or f"{self.kind}:{self.id}"
+        if not self.url:
+            return f"{self.kind}:{self.id}"
+        if self._ku != self.url:
+            self._ku, self._kv = self.url, url_key(self.url)
+        return self._kv
 
     def __repr__(self):
         return f"Item({self.kind}, {self.name!r}, {self.cat!r})"
 
 
-def _fetch(url, timeout=30):
+MAX_DOWNLOAD = 400 * 1024 * 1024      # biggest playlist/JSON we accept (huge providers are ~150 MB)
+
+
+class TooLarge(Exception):
+    pass
+
+
+def _fetch(url, timeout=30, limit=MAX_DOWNLOAD):
+    """Download with a size cap and an overall deadline, so a broken or hostile server
+    (or a link that is really a live stream) can't eat all memory or hang forever."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    deadline = time.monotonic() + max(120, timeout * 5)
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if ctype.startswith(("video/", "audio/")):
+            raise TooLarge("الرابط بث مباشر وليس قائمة")
+        chunks, size = [], 0
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            size += len(b)
+            if size > limit:
+                raise TooLarge("الملف أكبر من المسموح")
+            if time.monotonic() > deadline:
+                raise TooLarge("التحميل أخذ وقت طويل جداً")
+            chunks.append(b)
+        return b"".join(chunks)
 
 
 def _json(url, timeout=60):
@@ -615,10 +652,25 @@ def _walk(obj, fn):
     return obj
 
 
+def migrate_keys(s):
+    """Older versions keyed favourites/history by the full link (with the password in it)."""
+    fix = lambda k: url_key(k) if isinstance(k, str) and "://" in k else k  # noqa: E731
+    for name in ("favorites", "recent"):
+        if isinstance(s.get(name), list):
+            s[name] = list(dict.fromkeys(fix(k) for k in s[name]))
+    for name in ("positions", "quality"):
+        if isinstance(s.get(name), dict):
+            s[name] = {fix(k): v for k, v in s[name].items()}
+    if isinstance(s.get("variant_choice"), dict):
+        s["variant_choice"] = {fix(k): fix(v) for k, v in s["variant_choice"].items()}
+    return s
+
+
 def load_settings():
     try:
         with open(_settings_path(), encoding="utf-8") as f:
-            return _walk(json.load(f), _unprotect)
+            data = _walk(json.load(f), _unprotect)
+        return migrate_keys(data) if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001
         return {}
 

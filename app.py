@@ -427,6 +427,52 @@ def run_async(fn, cb):
     threading.Thread(target=work, daemon=True).start()
 
 
+def no_results(q, sp=None):
+    q = q if len(q) <= 40 else q[:40] + "…"
+    return f"ما لقينا شي باسم:\n{iso(q)}\n\nجرّب جزء من الاسم، أو اكتبه بالإنجليزي"
+
+
+class EmptyState(QWidget):
+    """Centered message for empty lists, loading and errors, with an optional retry button."""
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.addStretch(1)
+        self.lbl = label("", "muted", wrap=True)
+        self.lbl.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.lbl)
+        self.btn = QPushButton("  حاول مرة ثانية")
+        self.btn.setIcon(icon("refresh", TXT, size=16))
+        self.btn.setCursor(Qt.PointingHandCursor)
+        self.btn.hide()
+        self.btn.clicked.connect(self._retry)
+        lay.addWidget(self.btn, 0, Qt.AlignHCenter)
+        lay.addStretch(1)
+        self._cb = None
+
+    def setText(self, text):
+        self.lbl.setText(text)
+        self.btn.hide()
+        self._cb = None
+
+    def text(self):
+        return self.lbl.text()
+
+    def setAlignment(self, a):
+        self.lbl.setAlignment(a)
+
+    def show_retry(self, cb):
+        self._cb = cb
+        self.btn.show()
+
+    def _retry(self):
+        cb, self._cb = self._cb, None
+        self.btn.hide()
+        if cb:
+            cb()
+
+
 # ------------------------------------------------------------------ images (logos / posters)
 class ImageCache(QObject):
     loaded = Signal(str)
@@ -1113,6 +1159,8 @@ class SectionPage(QWidget):
     def specials(self):
         return [(ALL, "ALL"), (FAV, "FAV")]
 
+    _norm_of = None
+
     def set_data(self, order, items, cat_map=None):
         self.by_cat = {}
         cat_map = cat_map or {}
@@ -1164,9 +1212,11 @@ class SectionPage(QWidget):
     def apply_filter(self):
         idx = self.cat_view.currentIndex()
         row = idx.data(Qt.UserRole) if idx.isValid() else (ALL, 0, "ALL")
-        q = self.search.text().strip().lower()
+        q = core.search_norm(self.search.text())
         if q:
-            res = [i for i in self.items or [] if q in i.name.lower()]
+            if self._norm_of is not self.items:            # build the search index once per list
+                self._norm, self._norm_of = [(core.search_norm(i.name), i) for i in self.items or []], self.items
+            res = [i for n, i in self._norm if q in n]
         elif row[2]:
             res = self.special_items(row[2])
         else:
@@ -1235,8 +1285,7 @@ class LivePage(SectionPage):
         self.view.doubleClicked.connect(lambda i: win.set_theater(True))
         self.view.activated.connect(lambda i: win.play(i.data(Qt.UserRole)))
         chl.addWidget(self.view)
-        self.empty = label("", "muted", wrap=True)
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = EmptyState()
         chl.addWidget(self.empty, 1)
         self.empty.hide()
         self.ch_panel.setMinimumWidth(250)
@@ -1366,8 +1415,10 @@ class LivePage(SectionPage):
         self.view.setVisible(n > 0)
         self.empty.setVisible(n == 0)
         sp = self.current_special()
-        self.empty.setText("ما أضفت قنوات للمفضلة بعد.\nشغّل قناة واضغط ☆" if sp == "FAV" and not self.search.text()
-                           else "لا توجد نتائج")
+        q = self.search.text().strip()
+        self.empty.setText("ما أضفت قنوات للمفضلة بعد.\nشغّل قناة واضغط ☆" if sp == "FAV" and not q
+                           else no_results(q, sp) if q else "القنوات اللي تشوفها تطلع هنا" if sp == "RECENT"
+                           else "ما فيه قنوات في هذا التصنيف")
 
     def set_loading(self, text):
         super().set_loading(text)
@@ -1420,8 +1471,7 @@ class GridPage(SectionPage):
         self.view.clicked.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
         self.view.activated.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
         cl.addWidget(self.view)
-        self.empty = label("", "muted", wrap=True)
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = EmptyState()
         cl.addWidget(self.empty, 1)
         self.empty.hide()
         split.addWidget(content)
@@ -1442,8 +1492,10 @@ class GridPage(SectionPage):
         self.empty.setVisible(n == 0)
         self.view.setVisible(n > 0)
         sp = self.current_special()
-        self.empty.setText({"FAV": "المفضلة فاضية", "CONTINUE": "ما فيه أفلام بديت تشوفها"}.get(sp, "لا يوجد شيء هنا")
-                           if not self.search.text() else "لا توجد نتائج")
+        q = self.search.text().strip()
+        self.empty.setText(no_results(q, sp) if q else {
+            "FAV": "المفضلة فاضية.\nافتح أي عنوان واضغط ☆ عشان يطلع هنا",
+            "CONTINUE": "ما فيه شي بديت تشوفه.\nاللي توقفه في النص يطلع هنا وتكمّله من نفس المكان"}.get(sp, "ما فيه شي في هذا التصنيف"))
 
     def set_loading(self, text):
         super().set_loading(text)
@@ -1477,7 +1529,7 @@ class ControlBar(QFrame):
         lay.setSpacing(4)
 
         # right (start): playback
-        self.btn_play = ghost("pause", "تشغيل / إيقاف مؤقت (مسافة)", 20, ON_ACC)
+        self.btn_play = ghost("play", "تشغيل / إيقاف مؤقت (مسافة)", 20, ON_ACC)
         self.btn_play.setObjectName("playbtn")
         self.btn_play.setFixedSize(px(42), px(42))
         self.btn_play.clicked.connect(win.toggle_pause)
@@ -1937,7 +1989,7 @@ class DetailPage(QWidget):
         if item is not self.item:
             return
         if err:
-            self.status.setText(f"تعذر تحميل التفاصيل: {err}")
+            self.status.setText(f"تعذر تحميل التفاصيل: {core.human_error(err)}")
             return
         self.status.setText("")
         self.info = info
@@ -2162,7 +2214,7 @@ class ScheduleDialog(QDialog):
 
     def _loaded(self, rows, err):
         if err or not rows:
-            self.status.setText(f"تعذر تحميل الجدول: {err}" if err else "ما فيه جدول برامج لهذي القناة")
+            self.status.setText(f"تعذر تحميل الجدول: {core.human_error(err)}" if err else "ما فيه جدول برامج لهذي القناة")
             return
         self.status.hide()
         out, last, now_row = [], None, 0
@@ -2222,9 +2274,9 @@ class ChannelPicker(QDialog):
         self.search.setFocus()
 
     def _filter(self):
-        q = self.search.text().strip().lower()
+        q = core.search_norm(self.search.text())
         c = self.cat.currentData()
-        res = [i for i in self.items if (not q or q in i.name.lower()) and
+        res = [i for i in self.items if (not q or q in core.search_norm(i.name)) and
                (c is None or (c == "FAV" and i.key in self.win.favs) or i.cat == c)]
         self.model.set_items(res)
 
@@ -2854,9 +2906,18 @@ class LoginPage(QWidget):
     def submit(self):
         if self.stack.currentIndex() == 0:
             s, u, p = self.server.text().strip(), self.user.text().strip(), self.pwd.text().strip()
-            if not (s and u and p):
-                self.set_busy(False, "عبّ كل الحقول")
-                return
+            srv, lu, lp = core.split_xtream_link(s)      # a pasted get.php?username=..&password=.. link
+            if srv != s:
+                s, u, p = srv, u or lu, p or lp
+                self.server.setText(s)
+                self.user.setText(u)
+                self.pwd.setText(p)
+            for val, field, name in ((s, self.server, "عنوان السيرفر"), (u, self.user, "اسم المستخدم"),
+                                     (p, self.pwd, "كلمة المرور")):
+                if not val:
+                    self.set_busy(False, f"اكتب {name}")
+                    field.setFocus()
+                    return
             acc = {"mode": "xtream", "xtream": {"server": s, "username": u, "password": p}}
         else:
             m = self.m3u.text().strip()
@@ -3067,7 +3128,7 @@ class MainWindow(QMainWindow):
 
     def _logged_in(self, acc, client, info, err):
         if err:
-            self.login_page.set_busy(False, f"تعذر الدخول: {err}")
+            self.login_page.set_busy(False, f"تعذر الدخول: {core.human_error(err)}")
             self.root.setCurrentWidget(self.login_page)
             return
         self.login_page.set_busy(False)
@@ -3142,7 +3203,8 @@ class MainWindow(QMainWindow):
             return
         page = self._page(kind)
         if err:
-            page.set_loading(f"تعذر التحميل:\n{err}")
+            page.set_loading(f"تعذر تحميل القائمة\n{core.human_error(err)}")
+            page.empty.show_retry(lambda k=kind: self.load_section(k))
             return
         self.data[kind] = res
         if kind == "live":
@@ -3525,6 +3587,7 @@ class MainWindow(QMainWindow):
             self._recording_saved()
         self.current = None
         self.live.controls.set_mode(None)
+        self.live.controls.set_playing(False)
         self.live.info.show_item(None)
         self.live.video.msg.setText(self.player.error or "اختر قناة من القائمة")
         self.setWindowTitle(APP_NAME)
@@ -3633,6 +3696,28 @@ class MainWindow(QMainWindow):
                 page.apply_filter()
             page.view.viewport().update()
 
+    def _explain_failure(self):
+        """Playback failed for good: ask the server why (expired account, all connections in use)."""
+        client, cur = self.client, self.current
+        if client is None or client.kind != "xtream":
+            return
+
+        def done(info, err):
+            if client is not self.client or self.current is not cur or (self.player.ok and self.player.mp.is_playing()):
+                return
+            if err:
+                text = core.human_error(err)
+            else:
+                ui = info.get("user_info", {})
+                act, mx = core.num(ui.get("active_cons")), core.num(ui.get("max_connections"))
+                if not (mx and act >= mx):
+                    return
+                text = (f"اشتراكك يسمح بـ {mx} اتصال وكلها مستخدمة الحين. "
+                        "سكّر البث في الجهاز الثاني أو الشاشات المتعددة وجرّب")
+            self.live.video.msg.setText(f"تعذر التشغيل — {text}")
+
+        run_async(client.auth, done)
+
     def _player_state(self, st):
         msg = self.live.video.msg
         if st == "playing":
@@ -3665,9 +3750,13 @@ class MainWindow(QMainWindow):
             else:
                 msg.setText("تعذر التشغيل — جرّب قناة ثانية أو كبّر التخزين المؤقت من صفحة الحساب")
                 self.live.controls.sub.setText("تعذر التشغيل")
+                self.live.controls.set_playing(False)
+                self._explain_failure()
         elif st == "error":
             msg.setText("تعذر التشغيل — الملف غير متوفر حالياً")
             self.live.controls.sub.setText("تعذر التشغيل")
+            self.live.controls.set_playing(False)
+            self._explain_failure()
         elif st == "ended":
             if self.current and self.current.kind != "live":
                 self.positions.pop(self.current.key, None)

@@ -36,6 +36,82 @@ def mask_secret_url(url):
     return re.sub(r"(?i)(://[^/:@]+:)[^/@]*@", r"\1••••@", url)
 
 
+def num(v):
+    """Server number field ("12", 12, None, "") -> int, 0 when missing."""
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def human_error(e):
+    """Turn a network/parsing exception into a short Arabic message that says what to do."""
+    import socket
+    import ssl
+    import urllib.error
+    if isinstance(e, (ValueError, TooLarge)) and re.search(r"[\u0600-\u06ff]", str(e)):
+        return str(e)                                   # already one of our own messages
+    if isinstance(e, urllib.error.HTTPError):
+        c = e.code
+        if c in (401, 403):
+            return (f"السيرفر رفض الطلب ({c}). تأكد من اسم المستخدم وكلمة المرور، "
+                    "أو إن الاشتراك شغّال وما تجاوزت عدد الأجهزة")
+        if c == 404:
+            return "العنوان موجود بس الصفحة مو موجودة (404). تأكد من عنوان السيرفر أو رابط القائمة"
+        if c in (429, 509):
+            return f"السيرفر يقول طلبات كثيرة ({c}). انتظر دقيقة وجرّب"
+        if c >= 500:
+            return f"السيرفر عنده مشكلة الحين ({c}). جرّب بعد شوي"
+        return f"السيرفر رجّع خطأ {c}"
+    reason = getattr(e, "reason", e)
+    if isinstance(reason, ssl.SSLCertVerificationError) or isinstance(e, ssl.SSLCertVerificationError):
+        return "شهادة الأمان للسيرفر غير صالحة، فرفضنا الاتصال لحمايتك. تأكد من العنوان، أو اسأل المزوّد"
+    if isinstance(reason, ssl.SSLError):
+        return "فشل الاتصال الآمن (https) مع السيرفر. تأكد من العنوان أو جرّب الرابط اللي أعطاك المزوّد"
+    if isinstance(reason, socket.gaierror):
+        return "ما لقينا السيرفر: العنوان غلط أو النت مقطوع"
+    if isinstance(reason, ConnectionRefusedError):
+        return "السيرفر رفض الاتصال. تأكد من رقم المنفذ (port) في العنوان"
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "السيرفر ما رد في الوقت المحدد. النت ضعيف أو السيرفر واقف، جرّب بعد شوي"
+    if isinstance(reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return "انقطع الاتصال مع السيرفر وسط التحميل. جرّب مرة ثانية"
+    if isinstance(e, FileNotFoundError):
+        return "الملف غير موجود. تأكد من المسار"
+    if isinstance(e, PermissionError):
+        return "ما عندنا صلاحية نفتح الملف"
+    if isinstance(reason, OSError):
+        return "تعذر الاتصال بالسيرفر. تأكد من النت والعنوان"
+    if isinstance(e, MemoryError):
+        return "القائمة أكبر من ذاكرة الجهاز"
+    return f"خطأ غير متوقع ({type(e).__name__})"
+
+
+_AR_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي", "ؤ": "و", "ئ": "ي", "ـ": None})
+_TASHKEEL = re.compile(r"[\u064b-\u065f\u0670]")
+
+
+def search_norm(text):
+    """Lower-case, fold Arabic letter variants and drop diacritics so "قناة" finds "قناه"."""
+    t = unicodedata.normalize("NFKC", text or "").lower().translate(_AR_FOLD)
+    return " ".join(_TASHKEEL.sub("", t).split())
+
+
+def split_xtream_link(text):
+    """'http://h:8080/get.php?username=U&password=P&type=m3u' -> ('http://h:8080', 'U', 'P').
+    Anything that is not such a link comes back unchanged with empty user/password."""
+    t = (text or "").strip()
+    m = re.match(r"^(https?://)?([^/?#\s]+)(/[^?#]*)?(\?[^#]*)?", t, re.I)
+    if not m or not (m.group(3) or m.group(4)):
+        return t, "", ""
+    q = urllib.parse.parse_qs((m.group(4) or "")[1:])
+    path = m.group(3) or ""
+    if not (q.get("username") or path.lower().endswith(".php")):
+        return t, "", ""
+    server = (m.group(1) or "http://") + m.group(2)
+    return server, (q.get("username") or [""])[0], (q.get("password") or [""])[0]
+
+
 def url_key(url):
     """Stable id for a stream link that does not contain it. Xtream/M3U links carry the
     username and password, and keys end up in settings.json (favourites, history...)."""
@@ -364,8 +440,18 @@ class XtreamClient:
 
     def auth(self):
         info = self._api(timeout=30)
-        if not isinstance(info, dict) or str(info.get("user_info", {}).get("auth", "0")) != "1":
-            raise ValueError("بيانات الدخول غير صحيحة أو الاشتراك منتهي")
+        if not isinstance(info, dict) or not isinstance(info.get("user_info"), dict):
+            raise ValueError("هذا العنوان ما يرد كسيرفر IPTV (Xtream). تأكد من عنوان السيرفر ورقم المنفذ")
+        ui = info["user_info"]
+        status = str(ui.get("status") or "").lower()
+        exp = num(ui.get("exp_date"))
+        if str(ui.get("auth", "0")) != "1":
+            raise ValueError("اسم المستخدم أو كلمة المرور غلط")
+        if status == "expired" or (exp and exp < time.time()):
+            day = time.strftime("%Y-%m-%d", time.localtime(exp)) if exp else ""
+            raise ValueError(f"الاشتراك منتهي{' بتاريخ ' + day if day else ''}. جدّده عند المزوّد")
+        if status in ("banned", "disabled"):
+            raise ValueError("المزوّد أوقف هذا الحساب. تواصل معه")
         return info
 
     def _cats(self, action):

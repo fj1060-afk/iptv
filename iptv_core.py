@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import sys
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -10,6 +11,27 @@ import urllib.request
 USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
 UNCATEGORIZED = "بدون تصنيف"
 _ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
+
+
+# A playlist or server is untrusted: only network streaming schemes may be opened. file:, smb:, UNC paths
+# (\\\\host\\share) and the like are refused, so a list cannot make the player read local files or make
+# Windows connect to a foreign file share (which would leak the Windows login hash).
+STREAM_SCHEMES = ("http", "https", "rtmp", "rtmps", "rtsp", "rtp", "udp", "mms", "mmsh", "srt")
+
+
+def safe_stream_url(url):
+    m = re.match(r"^([a-z][a-z0-9+.-]*)://[^/\\\s]", (url or "").strip(), re.I)
+    return bool(m) and m.group(1).lower() in STREAM_SCHEMES
+
+
+def safe_image_url(url):
+    return bool(re.match(r"^https?://[^/\\\s]", (url or "").strip(), re.I))
+
+
+def mask_secret_url(url):
+    """For showing a playlist link on screen: hide the password part."""
+    url = re.sub(r"(?i)(password=)[^&]*", r"\1••••", url or "")
+    return re.sub(r"(?i)(://[^/:@]+:)[^/@]*@", r"\1••••@", url)
 
 
 class Item:
@@ -486,6 +508,9 @@ def parse_m3u(text):
             continue
         else:
             info = info or {"name": line, "group": "", "logo": ""}
+            if not safe_stream_url(line):      # local files, shares, odd schemes: skip
+                info = None
+                continue
             low = line.lower()
             kind = "vod" if "/movie/" in low else "series" if "/series/" in low else "live"
             items.append(Item(kind, info["name"], line, info["group"], info["logo"]))
@@ -538,10 +563,62 @@ def _settings_path():
     return os.path.join(app_dir(), "settings.json")
 
 
+# Passwords and playlist links (which usually carry the password) are stored encrypted with Windows DPAPI:
+# only this Windows user on this computer can read them back. Other systems keep them as before.
+_SECRET_KEYS = ("password", "m3u")
+_DP = "dpapi:"
+
+
+def _dpapi(data, protect):
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    src = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out = Blob()
+    crypt = ctypes.windll.crypt32
+    fn = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):   # 0x1: never show UI
+        raise OSError("DPAPI failed")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def _protect(v):
+    if not sys.platform.startswith("win") or not v or v.startswith(_DP):
+        return v
+    try:
+        return _DP + base64.b64encode(_dpapi(v.encode("utf-8"), True)).decode("ascii")
+    except Exception:  # noqa: BLE001 - never lose the setting
+        return v
+
+
+def _unprotect(v):
+    if not isinstance(v, str) or not v.startswith(_DP):
+        return v
+    try:
+        return _dpapi(base64.b64decode(v[len(_DP):]), False).decode("utf-8")
+    except Exception:  # noqa: BLE001 - another user/computer: ask to log in again
+        return ""
+
+
+def _walk(obj, fn):
+    if isinstance(obj, dict):
+        return {k: (fn(v) if k in _SECRET_KEYS and isinstance(v, str) else _walk(v, fn)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_walk(v, fn) for v in obj]
+    return obj
+
+
 def load_settings():
     try:
         with open(_settings_path(), encoding="utf-8") as f:
-            return json.load(f)
+            return _walk(json.load(f), _unprotect)
     except Exception:  # noqa: BLE001
         return {}
 
@@ -549,5 +626,5 @@ def load_settings():
 def save_settings(data):
     tmp = _settings_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+        json.dump(_walk(data, _protect), f, ensure_ascii=False, indent=2)
     os.replace(tmp, _settings_path())

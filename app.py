@@ -299,6 +299,7 @@ class ElideLabel(QLabel):
     def __init__(self, text=""):
         super().__init__()
         self._full = ""
+        self.setTextFormat(Qt.PlainText)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.setText(text)
 
@@ -331,7 +332,8 @@ class ElideLabel(QLabel):
         w = self.width() - m.left() - m.right()
         shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, w)) if w > 0 else self._full
         QLabel.setText(self, shown)
-        self.setToolTip(self._full if shown != self._full else "")
+        tip = self._full if shown != self._full else ""
+        self.setToolTip(f"<p>{html.escape(tip)}</p>" if "<" in tip else tip)   # tooltips also guess HTML
 
 
 def menu_header(menu, text):
@@ -339,6 +341,7 @@ def menu_header(menu, text):
     if menu.actions():
         menu.addSeparator()
     lb = QLabel(text)
+    lb.setTextFormat(Qt.PlainText)
     lb.setStyleSheet(f"color:{ACC}; font-weight:700; padding:6px 24px 4px 24px; background:transparent;")
     act = QWidgetAction(menu)
     act.setDefaultWidget(lb)
@@ -348,6 +351,7 @@ def menu_header(menu, text):
 
 def label(text="", obj=None, wrap=False, elide=False):
     lb = ElideLabel(text) if elide else QLabel(text)
+    lb.setTextFormat(Qt.PlainText)      # names and EPG text come from the server: never render them as HTML
     if obj:
         lb.setObjectName(obj)
     lb.setWordWrap(wrap)
@@ -443,6 +447,9 @@ class ImageCache(QObject):
             self.mem.move_to_end(key)
             return pm
         if url in self.failed:
+            return None
+        if not core.safe_image_url(url):        # untrusted list: no file:, UNC or other local sources
+            self.failed.add(url)
             return None
         path = os.path.join(self.dir, hashlib.md5(url.encode()).hexdigest())
         if os.path.exists(path):
@@ -804,6 +811,7 @@ class VideoWidget(QFrame):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay = QVBoxLayout(self)
         self.msg = QLabel()
+        self.msg.setTextFormat(Qt.PlainText)
         self.msg.setAlignment(Qt.AlignCenter)
         self.msg.setWordWrap(True)
         self.msg.setStyleSheet(f"color:{MUTED}; font-size:{12 * UI['scale']:.1f}pt; background:transparent;")
@@ -883,6 +891,8 @@ class Player(QObject):
 
     def play(self, url, start_s=0, buffer_ms=1500, record_to=None, opts=()):
         if not self.ok:
+            return
+        if not core.safe_stream_url(url):     # never let a server-provided link open local files or shares
             return
         m = self.inst.media_new(url)
         m.add_option(f":network-caching={buffer_ms}")
@@ -2665,7 +2675,7 @@ class AccountPage(QWidget):
                     ("اسم المستخدم", s["xtream"]["username"]), ("الحالة", status), ("ينتهي في", exp_s),
                     ("الاتصالات", f"{ui.get('active_cons', '0')} من {ui.get('max_connections', '—')}")]
         elif s.get("mode") == "m3u":
-            rows = [("النوع", "قائمة M3U"), ("المصدر", s.get("m3u", ""))]
+            rows = [("النوع", "قائمة M3U"), ("المصدر", core.mask_secret_url(s.get("m3u", "")))]
         for k, v in rows:
             r = QHBoxLayout()
             kl = label(k, "muted")
@@ -2922,6 +2932,10 @@ class MainWindow(QMainWindow):
         self._tick.start()
         self._hide_timer = QTimer(self, singleShot=True, interval=3000, timeout=self._autohide)
         self._num_timer = QTimer(self, singleShot=True, interval=1400, timeout=self._jump_number)
+        # zapping: the first press plays at once; quick repeats only move the selection and the channel
+        # opens when the presses stop, so ten presses don't open ten connections to the provider
+        self._step_target = None
+        self._step_timer = QTimer(self, singleShot=True, interval=350, timeout=self._step_fire)
         self._sleep_timer = QTimer(self, singleShot=True, timeout=self._sleep_now)
         self.account.refresh_accounts()
         self._shortcuts()
@@ -3524,10 +3538,23 @@ class MainWindow(QMainWindow):
         if not n or (self.current and self.current.kind != "live"):
             return
         items = page.model.items
-        i = next((k for k, it in enumerate(items) if self.current and it.key == self.current.key), -1)
+        base = self._step_target or self.current
+        i = next((k for k, it in enumerate(items) if base and it.key == base.key), -1)
         i = (i + d) % n if i >= 0 else 0
         page.view.setCurrentIndex(page.model.index(i))
-        self.play(items[i])
+        page.view.scrollTo(page.model.index(i))
+        if self._step_timer.isActive() or self._step_target is not None:
+            self._step_target = items[i]
+            self.live.controls.title.setText(iso(core.clean_name(items[i].name)))
+            self.live.controls.sub.setText("…")
+        else:
+            self.play(items[i])
+        self._step_timer.start()
+
+    def _step_fire(self):
+        t, self._step_target = self._step_target, None
+        if t is not None and (self.current is None or t.key != self.current.key):
+            self.play(t)
 
     def previous_channel(self):
         if self.prev_live and (not self.current or self.current.kind == "live"):

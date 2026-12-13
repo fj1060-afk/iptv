@@ -137,6 +137,9 @@ QLabel#rec {{ background: {REDF}; color: white; border-radius: 9px; padding: 1px
 #loginbg {{ background: {BG}; }}
 #logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 28px; }}
 #shelf {{ background: {SURF}; border: 1px solid #1d2029; border-radius: 22px; }}
+QFrame#airing {{ background: rgba(255,255,255,0.05); border-radius: 16px; }}
+QPushButton#toggle {{ background: transparent; border: none; text-align: right; }}
+QLabel#time {{ font-size: 13pt; font-weight: 700; }}
 """
 
 
@@ -171,7 +174,7 @@ def make_qss(scale):
     if check:
         qss += f"\nQCheckBox::indicator:checked {{ image: url({check}); }}"
     qss += (f"\nQPushButton#qnone, QPushButton#qok, QPushButton#qbad {{ font-family: '{FONT_NUM}'; }}"
-            f"\nQLabel#num {{ font-family: '{FONT_NUM}'; }}")
+            f"\nQLabel#num, QLabel#time {{ font-family: '{FONT_NUM}'; }}")
     arrow = _arrow_file()
     if arrow:
         qss += (f"\nQComboBox::down-arrow {{ image: url({arrow}); width: 14px; height: 14px; }}"
@@ -2079,6 +2082,9 @@ class InfoCard(QFrame):
         desc = " ".join((now.get("desc") or "").split())
         self.now_desc.setText(desc if len(desc) <= 160 else desc[:157].rsplit(" ", 1)[0] + "…")
         self.now_desc.setVisible(bool(desc))
+        if lst is None:                       # "now" came from the full guide: take what follows from there too
+            lst = [{"title": t, "start": a, "stop": b} for eid in self.win._epg_ids(it)
+                   for a, b, t in self.win.guide.get(eid, ()) if a >= now["stop"]][:8]
         self._upcoming = [e for e in lst if e["start"] >= now["stop"]][:8]
         self.next.setVisible(bool(self._upcoming))
         self._fill_next()
@@ -3165,6 +3171,447 @@ class LoginPage(QWidget):
 
 
 # ------------------------------------------------------------------ main window
+def day_label(ts):
+    return day_name(ts)
+
+
+class Toggle(QPushButton):
+    """A labelled switch: the text, then a pill with a knob that slides when it is on."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setObjectName("toggle")
+        self.setMinimumHeight(px(40))
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + px(64), px(40))
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = px(42), px(24)
+        rtl = self.layoutDirection() == Qt.RightToLeft
+        x = 0 if rtl else self.width() - w      # the switch sits at the end of the text
+        r = QRectF(x + 1, (self.height() - h) / 2, w, h)
+        _rounded(p, r, h / 2, GREEN if self.isChecked() else "#3a3f4b")
+        k = h - 6
+        if rtl:                                  # the knob slides toward the end of the reading direction
+            kx = r.left() + 3 if self.isChecked() else r.right() - k - 3
+        else:
+            kx = r.right() - k - 3 if self.isChecked() else r.left() + 3
+        p.setBrush(QColor("white"))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF(kx, r.top() + 3, k, k))
+        p.setPen(QColor(TXT))
+        p.setFont(self.font())
+        tr = QRect(0, 0, self.width(), self.height())
+        if rtl:
+            tr.setLeft(w + px(10))
+        else:
+            tr.setRight(self.width() - w - px(10))
+        p.drawText(tr, (Qt.AlignRight if rtl else Qt.AlignLeft) | Qt.AlignVCenter, self.text())
+        if self.hasFocus():
+            p.setPen(QPen(QColor(HI), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), h / 2 + 3, h / 2 + 3)
+
+
+class AiringRow(QFrame):
+    def __init__(self, page, ch_item, e, epg_id):
+        super().__init__()
+        self.setObjectName("airing")
+        win = page.win
+        start, stop, title = e
+        self.rid = f"{epg_id}|{start}"
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 8, 14, 8)
+        lay.setSpacing(14)
+        live = start <= time.time() < stop
+        tcol = QVBoxLayout()
+        tcol.setSpacing(0)
+        t = label(hhmm(start), "time")
+        t.setAlignment(Qt.AlignCenter)
+        sub = label("الآن" if live else "", "dim")
+        sub.setAlignment(Qt.AlignCenter)
+        tcol.addWidget(t)
+        tcol.addWidget(sub)
+        tw = QWidget()
+        tw.setLayout(tcol)
+        tw.setFixedWidth(px(70))
+        lay.addWidget(tw)
+        bar = QFrame()
+        bar.setFixedSize(4, px(38))
+        bar.setAutoFillBackground(True)
+        pal = bar.palette()
+        pal.setColor(bar.backgroundRole(), QColor(RED if live else HI))
+        bar.setPalette(pal)
+        lay.addWidget(bar)
+        mid = QVBoxLayout()
+        mid.setSpacing(0)
+        mid.addWidget(label(iso(title), "h3", elide=True))
+        q = win.quality_pills(ch_item)
+        chl = iso(core.clean_name(ch_item.name)) + (f"  ·  {q[-1][0]}" if q else "")
+        mid.addWidget(label(chl, "muted", elide=True))
+        lay.addLayout(mid, 1)
+        if live:
+            b = QPushButton("  شاهد الآن")
+            b.setObjectName("primary")
+            b.setIcon(icon("play", ON_ACC, size=14))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda: win.watch(ch_item))
+            lay.addWidget(b)
+        else:
+            rem = win.reminders.get(self.rid)
+            self.t_alert = Toggle("نبّهني")
+            self.t_alert.setChecked(rem is not None)
+            self.t_auto = Toggle("شغّل تلقائياً")
+            self.t_auto.setChecked(bool(rem and rem.get("auto")))
+            self.t_alert.toggled.connect(lambda on: self._set(win, ch_item, e, on, self.t_auto.isChecked() and on))
+            self.t_auto.toggled.connect(lambda on: self._set(win, ch_item, e, on or self.t_alert.isChecked(), on))
+            lay.addWidget(self.t_alert)
+            lay.addWidget(self.t_auto)
+
+    def _set(self, win, ch_item, e, alert, auto):
+        win.set_reminder(self.rid, ch_item, e, alert, auto)
+        for t, v in ((self.t_alert, alert), (self.t_auto, auto)):
+            t.blockSignals(True)
+            t.setChecked(v)
+            t.blockSignals(False)
+            t.update()
+
+
+class FollowPage(QWidget):
+    """«تابِع»: type a team or a show, see every coming airing on all your channels, get reminded."""
+
+    MAX_ROWS = 50
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(18, 14, 18, 14)
+        outer.setSpacing(16)
+
+        main = QFrame()
+        main.setObjectName("panel")
+        ml = QVBoxLayout(main)
+        ml.setContentsMargins(26, 22, 26, 18)
+        ml.setSpacing(12)
+        ml.addWidget(label("تابِع", "h1"))
+        ml.addWidget(label("اكتب اسم فريق أو برنامج. نبحث في دليل البرامج لكل قنواتك ونجمع لك كل موعد قادم. "
+                           "تقدر تكتب أكثر من اسم بينها / مثل: الهلال / Al Hilal", "muted", wrap=True))
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("مثلاً: الهلال / Al Hilal")
+        self.query.setAccessibleName("ماذا تريد أن تتابع")
+        self.query.addAction(icon("search", MUTED, size=18), QLineEdit.LeadingPosition)
+        self.query.setMinimumHeight(px(48))
+        self.query.setClearButtonEnabled(True)
+        self._timer = QTimer(self, singleShot=True, interval=250, timeout=self.show_results)
+        self.query.textChanged.connect(lambda *_: self._timer.start())
+        self.query.returnPressed.connect(self.save_follow)
+        row.addWidget(self.query, 1)
+        self.b_follow = QPushButton("  تابِع")
+        self.b_follow.setObjectName("primary")
+        self.b_follow.setIcon(icon("plus", ON_ACC, size=16))
+        self.b_follow.setMinimumHeight(px(48))
+        self.b_follow.setCursor(Qt.PointingHandCursor)
+        self.b_follow.setToolTip("احفظ هذا البحث في «متابعاتك»")
+        self.b_follow.clicked.connect(self.save_follow)
+        row.addWidget(self.b_follow)
+        ml.addLayout(row)
+
+        srow = QHBoxLayout()
+        self.status = label("", "dim", elide=True)
+        srow.addWidget(self.status, 1)
+        self.b_all = QPushButton("نبّهني بكل موعد")
+        self.b_all.setObjectName("link")
+        self.b_all.setCursor(Qt.PointingHandCursor)
+        self.b_all.setToolTip("ينبهك قبل كل موعد يطلع لهذا البحث، حتى المواعيد الجديدة لما يتحدث الدليل")
+        self.b_all.setStyleSheet("QPushButton#link { background: transparent; border: none; color: #bfe7ff; padding: 6px; }"
+                                 "QPushButton#link:hover { text-decoration: underline; }")
+        self.b_all.clicked.connect(self.alert_all)
+        srow.addWidget(self.b_all)
+        self.b_refresh = ghost("refresh", "حدّث دليل البرامج من المزوّد", 18)
+        self.b_refresh.clicked.connect(lambda: win.refresh_guide(force=True))
+        srow.addWidget(self.b_refresh)
+        ml.addLayout(srow)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.inner = QWidget()
+        self.inner.setObjectName("followinner")
+        self.inner.setStyleSheet("QWidget#followinner { background: transparent; }")
+        self.rows = QVBoxLayout(self.inner)
+        self.rows.setContentsMargins(0, 0, 6, 0)
+        self.rows.setSpacing(8)
+        self.rows.addStretch(1)
+        self.scroll.setWidget(self.inner)
+        ml.addWidget(self.scroll, 1)
+        self.empty = EmptyState()
+        ml.addWidget(self.empty, 1)
+        outer.addWidget(main, 1)
+
+        side = QFrame()
+        side.setObjectName("panel")
+        side.setFixedWidth(px(290))
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(18, 20, 18, 18)
+        sl.setSpacing(10)
+        sl.addWidget(label("متابعاتك", "h2"))
+        self.follow_box = QVBoxLayout()
+        self.follow_box.setSpacing(4)
+        sl.addLayout(self.follow_box)
+        self.no_follows = label("ابحث عن شي واضغط «تابِع» عشان يطلع هنا.", "dim", wrap=True)
+        sl.addWidget(self.no_follows)
+        sl.addStretch(1)
+        info = QFrame()
+        info.setObjectName("tip")
+        info.setStyleSheet(f"QFrame#tip {{ background: rgba(138,212,255,0.10); border-radius: {px(16)}px; }}")
+        il = QVBoxLayout(info)
+        il.setContentsMargins(14, 12, 14, 12)
+        t = label("كيف يشتغل «شغّل تلقائياً»؟", "h3")
+        t.setStyleSheet("color: #bfe7ff;")
+        il.addWidget(t)
+        il.addWidget(label("قبل الموعد بخمس دقائق تطلع لك بطاقة صغيرة. إذا ما ألغيتها، ينقلك البرنامج للقناة "
+                           "أول ما يبدأ. وإذا كنت تسجّل، ما ينقلك عشان ما يوقف التسجيل.", "muted", wrap=True))
+        sl.addWidget(info)
+        outer.addWidget(side)
+        self.refresh_follows()
+
+    # ---- state
+    def enter(self):
+        self.win.refresh_guide()
+        self.show_results()
+
+    def terms(self):
+        return core.follow_terms(self.query.text())
+
+    def set_status(self):
+        w = self.win
+        if w.client_kind() != "xtream":
+            self.status.setText("«تابِع» يحتاج اشتراك Xtream: روابط M3U ما فيها دليل برامج نقدر نقرأه.")
+        elif w.guide_loading:
+            self.status.setText("جاري تحميل دليل البرامج من المزوّد… أول مرة ممكن تأخذ دقيقة.")
+        elif w.guide_error:
+            self.status.setText("تعذّر تحميل دليل البرامج: " + w.guide_error)
+        elif w.guide_at:
+            self.status.setText(f"دليل البرامج: آخر تحديث {hhmm(w.guide_at)} · {len(w.guide)} قناة فيها دليل")
+        else:
+            self.status.setText("")
+        self.b_refresh.setEnabled(not w.guide_loading and w.client_kind() == "xtream")
+
+    def show_results(self):
+        self.set_status()
+        while self.rows.count() > 1:
+            it = self.rows.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        terms = self.terms()
+        hits = self.win.guide_hits(terms) if terms else []
+        self.b_all.setVisible(bool(hits))
+        follow = self.win.find_follow(self.query.text())
+        self.b_all.setText("تنبيه كل موعد: مفعّل" if follow and follow.get("all") else "نبّهني بكل موعد")
+        self.b_follow.setEnabled(bool(terms) and follow is None)
+        n = 0
+        day = None
+        for ch_item, e, epg_id in hits[:self.MAX_ROWS]:
+            d = day_label(e[0])
+            if d != day:
+                day = d
+                h = label(d, "dim")
+                h.setStyleSheet("font-weight: 600; padding-top: 6px;")
+                self.rows.insertWidget(self.rows.count() - 1, h)
+            self.rows.insertWidget(self.rows.count() - 1, AiringRow(self, ch_item, e, epg_id))
+            n += 1
+        self.scroll.setVisible(n > 0)
+        self.empty.setVisible(n == 0)
+        if n == 0:
+            q = self.query.text().strip()
+            self.empty.setText("اكتب اسم فريق أو برنامج تبي تتابعه" if not q
+                               else "ننتظر دليل البرامج…" if self.win.guide_loading
+                               else f"ما لقينا مواعيد قادمة لـ\n{iso(q)}\nجرّب الاسم بالإنجليزي كمان، مثل: Al Hilal")
+        elif len(hits) > self.MAX_ROWS:
+            more = label(f"وفيه {len(hits) - self.MAX_ROWS} موعد ثاني أبعد. خصّص البحث أكثر لو تبيها.", "dim")
+            self.rows.insertWidget(self.rows.count() - 1, more)
+
+    def refresh_follows(self):
+        while self.follow_box.count():
+            it = self.follow_box.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        fl = self.win.settings.get("follows") or []
+        self.no_follows.setVisible(not fl)
+        for f in fl:
+            roww = QWidget()
+            rl = QHBoxLayout(roww)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(2)
+            n = len(self.win.guide_hits(core.follow_terms(f["q"]))) if self.win.guide else 0
+            b = QPushButton(iso(f["q"]) + (f"   ({n})" if self.win.guide else ""))
+            b.setObjectName("followitem")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(f"QPushButton#followitem {{ text-align: right; border: none; border-radius: {px(12)}px;"
+                            " padding: 9px 12px; background: transparent; }"
+                            f"QPushButton#followitem:hover {{ background: {SURF2}; }}")
+            b.clicked.connect(lambda _=False, q=f["q"]: self.query.setText(q))
+            rl.addWidget(b, 1)
+            x = ghost("close", "إلغاء المتابعة", 14, MUTED)
+            x.setAccessibleName(f"إلغاء متابعة {f['q']}")
+            x.clicked.connect(lambda _=False, q=f["q"]: self.win.remove_follow(q))
+            rl.addWidget(x)
+            self.follow_box.addWidget(roww)
+
+    def save_follow(self):
+        if self.terms():
+            self.win.add_follow(self.query.text().strip())
+
+    def alert_all(self):
+        if self.terms():
+            self.win.add_follow(self.query.text().strip(), alert_all=True)
+
+
+class MomentCard(QWidget):
+    """«مباراتك تبدأ بعد 5 دقائق»: floats in the corner over the picture until you act on it."""
+
+    def __init__(self, win):
+        super().__init__(win, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        self.win = win
+        self.rid = None
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setLayoutDirection(Qt.RightToLeft)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(16)
+        self.ring = QWidget()
+        self.ring.setFixedSize(px(54), px(54))
+        self.ring.paintEvent = self._paint_ring
+        lay.addWidget(self.ring, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        self.title = label("", "h3")
+        self.sub = label("", "muted", elide=True)
+        col.addWidget(self.title)
+        col.addWidget(self.sub)
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        self.b_watch = QPushButton("شاهد الآن")
+        self.b_watch.setObjectName("primary")
+        self.b_watch.setCursor(Qt.PointingHandCursor)
+        self.b_watch.clicked.connect(self.watch)
+        self.b_auto = QPushButton()
+        self.b_auto.setCheckable(True)
+        self.b_auto.setCursor(Qt.PointingHandCursor)
+        self.b_auto.toggled.connect(self._auto)
+        self.b_later = QPushButton("تجاهل")
+        self.b_later.setCursor(Qt.PointingHandCursor)
+        self.b_later.clicked.connect(self.dismiss)
+        for b in (self.b_watch, self.b_auto, self.b_later):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        col.addSpacing(8)
+        col.addLayout(btns)
+        lay.addLayout(col, 1)
+        self.setFixedWidth(px(540))
+
+    def show_for(self, rid, rem):
+        new = rid != self.rid
+        self.rid, self.rem = rid, rem
+        self.b_auto.blockSignals(True)
+        self.b_auto.setChecked(bool(rem.get("auto")))
+        self.b_auto.blockSignals(False)
+        self._auto_label()
+        self.tick()
+        self.place()
+        if new or not self.isVisible():
+            self.show()
+            self.raise_()
+            QApplication.alert(self.win, 0)
+
+    def _auto_label(self):
+        self.b_auto.setText("سيُشغَّل تلقائياً" if self.b_auto.isChecked() else "شغّل تلقائياً")
+        self.b_auto.setObjectName("chip")
+        repolish(self.b_auto)
+        # Qt measures the bold text without the final tanween: give the longer label its room
+        f = QFont(self.b_auto.font())
+        f.setBold(True)
+        self.b_auto.setMinimumWidth(QFontMetrics(f).horizontalAdvance("سيُشغَّل تلقائياً") + px(44))
+
+    def _auto(self, on):
+        if self.rid in self.win.reminders:
+            self.win.reminders[self.rid]["auto"] = on
+            self.win.save_reminders()
+        self._auto_label()
+
+    def tick(self):
+        if not self.rid:
+            return
+        left = self.rem["start"] - time.time()
+        mins = max(0, math.ceil(left / 60))
+        self.title.setText("بدأت الآن" if left <= 0 else f"تبدأ بعد {mins} دقيقة" if mins > 1 else "تبدأ خلال دقيقة")
+        it = self.win.find_live(self.rem["ch"])
+        self.sub.setText(iso(self.rem["title"]) + ("  ·  " + iso(core.clean_name(it.name)) if it else ""))
+        self.ring.update()
+
+    def _paint_ring(self, e):
+        p = QPainter(self.ring)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(3, 3, self.ring.width() - 6, self.ring.height() - 6)
+        left = max(0.0, self.rem["start"] - time.time()) if self.rid else 0
+        frac = 1 - min(1.0, left / 300)
+        p.setPen(QPen(QColor(255, 255, 255, 40), 4))
+        p.drawEllipse(r)
+        p.setPen(QPen(QColor(HI), 4, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(r, 90 * 16, -int(360 * 16 * frac))
+        f = QFont(self.font())
+        f.setFamilies([FONT_NUM, FONT_UI])
+        f.setPixelSize(px(17))
+        f.setWeight(QFont.Bold)
+        p.setFont(f)
+        p.setPen(QColor(TXT))
+        p.drawText(r, Qt.AlignCenter, str(max(0, math.ceil(left / 60))))
+        p.end()
+
+    def place(self):
+        g = self.win.geometry()
+        self.adjustSize()
+        x = g.left() + px(28) if self.win.layoutDirection() == Qt.RightToLeft else g.right() - self.width() - px(28)
+        self.move(x, g.bottom() - self.height() - px(28))
+
+    def watch(self):
+        rem = self.win.reminders.pop(self.rid, None)
+        self.win.save_reminders()
+        self.hide()
+        self.rid = None
+        if rem:
+            it = self.win.find_live(rem["ch"])
+            if it:
+                self.win.watch(it)
+
+    def dismiss(self):
+        if self.rid in self.win.reminders:
+            self.win.reminders[self.rid]["done"] = True
+            self.win.save_reminders()
+        self.hide()
+        self.rid = None
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        _rounded(p, r, px(24), "#f01a1d26")
+        p.setPen(QPen(QColor(255, 255, 255, 34), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, px(24), px(24))
+        p.end()
+
+
 class Carousel(QWidget):
     """Channels as cards in depth: the chosen one in front, its neighbours turned away on each side."""
     picked = Signal(int)          # a side card was clicked
@@ -3575,6 +4022,11 @@ class MainWindow(QMainWindow):
         self._was_max = False
         self._num_buf = ""
         self._last_cursor = QPoint()
+        self.guide, self.guide_map, self.guide_index = {}, {}, {}   # full programme guide, for «تابِع»
+        self.guide_at, self.guide_loading, self.guide_error = 0, False, ""
+        self.reminders = {k: v for k, v in (self.settings.get("reminders") or {}).items()
+                          if isinstance(v, dict) and v.get("stop", 0) > time.time()}
+        self.moment = None
         self.images = ImageCache()
         self.player = Player()
         self.player.state.connect(self._player_state)
@@ -3608,7 +4060,7 @@ class MainWindow(QMainWindow):
         self.nav_group = QButtonGroup(self)
         self.nav_btns = {}
         for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات"),
-                              ("multi", "multi", "متعدد")):
+                              ("follow", "clock", "تابِع"), ("multi", "multi", "متعدد")):
             pl.addWidget(self._nav_btn(key, ic, text))
         sep = QFrame()
         sep.setFixedSize(1, 22)
@@ -3630,7 +4082,8 @@ class MainWindow(QMainWindow):
         self.detail = DetailPage(self)
         self.account = AccountPage(self)
         self.multi = MultiViewPage(self)
-        for p in (self.live, self.vod, self.series, self.detail, self.account, self.multi):
+        self.follow = FollowPage(self)
+        for p in (self.live, self.vod, self.series, self.detail, self.account, self.multi, self.follow):
             self.pages.addWidget(p)
         sl.addWidget(self.pages, 1)
         self.root.addWidget(self.shell)
@@ -3648,6 +4101,8 @@ class MainWindow(QMainWindow):
         self._step_target = None
         self._step_timer = QTimer(self, singleShot=True, interval=350, timeout=self._step_fire)
         self._sleep_timer = QTimer(self, singleShot=True, timeout=self._sleep_now)
+        self._remind_timer = QTimer(self, interval=1000, timeout=self._check_reminders)
+        self._remind_timer.start()
         self.account.refresh_accounts()
         self._shortcuts()
         QApplication.instance().installEventFilter(self)
@@ -3707,6 +4162,13 @@ class MainWindow(QMainWindow):
         for e in self.epg.get(it.key) or ():
             if e["start"] <= now < e["stop"]:
                 return e
+        if self.guide:                       # the full guide, when «تابِع» has loaded it
+            for eid in self._epg_ids(it):
+                for st, sp, title in self.guide.get(eid, ()):
+                    if st <= now < sp:
+                        return {"title": title, "start": st, "stop": sp, "desc": ""}
+                    if st > now:
+                        break
         return None
 
     def _shortcuts(self):
@@ -3772,6 +4234,7 @@ class MainWindow(QMainWindow):
         self.account_info = info or {}
         self.data.clear()
         self.epg.clear()
+        self.guide, self.guide_map, self.guide_index, self.guide_at, self.guide_error = {}, {}, {}, 0, ""
         saved = {k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")}
         saved["name"] = account_name(saved)
         accs = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(saved)]
@@ -3843,6 +4306,12 @@ class MainWindow(QMainWindow):
         self.data[kind] = res
         if kind == "live":
             self.rebuild_live()
+            # «تابِع» with "remind me of every airing": refresh the guide twice a day in the background
+            if any(f.get("all") for f in self.settings.get("follows") or ()) and \
+                    time.time() - float(self.settings.get("guide_at") or 0) > 12 * 3600:
+                self.refresh_guide()
+            elif self.pages.currentWidget() is self.follow:
+                self.refresh_guide()
         else:
             page.set_data(*res)
 
@@ -4031,7 +4500,7 @@ class MainWindow(QMainWindow):
         if self.theater:
             self.toggle_theater()
         page = {"live": self.live, "vod": self.vod, "series": self.series, "account": self.account,
-                "multi": self.multi}[key]
+                "multi": self.multi, "follow": self.follow}[key]
         cur_page = self.pages.currentWidget()
         leaving_live = cur_page is self.live and page is not self.live
         if cur_page is self.multi and page is not self.multi:
@@ -4052,6 +4521,10 @@ class MainWindow(QMainWindow):
             self.play(self.current, record=False)
         if load and key in ("live", "vod", "series") and key not in self.data:
             self.load_section(key)
+        if page is self.follow:
+            if "live" not in self.data:
+                self.load_section("live")
+            self.follow.enter()
 
     def open_detail(self, item):
         self.back_page = self.pages.currentWidget()
@@ -4071,6 +4544,173 @@ class MainWindow(QMainWindow):
             self.go_back()
         elif isinstance(self.focusWidget(), QLineEdit):
             self.focusWidget().clear()
+
+    # -------------------------------------------------- «تابِع»: full guide, follows, reminders
+    @staticmethod
+    def _epg_ids(it):
+        ids = [it.extra.get("epg")] + [v.extra.get("epg") for v in it.extra.get("variants") or ()]
+        return [i for i in dict.fromkeys(ids) if i]
+
+    def refresh_guide(self, force=False):
+        if self.client_kind() != "xtream" or self.guide_loading:
+            return
+        if self.live.items is None:
+            return                                   # comes back here once the channels are loaded
+        if self.guide and not force and time.time() - self.guide_at < 6 * 3600:
+            return
+        gmap = {}
+        for it in self.live.items:
+            for eid in self._epg_ids(it):
+                gmap.setdefault(eid, it)
+        if not gmap:
+            self.guide_error = "المزوّد ما ربط قنواته بدليل برامج"
+            self.follow.set_status()
+            return
+        self.guide_loading, self.guide_error = True, ""
+        self.follow.set_status()
+        client = self.client
+        def work():
+            g = client.guide(set(gmap))
+            return g, core.guide_index(g)
+        run_async(work, lambda res, err: self._guide_loaded(client, gmap, res, err))
+
+    def _guide_loaded(self, client, gmap, res, err):
+        self.guide_loading = False
+        if client is not self.client:
+            return
+        if err:
+            self.guide_error = core.human_error(err)
+        else:
+            self.guide, self.guide_index = res
+            self.guide_map, self.guide_at = gmap, time.time()
+            self.settings["guide_at"] = self.guide_at
+            for f in self.settings.get("follows") or ():
+                if f.get("all"):
+                    self._remind_all(f["q"], save=False)
+            self.save_reminders()
+            self.live.view.viewport().update()
+            self.live.shelf.view.viewport().update()
+        if self.pages.currentWidget() is self.follow:
+            self.follow.show_results()
+        self.follow.refresh_follows()
+
+    def guide_hits(self, terms):
+        out = []
+        for eid, e in core.guide_matches(self.guide, terms, index=self.guide_index):
+            it = self.guide_map.get(eid)
+            if it is not None:
+                out.append((it, e, eid))
+        # the same programme on several copies of one channel shows once
+        seen, uniq = set(), []
+        for it, e, eid in out:
+            k = (it.key, e[0])
+            if k not in seen:
+                seen.add(k)
+                uniq.append((it, e, eid))
+        return uniq
+
+    def find_follow(self, text):
+        n = core.search_norm(text)
+        return next((f for f in self.settings.get("follows") or () if core.search_norm(f["q"]) == n), None) if n else None
+
+    def add_follow(self, text, alert_all=False):
+        f = self.find_follow(text)
+        if f is None:
+            f = {"q": text, "all": False}
+            self.settings.setdefault("follows", []).insert(0, f)
+        if alert_all:
+            f["all"] = True
+            self._remind_all(text, save=False)
+        self.save_reminders()
+        self.follow.refresh_follows()
+        self.follow.show_results()
+
+    def remove_follow(self, q):
+        self.settings["follows"] = [f for f in self.settings.get("follows") or () if f["q"] != q]
+        self.save()
+        self.follow.refresh_follows()
+        self.follow.show_results()
+
+    def _remind_all(self, q, save=True):
+        now = time.time()
+        for it, e, eid in self.guide_hits(core.follow_terms(q)):
+            rid = f"{eid}|{e[0]}"
+            if e[0] > now and rid not in self.reminders:
+                self.reminders[rid] = {"ch": it.key, "title": e[2], "start": e[0], "stop": e[1], "auto": False}
+        if save:
+            self.save_reminders()
+
+    def set_reminder(self, rid, it, e, alert, auto):
+        if alert:
+            self.reminders[rid] = {"ch": it.key, "title": e[2], "start": e[0], "stop": e[1], "auto": bool(auto)}
+        else:
+            self.reminders.pop(rid, None)
+        self.save_reminders()
+
+    def save_reminders(self):
+        now = time.time()
+        self.reminders = {k: v for k, v in self.reminders.items() if v.get("stop", 0) > now}
+        if len(self.reminders) > 500:                       # a follow on a common word could add thousands
+            keep = sorted(self.reminders.items(), key=lambda kv: kv[1]["start"])[:500]
+            self.reminders = dict(keep)
+        self.settings["reminders"] = self.reminders
+        self.save()
+
+    def find_live(self, key):
+        for it in self.live.items or ():
+            if it.key == key:
+                return it
+        g = self.group_of.get(key)
+        return g
+
+    def watch(self, it):
+        if self.pages.currentWidget() is not self.live:
+            self.show_section("live")
+        self.play(it)
+
+    def _check_reminders(self):
+        if not self.reminders and not (self.moment is not None and self.moment.isVisible()):
+            return
+        now = time.time()
+        due = [(v["start"], k) for k, v in self.reminders.items()
+               if not v.get("done") and v["start"] - 300 <= now < v["stop"] and now < v["start"] + 600]
+        if self.moment is not None and self.moment.isVisible():
+            rem = self.reminders.get(self.moment.rid)
+            if rem is not None and now > rem["start"] + 600:
+                rem["done"] = True                        # ten minutes in: the card has done its job
+            if rem is None or rem.get("done"):          # turned off in «تابِع» meanwhile
+                self.moment.hide()
+                self.moment.rid = None
+            else:
+                self.moment.tick()
+                self.moment.place()
+            if rem and rem.get("auto") and now >= rem["start"]:
+                if self.recording is None and self.root.currentWidget() is self.shell:
+                    self.moment.watch()                   # «شغّل تلقائياً»: it starts now, go there
+                return
+            if rem is not None and not rem.get("done"):
+                return
+        if not due or self.root.currentWidget() is not self.shell or self.isMinimized():
+            return
+        _, rid = min(due)
+        if self.moment is None:
+            self.moment = MomentCard(self)
+        self.moment.show_for(rid, self.reminders[rid])
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        if self.moment is not None and self.moment.isVisible():
+            self.moment.place()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.moment is not None and self.moment.isVisible():
+            self.moment.place()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and self.isMinimized() and self.moment is not None:
+            self.moment.hide()               # comes back on the next check once the window is restored
 
     def open_switcher(self):
         if self.root.currentWidget() is not self.shell:

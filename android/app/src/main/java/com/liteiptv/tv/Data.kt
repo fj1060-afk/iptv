@@ -1,0 +1,466 @@
+package com.liteiptv.tv
+
+import android.util.Base64
+import android.util.JsonReader
+import android.util.JsonToken
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.security.MessageDigest
+import java.text.Normalizer
+
+const val USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
+const val MAX_DOWNLOAD = 96L * 1024 * 1024
+
+class UserError(msg: String) : Exception(msg)
+
+class Item(
+    val kind: String,              // live | vod | series | episode
+    val id: String,
+    name: String,
+    val url: String,
+    val cat: String,
+    val logo: String,
+    var num: Int = 0,
+    val rating: String = "",
+    val year: String = "",
+    val epg: String = "",
+    val ext: MutableMap<String, String> = HashMap(),
+) {
+    val name: String = name.trim().ifEmpty { "بدون اسم" }.take(300)
+    val title: String by lazy { Names.clean(this.name) }
+    val norm: String by lazy { Names.norm(this.name) }
+    val tag: String by lazy { Names.tag(this.name) }
+    /** Stable id that does not carry the account's password (stream links do). */
+    val key: String by lazy { if (url.isEmpty()) "$kind:$id" else "u:" + sha(url).take(24) }
+}
+
+fun sha(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+    .joinToString("") { "%02x".format(it) }
+
+class Section(val cats: List<String>, val items: List<Item>)
+
+class Prog(val title: String, val desc: String, val start: Long, val stop: Long)
+
+class Info(
+    val plot: String, val genre: String, val cast: String, val year: String, val rating: String,
+    val poster: String, val backdrop: String, val duration: String,
+    val seasons: LinkedHashMap<String, List<Item>> = LinkedHashMap(),
+)
+
+object Net {
+    fun open(url: String, timeoutS: Int): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = timeoutS * 1000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", USER_AGENT)
+        val code = c.responseCode
+        if (code !in 200..299) {
+            c.disconnect()
+            throw UserError(
+                when (code) {
+                    401, 403 -> "السيرفر رفض الطلب ($code). تأكد من اسم المستخدم وكلمة المرور، أو إن الاشتراك شغّال وما تجاوزت عدد الأجهزة"
+                    404 -> "العنوان موجود بس الصفحة مو موجودة (404). تأكد من عنوان السيرفر أو رابط القائمة"
+                    in 500..599 -> "السيرفر عنده مشكلة الحين ($code). جرّب بعد شوي"
+                    else -> "السيرفر رد برمز $code"
+                }
+            )
+        }
+        return c
+    }
+
+    fun bytes(url: String, timeoutS: Int = 60, limit: Long = MAX_DOWNLOAD): ByteArray {
+        val c = open(url, timeoutS)
+        try {
+            return c.inputStream.use { readCapped(it, limit) }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun readCapped(inp: InputStream, limit: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = inp.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    fun human(e: Throwable): String = when (e) {
+        is UserError -> e.message ?: ""
+        is UnknownHostException -> "ما لقينا السيرفر. تأكد من العنوان ومن اتصال الإنترنت"
+        is SocketTimeoutException -> "السيرفر ما رد في الوقت. جرّب مرة ثانية"
+        is java.net.ConnectException -> "ما قدرنا نتصل بالسيرفر. تأكد من العنوان ورقم المنفذ"
+        is javax.net.ssl.SSLException -> "مشكلة في شهادة الأمان عند السيرفر. جرّب http بدل https"
+        is IOException -> "انقطع الاتصال بالسيرفر. تأكد من الإنترنت وجرّب مرة ثانية"
+        is org.json.JSONException, is IllegalStateException -> "رد السيرفر غير مفهوم. تأكد من العنوان"
+        else -> "صار خطأ: ${e.javaClass.simpleName}"
+    }
+
+    fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+}
+
+object Names {
+    private val fold = mapOf(
+        'أ' to 'ا', 'إ' to 'ا', 'آ' to 'ا', 'ٱ' to 'ا', 'ة' to 'ه', 'ى' to 'ي', 'ؤ' to 'و', 'ئ' to 'ي',
+    )
+    private val tashkeel = Regex("[ً-ٰٟـ]")
+    private val quality = Regex(
+        "(?i)(?<![\\p{L}\\d])(fhd|uhd|hd|sd|4k|8k|hevc|h\\.?26[45]|1080p?|720p?|480p?|2160p?|raw|vip|backup|fps|60fps|50fps)(?![\\p{L}\\d])"
+    )
+    private val prefix = Regex("^\\s*[\\p{Lu}]{2,3}\\s*[|:]\\s*")
+
+    private val qtag = Regex("(?i)(?<![\\p{L}\\d])(8k|4k|uhd|fhd|hd|sd|hevc|raw)(?![\\p{L}\\d])")
+
+    /** "beIN SPORTS 1 ᶠᴴᴰ" -> "FHD": tells apart copies of one channel. */
+    fun tag(name: String): String =
+        qtag.find(Normalizer.normalize(name, Normalizer.Form.NFKC))?.value?.uppercase() ?: ""
+
+    fun norm(s: String): String {
+        val t = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()
+        val sb = StringBuilder(t.length)
+        for (ch in t) sb.append(fold[ch] ?: ch)
+        return tashkeel.replace(sb, "").split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    /** "AR| beIN SP⚽RTS 1 ᴴᴰ :" -> "beIN SPORTS 1": what a person calls the channel. */
+    fun clean(name: String): String {
+        val sb = StringBuilder()
+        for (ch in name) {
+            val t = Character.getType(ch)
+            val n = Normalizer.normalize(ch.toString(), Normalizer.Form.NFKC)
+            when {
+                (t == Character.MODIFIER_LETTER.toInt() || t == Character.OTHER_NUMBER.toInt()) && n != ch.toString() -> sb.append(' ')
+                ch == '⚽' -> sb.append('O')
+                t == Character.OTHER_SYMBOL.toInt() || ch in "▸►▶◉•" -> sb.append(' ')
+                else -> sb.append(ch)
+            }
+        }
+        var out = prefix.replace(sb.toString(), "")
+        out = quality.replace(out, " ")
+        out = out.replace(Regex("[\\(\\[]\\s*[\\)\\]]"), " ").replace(Regex("\\s+"), " ")
+        out = out.trim().trim('|', '-', ':', '&', '+', ' ')
+        return out.ifEmpty { name.trim() }
+    }
+}
+
+interface Source {
+    val kind: String
+    fun auth(): Map<String, String>
+    fun section(kind: String): Section
+    fun shortEpg(item: Item): List<Prog> = emptyList()
+    fun vodInfo(item: Item): Info? = null
+    fun seriesInfo(item: Item): Info? = null
+}
+
+class Xtream(server: String, private val user: String, private val pass: String) : Source {
+    override val kind = "xtream"
+    val server: String = server.trim().trimEnd('/').let {
+        if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(it)) it else "http://$it"
+    }
+    private val q = "username=${Net.enc(user)}&password=${Net.enc(pass)}"
+    private val u = Net.enc(user).replace("+", "%20")
+    private val p = Net.enc(pass).replace("+", "%20")
+
+    private fun api(timeoutS: Int = 60, vararg params: Pair<String, String>): String {
+        val sb = StringBuilder("$server/player_api.php?$q")
+        for ((k, v) in params) sb.append('&').append(k).append('=').append(Net.enc(v))
+        return sb.toString()
+    }
+
+    private fun json(url: String, timeoutS: Int = 60): Any? {
+        val s = String(Net.bytes(url, timeoutS), Charsets.UTF_8).trim()
+        if (s.isEmpty()) return null
+        return when (s[0]) {
+            '{' -> JSONObject(s)
+            '[' -> JSONArray(s)
+            else -> null
+        }
+    }
+
+    override fun auth(): Map<String, String> {
+        val info = json(api(30), 30) as? JSONObject
+        val ui = info?.optJSONObject("user_info")
+            ?: throw UserError("هذا العنوان ما يرد كسيرفر IPTV (Xtream). تأكد من عنوان السيرفر ورقم المنفذ")
+        if (ui.optString("auth", "0") != "1") throw UserError("اسم المستخدم أو كلمة المرور غلط")
+        val status = ui.optString("status").lowercase()
+        val exp = ui.optString("exp_date").toDoubleOrNull()?.toLong() ?: 0L
+        if (status == "expired" || (exp > 0 && exp < System.currentTimeMillis() / 1000)) {
+            throw UserError("الاشتراك منتهي. جدّده عند المزوّد")
+        }
+        if (status == "banned" || status == "disabled") throw UserError("المزوّد أوقف هذا الحساب. تواصل معه")
+        return mapOf(
+            "exp" to exp.toString(),
+            "max" to ui.optString("max_connections"),
+            "active" to ui.optString("active_cons"),
+            "status" to ui.optString("status"),
+        )
+    }
+
+    private fun cats(action: String): List<Pair<String, String>> {
+        val a = json(api(60, "action" to action)) as? JSONArray ?: return emptyList()
+        val out = ArrayList<Pair<String, String>>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            out.add(o.optString("category_id") to o.optString("category_name").take(200))
+        }
+        return out
+    }
+
+    /** Big providers send tens of MB of JSON here: read it as a stream, keep only what we use. */
+    override fun section(kind: String): Section {
+        val (catA, listA) = when (kind) {
+            "live" -> "get_live_categories" to "get_live_streams"
+            "vod" -> "get_vod_categories" to "get_vod_streams"
+            else -> "get_series_categories" to "get_series"
+        }
+        val cats = cats(catA)
+        val names = cats.toMap()
+        val items = ArrayList<Item>()
+        val c = Net.open(api(120, "action" to listA), 120)
+        try {
+            val r = JsonReader(InputStreamReader(CappedStream(c.inputStream, MAX_DOWNLOAD), Charsets.UTF_8))
+            if (r.peek() != JsonToken.BEGIN_ARRAY) return Section(cats.map { it.second }, items)
+            r.beginArray()
+            var i = 0
+            while (r.hasNext()) {
+                i++
+                val o = readFlat(r) ?: continue
+                val cat = names[o["category_id"]] ?: ""
+                when (kind) {
+                    "live" -> {
+                        val sid = o["stream_id"]?.takeIf { it.isNotEmpty() } ?: continue
+                        items.add(Item("live", sid, o["name"] ?: "", "$server/live/$u/$p/$sid.ts", cat,
+                            o["stream_icon"] ?: "", num(o["num"]).takeIf { it > 0 } ?: i,
+                            epg = (o["epg_channel_id"] ?: "").take(120)))
+                    }
+                    "vod" -> {
+                        val sid = o["stream_id"]?.takeIf { it.isNotEmpty() } ?: continue
+                        val ext = ext(o["container_extension"], "mp4")
+                        items.add(Item("vod", sid, o["name"] ?: "", "$server/movie/$u/$p/$sid.$ext", cat,
+                            o["stream_icon"] ?: "", i, rating(o["rating"]), (o["year"] ?: "").take(4)))
+                    }
+                    else -> {
+                        val sid = o["series_id"]?.takeIf { it.isNotEmpty() } ?: continue
+                        items.add(Item("series", sid, o["name"] ?: "", "", cat, o["cover"] ?: "", i,
+                            rating(o["rating"]), (o["releaseDate"] ?: o["release_date"] ?: "").take(4),
+                            ext = hashMapOf("plot" to (o["plot"] ?: "").take(2000))))
+                    }
+                }
+            }
+        } finally {
+            c.disconnect()
+        }
+        return Section(cats.map { it.second }, items)
+    }
+
+    override fun shortEpg(item: Item): List<Prog> {
+        val d = json(api(15, "action" to "get_short_epg", "stream_id" to item.id, "limit" to "4"), 15) as? JSONObject
+            ?: return emptyList()
+        return progs(d.optJSONArray("epg_listings"))
+    }
+
+    override fun vodInfo(item: Item): Info? {
+        val d = json(api(30, "action" to "get_vod_info", "vod_id" to item.id), 30) as? JSONObject ?: return null
+        val info = d.optJSONObject("info") ?: JSONObject()
+        fun g(vararg ks: String) = ks.map { info.optString(it) }.firstOrNull { it.isNotEmpty() && it != "null" } ?: ""
+        return Info(
+            g("plot", "description").take(4000), g("genre"), g("cast", "actors"),
+            g("releasedate", "release_date").take(4).ifEmpty { item.year }, rating(info.optString("rating")).ifEmpty { item.rating },
+            g("movie_image", "cover_big").ifEmpty { item.logo }, backdrop(info), g("duration"),
+        )
+    }
+
+    override fun seriesInfo(item: Item): Info? {
+        val d = json(api(30, "action" to "get_series_info", "series_id" to item.id), 30) as? JSONObject ?: return null
+        val info = d.optJSONObject("info") ?: JSONObject()
+        val seasons = LinkedHashMap<String, List<Item>>()
+        val eps = d.opt("episodes")
+        val pairs = ArrayList<Pair<String, JSONArray>>()
+        when (eps) {
+            is JSONObject -> eps.keys().forEach { k -> eps.optJSONArray(k)?.let { pairs.add(k to it) } }
+            is JSONArray -> for (i in 0 until eps.length()) eps.optJSONArray(i)?.let { pairs.add((i + 1).toString() to it) }
+        }
+        pairs.sortBy { it.first.toIntOrNull() ?: 9999 }
+        for ((season, lst) in pairs) {
+            val out = ArrayList<Item>()
+            for (i in 0 until lst.length()) {
+                val e = lst.optJSONObject(i) ?: continue
+                val eid = e.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                val ei = e.optJSONObject("info") ?: JSONObject()
+                val n = num(e.optString("episode_num")).takeIf { it > 0 } ?: (out.size + 1)
+                val t = e.optString("title").takeIf { it.isNotEmpty() && it != "null" } ?: "الحلقة $n"
+                out.add(Item("episode", eid, t, "$server/series/$u/$p/$eid.${ext(e.optString("container_extension"), "mp4")}",
+                    item.name, ei.optString("movie_image").ifEmpty { item.logo }, n,
+                    ext = hashMapOf("season" to season, "plot" to ei.optString("plot").take(1000),
+                        "duration" to ei.optString("duration"), "series" to item.key)))
+            }
+            if (out.isNotEmpty()) seasons[season] = out
+        }
+        fun g(k: String) = info.optString(k).takeIf { it != "null" } ?: ""
+        return Info(
+            g("plot").take(4000).ifEmpty { item.ext["plot"] ?: "" }, g("genre"), g("cast"),
+            (g("releaseDate").ifEmpty { g("release_date") }).take(4).ifEmpty { item.year },
+            rating(info.optString("rating")).ifEmpty { item.rating }, g("cover").ifEmpty { item.logo },
+            backdrop(info), "", seasons,
+        )
+    }
+
+    private fun backdrop(info: JSONObject): String = when (val b = info.opt("backdrop_path")) {
+        is JSONArray -> if (b.length() > 0) b.optString(0) else ""
+        is String -> b
+        else -> ""
+    }
+
+    companion object {
+        fun progs(a: JSONArray?): List<Prog> {
+            if (a == null) return emptyList()
+            val out = ArrayList<Prog>()
+            for (i in 0 until a.length()) {
+                val e = a.optJSONObject(i) ?: continue
+                val start = e.optString("start_timestamp").toLongOrNull() ?: continue
+                val stop = e.optString("stop_timestamp").toLongOrNull() ?: continue
+                if (start !in 946684800L until stop || stop > start + 2 * 86400) continue
+                out.add(Prog(b64(e.optString("title")).take(300), b64(e.optString("description")).take(2000), start, stop))
+            }
+            return out.sortedBy { it.start }
+        }
+
+        fun b64(s: String): String = try {
+            String(Base64.decode(s, Base64.DEFAULT), Charsets.UTF_8).trim()
+        } catch (e: IllegalArgumentException) {
+            s
+        }
+
+        fun num(v: String?): Int = v?.toDoubleOrNull()?.toInt() ?: 0
+        fun ext(v: String?, def: String): String =
+            v?.lowercase()?.takeIf { Regex("^[a-z0-9]{1,5}$").matches(it) } ?: def
+
+        fun rating(v: String?): String {
+            val f = v?.toDoubleOrNull() ?: return ""
+            return if (f > 0 && f <= 10) String.format(java.util.Locale.US, "%.1f", f) else ""
+        }
+
+        /** One object of a list, flattened to strings; nested values are skipped. */
+        fun readFlat(r: JsonReader): Map<String, String>? {
+            if (r.peek() != JsonToken.BEGIN_OBJECT) {
+                r.skipValue(); return null
+            }
+            val m = HashMap<String, String>(16)
+            r.beginObject()
+            while (r.hasNext()) {
+                val k = r.nextName()
+                when (r.peek()) {
+                    JsonToken.STRING, JsonToken.NUMBER -> m[k] = r.nextString()
+                    JsonToken.BOOLEAN -> m[k] = if (r.nextBoolean()) "1" else "0"
+                    JsonToken.NULL -> r.nextNull()
+                    else -> r.skipValue()
+                }
+            }
+            r.endObject()
+            return m
+        }
+
+        /** 'http://h:8080/get.php?username=U&password=P&type=m3u' -> (server, user, pass), else null. */
+        fun splitLink(text: String): Triple<String, String, String>? {
+            val m = Regex("^(https?://)?([^/?#\\s]+)(/[^?#]*)?\\?([^#]*)", RegexOption.IGNORE_CASE).find(text.trim()) ?: return null
+            val qs = m.groupValues[4].split('&').mapNotNull {
+                val kv = it.split('=', limit = 2)
+                if (kv.size == 2) kv[0].lowercase() to java.net.URLDecoder.decode(kv[1], "UTF-8") else null
+            }.toMap()
+            val user = qs["username"] ?: return null
+            return Triple((m.groupValues[1].ifEmpty { "http://" }) + m.groupValues[2], user, qs["password"] ?: "")
+        }
+    }
+}
+
+class M3u(private val link: String) : Source {
+    override val kind = "m3u"
+    private var all: List<Item>? = null
+
+    private fun load(): List<Item> {
+        all?.let { return it }
+        val text = String(Net.bytes(link, 120), Charsets.UTF_8)
+        return parse(text).also { all = it }
+    }
+
+    override fun auth(): Map<String, String> {
+        if (load().isEmpty()) throw UserError("القائمة فاضية أو الرابط غير صحيح")
+        return emptyMap()
+    }
+
+    override fun section(kind: String): Section {
+        val items = load().filter { it.kind == kind }
+        val order = LinkedHashSet<String>()
+        items.forEachIndexed { i, it -> it.num = i + 1; order.add(it.cat) }
+        return Section(order.toList(), items)
+    }
+
+    companion object {
+        private val attr = Regex("([\\w-]+)=\"([^\"]*)\"")
+        fun parse(text: String): List<Item> {
+            val out = ArrayList<Item>()
+            var name = ""; var group = ""; var logo = ""; var epg = ""; var have = false
+            for (raw in text.lineSequence()) {
+                val line = raw.trim()
+                if (line.isEmpty()) continue
+                if (line.startsWith("#EXTINF")) {
+                    val l = line.take(16000)
+                    val a = attr.findAll(l).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+                    val lastQ = l.lastIndexOf('"')
+                    val comma = l.indexOf(',', if (lastQ >= 0) lastQ + 1 else 0)
+                    name = (if (comma >= 0) l.substring(comma + 1).trim() else "").ifEmpty { a["tvg-name"] ?: "" }
+                    group = a["group-title"] ?: ""; logo = a["tvg-logo"] ?: ""; epg = a["tvg-id"] ?: ""; have = true
+                } else if (line.startsWith("#EXTGRP:") && have) {
+                    if (group.isEmpty()) group = line.substring(8)
+                } else if (!line.startsWith("#")) {
+                    if (!Regex("^(https?|rtmp|rtsp|udp|rtp)://", RegexOption.IGNORE_CASE).containsMatchIn(line)) {
+                        have = false; continue
+                    }
+                    val low = line.lowercase()
+                    val kind = if ("/movie/" in low) "vod" else if ("/series/" in low) "series_ep" else "live"
+                    if (kind != "series_ep") {
+                        out.add(Item(kind, line, if (have) name else line, line, group.ifEmpty { "بدون تصنيف" }, logo, epg = epg))
+                    }
+                    have = false; name = ""; group = ""; logo = ""; epg = ""
+                }
+            }
+            return out
+        }
+    }
+}
+
+class CappedStream(private val inp: InputStream, private val limit: Long) : InputStream() {
+    private var n = 0L
+    override fun read(): Int {
+        val b = inp.read()
+        if (b >= 0 && ++n > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val r = inp.read(b, off, len)
+        if (r > 0) {
+            n += r
+            if (n > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
+        }
+        return r
+    }
+
+    override fun close() = inp.close()
+}

@@ -1,0 +1,359 @@
+package com.liteiptv.tv
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+abstract class Screen(val a: MainActivity) {
+    abstract val view: View
+    open fun onShow() {}
+    open fun onHide() {}
+    /** true when the key was used. Back arrives here first too. */
+    open fun onKey(e: KeyEvent): Boolean = false
+    open fun onBack(): Boolean = false
+    open fun onPlayer(state: Int, error: String?) {}
+}
+
+class MainActivity : Activity() {
+    lateinit var root: FrameLayout
+    lateinit var content: FrameLayout
+    lateinit var playerView: PlayerView
+    lateinit var player: ExoPlayer
+    lateinit var store: Store
+    private lateinit var toastView: TextView
+    val ui = Handler(Looper.getMainLooper())
+    val scope: CoroutineScope = MainScope()
+    private val stack = ArrayList<Screen>()
+    val top: Screen? get() = stack.lastOrNull()
+
+    var source: Source? = null
+    var accountInfo: Map<String, String> = emptyMap()
+    val sections = HashMap<String, Section>()
+    val epg = HashMap<String, Pair<Long, List<Prog>>>()   // channel key -> (fetched at, programmes)
+    private val loading = HashMap<String, MutableList<(Section?, String?) -> Unit>>()
+    var current: Item? = null
+        private set
+    var playError: String? = null
+        private set
+    private var retried = false
+
+    @OptIn(UnstableApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Fonts.load(this)
+        store = Store(this)
+        root = FrameLayout(this).apply {
+            setBackgroundColor(C.BG)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(20000)
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(http))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 1500, 3000).build())
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    retried = false; playError = null
+                }
+                top?.onPlayer(state, playError)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val it = current
+                // a live stream that fell behind or dropped once: reconnect quietly, once
+                if (it != null && it.kind == "live" && !retried) {
+                    retried = true
+                    ui.postDelayed({ if (current === it) startMedia(it, 0) }, 1500)
+                    return
+                }
+                playError = playMessage(error)
+                top?.onPlayer(Player.STATE_IDLE, playError)
+            }
+        })
+        playerView = PlayerView(this).apply {
+            useController = false
+            player = this@MainActivity.player
+            setShutterBackgroundColor(Color.BLACK)
+            setKeepContentOnPlayerReset(false)
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            isFocusable = false
+            visibility = View.INVISIBLE
+        }
+        root.addView(playerView, flp(0, 0))
+        content = FrameLayout(this)
+        root.addView(content, flp(MATCH, MATCH))
+        toastView = text("", 17f, C.ON_ACC, Fonts.uiSemi, lines = 2).apply {
+            background = rr(C.ACC, dpf(22f))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            visibility = View.GONE
+            elevation = dpf(12f)
+        }
+        root.addView(toastView, flp(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(36) })
+        setContentView(root)
+
+        val acc = store.account
+        if (acc == null) push(LoginScreen(this)) else connect(acc, auto = true)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        player.release()
+        super.onDestroy()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (top as? PlayerScreen)?.savePosition()
+        player.pause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::player.isInitialized && current != null && player.playbackState != Player.STATE_IDLE) {
+            if (current?.kind == "live") startMedia(current!!, 0) else player.play()
+        }
+    }
+
+    // ------------------------------------------------------------------ screens
+    fun push(s: Screen) {
+        val prev = top
+        stack.add(s)                    // first, so the screen being covered knows what covers it
+        prev?.let { it.onHide(); it.view.visibility = View.GONE }
+        if (s.view.parent == null) content.addView(s.view, flp(MATCH, MATCH))
+        s.view.visibility = View.VISIBLE
+        s.onShow()
+    }
+
+    fun pop() {
+        val s = stack.removeLastOrNull() ?: return
+        s.onHide()
+        content.removeView(s.view)
+        top?.let { it.view.visibility = View.VISIBLE; it.onShow() }
+    }
+
+    fun resetTo(s: Screen) {
+        while (stack.isNotEmpty()) {
+            val x = stack.removeAt(stack.size - 1); x.onHide(); content.removeView(x.view)
+        }
+        push(s)
+    }
+
+    fun focused(): View? = window.decorView.findFocus()
+
+    private var backAt = 0L
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val t = top ?: return super.dispatchKeyEvent(e)
+        if (t.onKey(e)) return true
+        if (e.keyCode == KeyEvent.KEYCODE_BACK || e.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (e.action == KeyEvent.ACTION_UP) {
+                if (t.onBack()) return true
+                if (stack.size > 1) pop()
+                else if (System.currentTimeMillis() - backAt < 2500) finish()
+                else {
+                    backAt = System.currentTimeMillis(); toast("اضغط رجوع مرة ثانية للخروج")
+                }
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(e)
+    }
+
+    @Deprecated("Back is handled in dispatchKeyEvent")
+    override fun onBackPressed() {
+    }
+
+    private val hideToast = Runnable { toastView.animate().alpha(0f).setDuration(200).withEndAction { toastView.visibility = View.GONE }.start() }
+    fun toast(msg: String) {
+        toastView.text = msg
+        toastView.alpha = 0f
+        toastView.visibility = View.VISIBLE
+        toastView.animate().alpha(1f).setDuration(150).start()
+        ui.removeCallbacks(hideToast)
+        ui.postDelayed(hideToast, 2600)
+    }
+
+    // ------------------------------------------------------------------ account
+    fun makeSource(acc: JSONObject): Source =
+        if (acc.optString("mode") == "m3u") M3u(acc.optString("m3u"))
+        else Xtream(acc.optString("server"), acc.optString("user"), acc.optString("pass"))
+
+    fun connect(acc: JSONObject, auto: Boolean = false, onError: ((String) -> Unit)? = null) {
+        val src = makeSource(acc)
+        if (auto) push(SplashScreen(this))
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { src.auth() } }
+            r.onSuccess {
+                source = src; accountInfo = it
+                sections.clear()
+                store.account = acc
+                resetTo(HomeScreen(this@MainActivity))
+            }.onFailure {
+                val msg = Net.human(it)
+                if (auto) {
+                    resetTo(LoginScreen(this@MainActivity, acc, msg))
+                } else onError?.invoke(msg)
+            }
+        }
+    }
+
+    fun logout() {
+        stop()
+        store.logout()
+        source = null; sections.clear()
+        resetTo(LoginScreen(this))
+    }
+
+    /** Sections load once per session; callers that ask while it loads all get the one result. */
+    fun section(kind: String, cb: (Section?, String?) -> Unit) {
+        sections[kind]?.let { cb(it, null); return }
+        val waiting = loading[kind]
+        if (waiting != null) {
+            waiting.add(cb); return
+        }
+        loading[kind] = mutableListOf(cb)
+        val src = source ?: return
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { src.section(kind) } }
+            if (src !== source) return@launch
+            val cbs = loading.remove(kind) ?: return@launch
+            r.onSuccess { s -> sections[kind] = s; cbs.forEach { it(s, null) } }
+                .onFailure { e -> val m = Net.human(e); cbs.forEach { it(null, m) } }
+        }
+    }
+
+    fun <T> io(work: () -> T, done: (T?) -> Unit) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching(work).getOrNull() }
+            done(r)
+        }
+    }
+
+    // ------------------------------------------------------------------ playback
+    fun play(item: Item, startMs: Long = 0) {
+        current = item
+        retried = false
+        playError = null
+        if (item.kind == "live") {
+            store.touchRecent(item); store.lastChannel = item.key
+        }
+        startMedia(item, startMs)
+    }
+
+    private fun startMedia(item: Item, startMs: Long) {
+        player.setMediaItem(MediaItem.fromUri(item.url), startMs)
+        player.prepare()
+        player.playWhenReady = true
+        top?.onPlayer(Player.STATE_BUFFERING, null)
+    }
+
+    fun stop() {
+        current = null
+        player.stop()
+        player.clearMediaItems()
+        hideVideo()
+    }
+
+    /** Put the picture inside `target` (a transparent hole in the page), or fill the screen. */
+    fun showVideo(target: View?) {
+        val lp = playerView.layoutParams as FrameLayout.LayoutParams
+        if (target == null) {
+            lp.width = MATCH; lp.height = MATCH; lp.leftMargin = 0; lp.topMargin = 0
+        } else {
+            val r = Rect()
+            val loc = IntArray(2); val base = IntArray(2)
+            target.getLocationInWindow(loc); root.getLocationInWindow(base)
+            r.set(loc[0] - base[0], loc[1] - base[1], loc[0] - base[0] + target.width, loc[1] - base[1] + target.height)
+            if (r.width() <= 0) return
+            lp.width = r.width(); lp.height = r.height(); lp.leftMargin = r.left; lp.topMargin = r.top
+            lp.gravity = Gravity.TOP or Gravity.LEFT
+        }
+        playerView.layoutParams = lp
+        playerView.visibility = View.VISIBLE
+    }
+
+    fun hideVideo() {
+        playerView.visibility = View.INVISIBLE
+    }
+
+    private fun playMessage(e: PlaybackException): String = when (e.errorCode) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+            val c = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+            when (c) {
+                401, 403 -> "السيرفر رفض التشغيل ($c). ممكن الاشتراك وصل حد الأجهزة المسموح"
+                404 -> "القناة أو الملف مو موجود عند المزوّد (404)"
+                else -> "السيرفر رد بخطأ${if (c != null) " ($c)" else ""}"
+            }
+        }
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "ما قدرنا نوصل للبث. تأكد من الإنترنت"
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "البث نفسه فيه مشكلة أو بصيغة ما يدعمها الجهاز"
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> "جهازك ما يقدر يشغّل جودة أو ترميز هذا البث. جرّب نسخة أقل جودة"
+        else -> "ما اشتغل البث (${e.errorCodeName.removePrefix("ERROR_CODE_")})"
+    }
+}
+
+/** A plain list adapter for RecyclerView: make a row, bind an item to it. */
+class Rows<T>(private val make: (ViewGroup) -> View, private val bind: (View, T, Int) -> Unit) :
+    RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    var items: List<T> = emptyList()
+        set(v) {
+            field = v; notifyDataSetChanged()
+        }
+
+    /** Rebind what is on screen without recreating rows, so the focused row keeps the focus. */
+    fun refresh() = notifyItemRangeChanged(0, items.size)
+
+    override fun getItemCount() = items.size
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+        object : RecyclerView.ViewHolder(make(parent)) {}
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) =
+        bind(holder.itemView, items[position], position)
+}
+
+class SplashScreen(a: MainActivity) : Screen(a) {
+    override val view: View = a.vbox(18).apply {
+        gravity = Gravity.CENTER
+        addView(android.widget.ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }, lp(a.dp(72), a.dp(72)))
+        addView(a.text("جاري الاتصال بالمزوّد…", 18f, C.MUTED).apply { gravity = Gravity.CENTER })
+    }
+}

@@ -1,0 +1,196 @@
+package com.liteiptv.tv
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class UiTest {
+    private val out = File(System.getProperty("shots") ?: "build/shots").apply { mkdirs() }
+    private lateinit var a: MainActivity
+
+    private fun pump(ms: Long) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            Thread.sleep(25)
+        }
+    }
+
+    private fun waitFor(ms: Long, what: String, cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            pump(100); if (cond()) return
+        }
+        throw AssertionError("timed out waiting for $what")
+    }
+
+    private fun shot(name: String) {
+        val v = a.window.decorView
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b))
+        File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** What ViewRootImpl does on a device: keys the app does not use move the focus. */
+    private fun key(code: Int, times: Int = 1) {
+        repeat(times) {
+            val used = a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            val dir = when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP; KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+                KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT; KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
+                else -> 0
+            }
+            if (!used && dir != 0) a.focused()?.focusSearch(dir)?.requestFocus(dir)
+            pump(150)
+        }
+    }
+
+    private fun texts(v: View, acc: MutableList<String> = ArrayList()): List<String> {
+        if (v.visibility != View.VISIBLE) return acc
+        if (v is TextView) acc.add(v.text.toString())
+        if (v is ViewGroup) for (i in 0 until v.childCount) texts(v.getChildAt(i), acc)
+        return acc
+    }
+
+    private fun focusedText(): String {
+        val f = a.window.decorView.findFocus() ?: a.root.findFocus()
+        return f?.let { f.javaClass.simpleName + ": " + texts(it).joinToString(" | ") } ?: "(none; decor hasFocus=${a.window.decorView.hasFocus()} root=${a.root.hasFocus()})"
+    }
+
+    @Test
+    fun walkThrough() {
+        // a TV is driven by keys, never in touch mode; Robolectric starts in touch mode
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        println("touch mode: " + a.window.decorView.isInTouchMode)
+        pump(500)
+        shot("01_login")
+        val edits = ArrayList<EditText>()
+        fun find(v: View) { if (v is EditText) edits.add(v); if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i)) }
+        find(a.window.decorView)
+        edits[0].setText("http://127.0.0.1:8765/get.php?username=demo&password=demo&type=m3u")
+        edits[1].requestFocus()
+        pump(200)
+        assertTrue("splits link: ${edits[1].text}", edits[0].text.toString().contains("get.php"))
+        shot("01b_login_filled")
+        fun btn(v: View, label: String): View? {
+            if (v is TextView && v.text.toString() == label && v.isFocusable) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) btn(v.getChildAt(i), label)?.let { return it }
+            return null
+        }
+        btn(a.window.decorView, "دخول")!!.performClick()
+        waitFor(20000, "home") { a.top is HomeScreen }
+        waitFor(20000, "channels") { a.sections["live"] != null }
+        pump(1500)
+        println("focus on home: " + focusedText())
+        shot("02_live")
+        run {
+            val row = a.focused() as android.widget.LinearLayout
+            val col = row.getChildAt(2) as android.widget.LinearLayout
+            for (i in 0 until col.childCount) {
+                val t = col.getChildAt(i) as TextView
+                println("rowdbg $i '${t.text}' vis=${t.visibility} ${t.width}x${t.height} y=${t.top} color=${Integer.toHexString(t.currentTextColor)} colH=${col.height} rowH=${row.height}")
+            }
+        }
+        key(KeyEvent.KEYCODE_DPAD_DOWN, 2)
+        pump(800)
+        println("focus after 2 down: " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        pump(1500)
+        println("playing: " + a.current?.name + " error=" + a.playError)
+        shot("03_live_playing")
+        key(KeyEvent.KEYCODE_MENU)
+        pump(400)
+        shot("04_fav_toast")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        pump(1200)
+        println("top after OK on playing: " + a.top?.javaClass?.simpleName)
+        shot("05_fullscreen")
+        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        pump(800)
+        println("zapped to: " + a.current?.name)
+        shot("06_zap")
+        key(KeyEvent.KEYCODE_BACK)
+        pump(800)
+        println("back on: " + a.top?.javaClass?.simpleName + " focus " + focusedText())
+        key(KeyEvent.KEYCODE_BACK)
+        println("back from list -> " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        pump(800)
+        println("category -> " + focusedText())
+        shot("07_category")
+        key(KeyEvent.KEYCODE_BACK)
+        println("back from categories -> " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        println("nav left -> " + focusedText())
+        waitFor(20000, "movies") { a.sections["vod"] != null }
+        pump(2500)
+        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        pump(1000)
+        println("movies focus: " + focusedText())
+        shot("08_movies")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        pump(2500)
+        println("detail: " + a.top?.javaClass?.simpleName + " focus " + focusedText())
+        shot("09_movie_detail")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        pump(2500)
+        shot("10_movie_player")
+        key(KeyEvent.KEYCODE_DPAD_LEFT, 2)
+        pump(300)
+        shot("11_seek")
+        key(KeyEvent.KEYCODE_BACK); pump(500)
+        println("after player back: " + a.top?.javaClass?.simpleName)
+        key(KeyEvent.KEYCODE_BACK); pump(500)
+        println("after detail back: " + a.top?.javaClass?.simpleName + " " + focusedText())
+        // series
+        key(KeyEvent.KEYCODE_BACK, 2); pump(300)
+        println("to nav: " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_LEFT); pump(300)
+        println("nav left: " + focusedText())
+        waitFor(20000, "series") { a.sections["series"] != null }
+        pump(2500)
+        key(KeyEvent.KEYCODE_DPAD_DOWN); pump(800)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        pump(3000)
+        println("series detail focus: " + focusedText())
+        shot("12_series_detail")
+        key(KeyEvent.KEYCODE_BACK); pump(500)
+        println("after series back: " + focusedText())
+        key(KeyEvent.KEYCODE_BACK, 2); pump(300)
+        println("to nav 2: " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_LEFT); pump(500)
+        println("search: " + focusedText())
+        a.currentFocus?.let { if (it is EditText) it.setText("رياضة") }
+        pump(1500)
+        shot("13_search")
+        a.focused()?.focusSearch(View.FOCUS_UP)
+        key(KeyEvent.KEYCODE_BACK); pump(300)
+        println("from search: " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_LEFT); pump(800)
+        shot("14_after_search")
+        (a.top as HomeScreen).show("account", focus = true)
+        pump(800)
+        shot("15_account")
+    }
+}

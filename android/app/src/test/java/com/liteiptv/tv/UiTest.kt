@@ -81,6 +81,7 @@ class UiTest {
     fun walkThrough() {
         // a TV is driven by keys, never in touch mode; Robolectric starts in touch mode
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        PhoneLink.addressOverride = "127.0.0.1"
         a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         println("touch mode: " + a.window.decorView.isInTouchMode)
         pump(500)
@@ -98,8 +99,42 @@ class UiTest {
             if (v is ViewGroup) for (i in 0 until v.childCount) btn(v.getChildAt(i), label)?.let { return it }
             return null
         }
-        btn(a.window.decorView, "دخول")!!.performClick()
+        // sign in the way a phone does: through the QR code's address
+        fun findQr(v: View): QrCard? {
+            if (v is QrCard) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) findQr(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        val qr = findQr(a.window.decorView)!!
+        val host = texts(qr).first { it.startsWith("http://") }
+        val url = "$host/t/${qr.token}"
+        println("qr url: $url")
+        fun http(u: String, body: String? = null): Pair<Int, String> {
+            val c = java.net.URL(u).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+            c.connectTimeout = 5000; c.readTimeout = 5000
+            if (body != null) {
+                c.requestMethod = "POST"; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                c.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = c.responseCode
+            val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+            return code to text
+        }
+        val page = http(url)
+        assertTrue("page: ${page.first}", page.first == 200 && page.second.contains("أضف اشتراكك"))
+        assertTrue("wrong token refused", http("$host/t/nottherighttoken").first == 404)
+        val bad = http(url, "mode=xtream&server=x&user=&pass=")
+        assertTrue("missing user rejected: $bad", bad.second.contains("\"ok\":false"))
+        val enc = java.net.URLEncoder.encode("http://127.0.0.1:8765/get.php?username=demo&password=demo&type=m3u", "UTF-8")
+        val good = http(url, "mode=xtream&server=$enc&user=&pass=")
+        assertTrue("accepted: $good", good.second.contains("\"ok\":true"))
+        pump(300)
+        shot("01c_login_phone_checking")
         waitFor(20000, "home") { a.top is HomeScreen }
+        val st = http("$url/status")
+        println("phone status after sign-in: $st")
+        assertTrue("phone told: $st", st.second.contains("\"ok\""))
         waitFor(20000, "channels") { a.sections["live"] != null }
         pump(1500)
         println("focus on home: " + focusedText())
@@ -192,5 +227,8 @@ class UiTest {
         (a.top as HomeScreen).show("account", focus = true)
         pump(800)
         shot("15_account")
+        a.push(PhoneScreen(a)); pump(600)
+        shot("16_phone_screen")
+        key(KeyEvent.KEYCODE_BACK); pump(300)
     }
 }

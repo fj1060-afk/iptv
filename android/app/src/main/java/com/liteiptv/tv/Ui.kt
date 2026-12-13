@@ -71,15 +71,16 @@ fun Context.focusBg(radius: Int = 14, rest: Int = Color.TRANSPARENT, active: Int
     StateListDrawable().apply {
         val r = dpf(radius.toFloat())
         addState(intArrayOf(android.R.attr.state_focused), rr(C.ACC, r))
-        addState(intArrayOf(android.R.attr.state_activated), rr(active, r))
-        addState(intArrayOf(), rr(rest, r))
+        addState(intArrayOf(android.R.attr.state_activated),
+            if (active == C.SURF2) glass(radius, Glass.RAISED) else rr(active, r))
+        addState(intArrayOf(), if (rest == C.SURF2) glass(radius, Glass.LIGHT) else rr(rest, r))
     }
 
 /** A focus ring for pictures: the poster stays visible, a white frame shows where you are. */
 fun Context.ringBg(radius: Int = 16): Drawable = StateListDrawable().apply {
     val r = dpf(radius.toFloat())
     addState(intArrayOf(android.R.attr.state_focused), rr(Color.TRANSPARENT, r, dp(3), C.ACC))
-    addState(intArrayOf(), rr(Color.TRANSPARENT, r))
+    addState(intArrayOf(), glass(radius, Glass.CLEAR))
 }
 
 fun focusText(normal: Int = C.TXT, focused: Int = C.ON_ACC) = ColorStateList(
@@ -131,8 +132,9 @@ fun flp(w: Int, h: Int, gravity: Int = Gravity.NO_GRAVITY) = FrameLayout.LayoutP
 fun View.pad(all: Int) = setPadding(dp(all), dp(all), dp(all), dp(all))
 fun View.pad(h: Int, v: Int) = setPadding(dp(h), dp(v), dp(h), dp(v))
 
-fun View.panel(radius: Int = 24, color: Int = C.SURF) {
-    background = rr(color, context.dpf(radius.toFloat()))
+/** A glass pane; [dark] for anything that sits over the picture. */
+fun View.panel(radius: Int = 24, dark: Boolean = false) {
+    background = context.glass(radius, if (dark) Glass.DARK else Glass.LIGHT)
 }
 
 /** A pill button: white when focused, else a quiet surface. */
@@ -142,7 +144,7 @@ fun Context.button(label: String, primary: Boolean = false, onClick: () -> Unit)
         isClickable = true
         gravity = Gravity.CENTER
         textAlignment = View.TEXT_ALIGNMENT_CENTER
-        background = focusBg(22, rest = if (primary) 0x33FFFFFF else C.SURF2)
+        background = focusBg(22, rest = C.SURF2)
         setPadding(dp(26), dp(11), dp(26), dp(11))
         setOnClickListener { onClick() }
         scaleOnFocus(1.04f)
@@ -169,4 +171,4 @@ fun clock(ms: Long): String {
 }
 
 /** Keep Latin names and numbers from jumping around inside Arabic text. */
-fun iso(s: String) = "⁨$s⁩"
+fun iso(s: String) = if (s.isEmpty()) "" else "\u2068$s\u2069"

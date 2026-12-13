@@ -37,11 +37,13 @@ fun MainActivity.posterCard(): View = vbox(8).apply {
         setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(C.TXT, C.MUTED)))
         isDuplicateParentStateEnabled = true
     })
+    setOnFocusChangeListener { v, has -> if (has) ambient.show(v.tag as? String) }
     scaleOnFocus(1.06f)
 }
 
 fun MainActivity.bindPoster(v: View, it: Item, progress: Float = 0f) {
     v as LinearLayout
+    v.tag = it.logo
     val frame = v.getChildAt(0) as FrameLayout
     val img = frame.getChildAt(0) as ImageView
     val fallback = frame.getChildAt(1) as TextView
@@ -203,7 +205,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
     private val meta = a.text("", 16f, C.MUTED, Fonts.uiMed)
     private val plot = a.text(item.ext["plot"] ?: "", 16f, C.MUTED, lines = 6)
     private val cast = a.text("", 14f, C.DIM, lines = 2)
-    private val buttons = a.hbox(12)
+    private val buttons = a.hbox(12).apply { setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4)); clipToPadding = false; clipChildren = false }
     private val poster = ImageView(a).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     private val epList = RecyclerView(a)
     private val status = a.text("جاري التحميل…", 16f, C.DIM)
@@ -228,7 +230,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
         for (s in keys.reversed()) {
             seasonRow.addView(a.text("الموسم $s", 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
                 isFocusable = true; isClickable = true; tag = s
-                background = a.focusBg(20, rest = C.SURF2, active = C.LINE)
+                background = a.focusBg(20, rest = C.SURF2)
                 setPadding(a.dp(18), a.dp(8), a.dp(18), a.dp(8))
                 setOnClickListener { showSeason(s) }
                 setOnFocusChangeListener { _, has -> if (has && s != season) showSeason(s) }
@@ -264,7 +266,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
     }
 
     override val view: View = FrameLayout(a).apply {
-        setBackgroundColor(C.BG)
+        setBackgroundColor(0)
         val row = a.hbox(36).apply { setPadding(a.dp(48), a.dp(40), a.dp(48), a.dp(32)); gravity = Gravity.TOP }
         val pframe = FrameLayout(a).apply { background = rr(C.SURF2, a.dpf(20f)); clipToOutline = true }
         pframe.addView(poster, flp(MATCH, MATCH))
@@ -352,6 +354,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
 
     override fun onShow() {
         a.hideVideo()
+        a.ambient.show(item.logo)
         if (item.kind == "vod") {
             makeButtons(); view.post { buttons.getChildAt(0)?.requestFocus() }
         } else epRows.refresh()

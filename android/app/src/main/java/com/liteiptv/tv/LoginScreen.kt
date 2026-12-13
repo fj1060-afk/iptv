@@ -23,12 +23,13 @@ class LoginScreen(a: MainActivity, prev: JSONObject? = null, error: String? = nu
     private lateinit var tabM: TextView
     private val xBox = a.vbox(12)
     private val mBox = a.vbox(12)
+    private val qr = QrCard(a, compact = true)
 
     override val view: View = FrameLayout(a).apply {
-        setBackgroundColor(C.BG)
+        setBackgroundColor(0)
         val card = a.vbox(14).apply {
             panel(28)
-            setPadding(a.dp(34), a.dp(24), a.dp(34), a.dp(24))
+            setPadding(a.dp(28), a.dp(24), a.dp(28), a.dp(24))
         }
         val head = a.hbox(14)
         head.addView(android.widget.ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }, lp(a.dp(44), a.dp(44)))
@@ -36,7 +37,7 @@ class LoginScreen(a: MainActivity, prev: JSONObject? = null, error: String? = nu
             addView(a.text("LiteIPTV", 24f, C.TXT, Fonts.numSemi))
             addView(a.text("سجّل دخولك بمعلومات اشتراكك", 15f, C.MUTED))
         })
-        val tabs = a.hbox(6).apply { background = rr(C.SURF2, a.dpf(22f)); setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4)) }
+        val tabs = a.hbox(6).apply { background = a.glass(22, Glass.RAISED); setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4)) }
         tabX = tab("Xtream") { setMode("xtream") }
         tabM = tab("رابط M3U") { setMode("m3u") }
         tabs.addView(tabX); tabs.addView(tabM)
@@ -52,7 +53,10 @@ class LoginScreen(a: MainActivity, prev: JSONObject? = null, error: String? = nu
         card.addView(status)
         go = a.button("دخول", primary = true) { submit() }
         card.addView(go, lp(MATCH, WRAP))
-        addView(card, flp(a.dp(640), WRAP, Gravity.CENTER))
+        val row = a.hbox(20).apply { gravity = Gravity.CENTER }
+        row.addView(card, lp(a.dp(590), WRAP))
+        row.addView(qr, lp(a.dp(310), WRAP))
+        addView(row, flp(WRAP, WRAP, Gravity.CENTER))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
@@ -67,8 +71,8 @@ class LoginScreen(a: MainActivity, prev: JSONObject? = null, error: String? = nu
 
     private fun tab(label: String, onClick: () -> Unit) = a.text(label, 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
         isFocusable = true; isClickable = true
-        background = a.focusBg(18, active = C.LINE)
-        setPadding(a.dp(18), a.dp(7), a.dp(18), a.dp(7))
+        background = a.focusBg(18)
+        setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7))
         setOnClickListener { onClick() }
     }
 
@@ -79,20 +83,20 @@ class LoginScreen(a: MainActivity, prev: JSONObject? = null, error: String? = nu
             this.hint = hint
             setHintTextColor(C.DIM)
             setTextColor(C.TXT)
-            typeface = Fonts.ui
             textSize = 16f
             inputType = type
+            typeface = Fonts.ui        // after inputType: a password type would switch to monospace
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             textDirection = View.TEXT_DIRECTION_LTR      // links and passwords read left to right
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             background = android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_focused), rr(C.SURF2, a.dpf(16f), a.dp(2), C.ACC))
-                addState(intArrayOf(), rr(C.SURF2, a.dpf(16f)))
+                addState(intArrayOf(android.R.attr.state_focused), rr(0x33FFFFFF, a.dpf(16f), a.dp(2), C.ACC))
+                addState(intArrayOf(), a.glass(16, Glass.RAISED))
             }
             setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10))
         }
-        box.addView(e, lp(MATCH, WRAP))
+        box.addView(e, lp(MATCH, a.dp(50)))
         return box to e
     }
 
@@ -103,7 +107,10 @@ class LoginScreen(a: MainActivity, prev: JSONObject? = null, error: String? = nu
         mBox.visibility = if (m == "m3u") View.VISIBLE else View.GONE
     }
 
+    override fun onHide() { qr.stop(delayed = true) }
+
     override fun onShow() {
+        qr.start()
         view.post { (if (mode == "xtream") server.second else m3u.second).requestFocus() }
     }
 

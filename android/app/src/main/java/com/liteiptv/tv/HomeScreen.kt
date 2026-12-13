@@ -42,14 +42,14 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         }
         nav.addView(brand, flp(WRAP, WRAP, Gravity.START or Gravity.CENTER_VERTICAL))
         val pill = a.hbox(4).apply {
-            background = rr(0x14FFFFFF, a.dpf(28f), a.dp(1), 0x1FFFFFFF)
+            background = a.glass(28)
             setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6))
         }
         for ((k, label) in listOf("live" to "مباشر", "vod" to "أفلام", "series" to "مسلسلات", "search" to "بحث", "account" to "الحساب")) {
             val t = a.text(label, 17f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
                 isFocusable = true; isClickable = true
                 gravity = Gravity.CENTER
-                background = a.focusBg(22, active = 0x29FFFFFF)
+                background = a.focusBg(22)
                 setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
                 setOnClickListener { show(k, focus = true) }
                 // Android also parks the focus here for a moment when the screen comes back:
@@ -168,7 +168,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     val preview = FrameLayout(a)
     private val hint = a.text("", 16f, C.TXT, Fonts.uiMed, lines = 4).apply {
         gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-        background = rr(0xB3000000.toInt(), a.dpf(14f))
+        background = a.glass(16, Glass.DARK)
         setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10))
     }
     private val iName = a.text("", 22f, C.TXT, Fonts.uiBold)
@@ -182,7 +182,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     private val iDesc = a.text("", 14f, C.DIM, lines = 3)
     private val nowRow = a.hbox(10)
     private val numEntry = a.text("", 40f, C.TXT, Fonts.numSemi).apply {
-        background = rr(0xE612141A.toInt(), a.dpf(18f)); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
+        background = a.glass(20, Glass.DARK); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
         visibility = View.GONE
     }
 
@@ -227,7 +227,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         addView(chPanel, lp(0, MATCH, 1f).apply { marginEnd = a.dp(14) })
         // preview + programme
         val info = a.vbox(10).apply { panel(24); setPadding(a.dp(14), a.dp(14), a.dp(14), a.dp(16)) }
-        preview.background = rr(0, a.dpf(16f), a.dp(1), C.LINE)
+        preview.background = a.glass(16, Glass.CLEAR)
         preview.addView(hint, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(14), a.dp(14), a.dp(14), a.dp(14)) })
         info.addView(preview, lp(MATCH, a.dp(372 * 9 / 16)))
         val txt = a.vbox(8).apply { setPadding(a.dp(6), a.dp(4), a.dp(6), 0) }
@@ -345,7 +345,8 @@ class LivePage(home: HomeScreen) : Page(home) {
         (col.getChildAt(0) as TextView).text = iso(it.title)
         val now = epg[it.key]?.second?.firstOrNull { p -> p.stop > System.currentTimeMillis() / 1000 }
         (col.getChildAt(1) as TextView).text =
-            listOf(it.tag, now?.title ?: iso(it.cat)).filter { s -> s.isNotEmpty() }.joinToString("  ·  ")
+            listOf(iso(it.tag), if (it.variants.size > 1) "${it.variants.size} نسخ" else "", iso(now?.title ?: it.cat))
+                .filter { s -> s.isNotEmpty() }.joinToString("  ·  ")
         v.getChildAt(3).visibility = if (a.store.isFav(it)) View.VISIBLE else View.GONE
         v.isActivated = a.current?.key == it.key
         v.setOnClickListener { _ -> click(it) }
@@ -403,6 +404,7 @@ class LivePage(home: HomeScreen) : Page(home) {
             updateOverlay(); return
         }
         iName.text = iso(it.title)
+        a.ambient.show(it.logo)
         val now = System.currentTimeMillis() / 1000
         val ps = epg[it.key]?.second.orEmpty().filter { p -> p.stop > now }
         val cur = ps.firstOrNull { p -> p.start <= now }

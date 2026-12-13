@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     lateinit var root: FrameLayout
     lateinit var content: FrameLayout
     lateinit var playerView: PlayerView
+    lateinit var ambient: Ambient
     lateinit var player: ExoPlayer
     lateinit var store: Store
     private lateinit var toastView: TextView
@@ -62,6 +63,10 @@ class MainActivity : Activity() {
     private val loading = HashMap<String, MutableList<(Section?, String?) -> Unit>>()
     var current: Item? = null
         private set
+    /** The copy actually playing (the channel itself when it has no copies). */
+    var stream: Item? = null
+        private set
+    private val tried = HashSet<String>()
     var playError: String? = null
         private set
     private var retried = false
@@ -93,13 +98,34 @@ class MainActivity : Activity() {
                 top?.onPlayer(state, playError)
             }
 
+            override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+                val s = stream ?: return
+                if (size.height <= 0 || s.kind != "live") return
+                val fps = player.videoFormat?.frameRate?.takeIf { it > 0 }?.let { Math.round(it) } ?: 0
+                store.setMeasured(s.key, size.height, fps)
+                top?.onPlayer(-1, null)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val it = current
+                val s = stream
                 // a live stream that fell behind or dropped once: reconnect quietly, once
-                if (it != null && it.kind == "live" && !retried) {
+                if (it != null && s != null && it.kind == "live" && !retried) {
                     retried = true
-                    ui.postDelayed({ if (current === it) startMedia(it, 0) }, 1500)
+                    ui.postDelayed({ if (stream === s) startMedia(s, 0) }, 1500)
                     return
+                }
+                // that copy does not play: try the next copy of the channel
+                if (it != null && s != null && it.variants.size > 1) {
+                    tried.add(s.key)
+                    val next = it.variants.firstOrNull { v -> v.key !in tried }
+                    if (next != null) {
+                        toast("نسخة ${Merge.variantLabel(s)} ما اشتغلت، نجرب ${Merge.variantLabel(next)}")
+                        retried = false
+                        stream = next
+                        startMedia(next, 0)
+                        return
+                    }
                 }
                 playError = playMessage(error)
                 top?.onPlayer(Player.STATE_IDLE, playError)
@@ -114,6 +140,8 @@ class MainActivity : Activity() {
             isFocusable = false
             visibility = View.INVISIBLE
         }
+        ambient = Ambient(this)
+        root.addView(ambient, flp(MATCH, MATCH))
         root.addView(playerView, flp(0, 0))
         content = FrameLayout(this)
         root.addView(content, flp(MATCH, MATCH))
@@ -145,7 +173,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         if (::player.isInitialized && current != null && player.playbackState != Player.STATE_IDLE) {
-            if (current?.kind == "live") startMedia(current!!, 0) else player.play()
+            if (current?.kind == "live" && stream != null) startMedia(stream!!, 0) else player.play()
         }
     }
 
@@ -212,7 +240,7 @@ class MainActivity : Activity() {
         if (acc.optString("mode") == "m3u") M3u(acc.optString("m3u"))
         else Xtream(acc.optString("server"), acc.optString("user"), acc.optString("pass"))
 
-    fun connect(acc: JSONObject, auto: Boolean = false, onError: ((String) -> Unit)? = null) {
+    fun connect(acc: JSONObject, auto: Boolean = false, onOk: (() -> Unit)? = null, onError: ((String) -> Unit)? = null) {
         val src = makeSource(acc)
         if (auto) push(SplashScreen(this))
         scope.launch {
@@ -221,6 +249,8 @@ class MainActivity : Activity() {
                 source = src; accountInfo = it
                 sections.clear()
                 store.account = acc
+                onOk?.invoke()
+                stop()
                 resetTo(HomeScreen(this@MainActivity))
             }.onFailure {
                 val msg = Net.human(it)
@@ -251,9 +281,21 @@ class MainActivity : Activity() {
             val r = withContext(Dispatchers.IO) { runCatching { src.section(kind) } }
             if (src !== source) return@launch
             val cbs = loading.remove(kind) ?: return@launch
-            r.onSuccess { s -> sections[kind] = s; cbs.forEach { it(s, null) } }
+            r.onSuccess { s0 ->
+                val s = if (kind == "live") withContext(Dispatchers.Default) { mergeLive(s0) } else s0
+                sections[kind] = s; cbs.forEach { it(s, null) }
+            }
                 .onFailure { e -> val m = Net.human(e); cbs.forEach { it(null, m) } }
         }
+    }
+
+    /** Copies of a channel become one row; categories that differ only by tags become one. */
+    private fun mergeLive(s: Section): Section {
+        val merged = Merge.variants(s.items, store.measured())
+        val (order, cmap) = Merge.categories(s.cats)
+        for (it in merged) cmap[it.cat]?.let { c -> it.cat = c }
+        merged.forEachIndexed { i, it -> if (it.num <= 0) it.num = i + 1 }
+        return Section(order, merged)
     }
 
     fun <T> io(work: () -> T, done: (T?) -> Unit) {
@@ -264,14 +306,23 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ playback
-    fun play(item: Item, startMs: Long = 0) {
+    fun play(item: Item, startMs: Long = 0, variant: Item? = null) {
         current = item
         retried = false
         playError = null
+        tried.clear()
         if (item.kind == "live") {
             store.touchRecent(item); store.lastChannel = item.key
         }
-        startMedia(item, startMs)
+        val s = variant ?: pickVariant(item)
+        stream = s
+        startMedia(s, startMs)
+    }
+
+    fun pickVariant(item: Item): Item {
+        if (item.variants.isEmpty()) return item
+        val pref = store.preferred(item.key)
+        return item.variants.firstOrNull { it.key == pref } ?: item.variants[0]
     }
 
     private fun startMedia(item: Item, startMs: Long) {
@@ -283,6 +334,7 @@ class MainActivity : Activity() {
 
     fun stop() {
         current = null
+        stream = null
         player.stop()
         player.clearMediaItems()
         hideVideo()

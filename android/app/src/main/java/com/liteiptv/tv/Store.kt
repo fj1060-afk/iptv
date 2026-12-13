@@ -44,6 +44,28 @@ class Store(ctx: Context) {
         putList("recent", recent)
     }
 
+    // measured picture of each copy: key -> (height, fps), so the real best copy plays first
+    private val q: JSONObject = runCatching { JSONObject(p.getString("quality", "{}")) }.getOrDefault(JSONObject())
+    fun measured(): Map<String, Pair<Int, Int>> {
+        val m = HashMap<String, Pair<Int, Int>>()
+        q.keys().forEach { k -> q.optJSONArray(k)?.let { m[k] = it.optInt(0) to it.optInt(1) } }
+        return m
+    }
+
+    fun setMeasured(key: String, h: Int, fps: Int) {
+        val old = q.optJSONArray(key)
+        if (old != null && old.optInt(0) == h && old.optInt(1) == fps) return
+        q.put(key, JSONArray(listOf(h, fps)))
+        if (q.length() > 3000) q.remove(q.keys().next())
+        p.edit().putString("quality", q.toString()).apply()
+    }
+
+    /** The copy you chose for a channel in the quality menu. */
+    fun preferred(group: String): String? = p.getString("pref:$group", null)
+    fun setPreferred(group: String, variant: String?) = p.edit().apply {
+        if (variant == null) remove("pref:$group") else putString("pref:$group", variant)
+    }.apply()
+
     var lastChannel: String?
         get() = p.getString("last_channel", null)
         set(v) = p.edit().putString("last_channel", v).apply()
@@ -72,14 +94,25 @@ object Images {
 
     fun load(view: ImageView, url: String?, maxPx: Int, placeholder: Int = 0) {
         view.tag = url
-        val u = url?.trim().orEmpty()
-        if (!Regex("^https?://[^/\\\\\\s]", RegexOption.IGNORE_CASE).containsMatchIn(u) || u in failed) {
+        if (!usable(url)) {
             if (placeholder != 0) view.setImageResource(placeholder) else view.setImageDrawable(null)
             return
         }
-        val k = "$u@$maxPx"
-        cache.get(k)?.let { view.setImageBitmap(it); return }
+        cache.get("${url!!.trim()}@$maxPx")?.let { view.setImageBitmap(it); return }
         view.setImageDrawable(null)
+        get(url, maxPx) { bmp -> if (view.tag == url && bmp != null) view.setImageBitmap(bmp) }
+    }
+
+    private fun usable(url: String?): Boolean {
+        val u = url?.trim().orEmpty()
+        return Regex("^https?://[^/\\\\\\s]", RegexOption.IGNORE_CASE).containsMatchIn(u) && synchronized(failed) { u !in failed }
+    }
+
+    /** The bitmap on the main thread (null if it can't be had); from memory right away when cached. */
+    fun get(url: String?, maxPx: Int, cb: (Bitmap?) -> Unit) {
+        if (!usable(url)) { cb(null); return }
+        val u = url!!.trim(); val k = "$u@$maxPx"
+        cache.get(k)?.let { cb(it); return }
         pool.execute {
             val bmp = try {
                 decode(Net.bytes(u, 15, 6L shl 20), maxPx)
@@ -88,7 +121,7 @@ object Images {
             }
             main.post {
                 if (bmp == null) synchronized(failed) { failed.add(u) } else cache.put(k, bmp)
-                if (view.tag == url && bmp != null) view.setImageBitmap(bmp)
+                cb(bmp)
             }
         }
     }

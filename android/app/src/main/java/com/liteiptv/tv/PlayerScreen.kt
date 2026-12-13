@@ -22,15 +22,15 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
     private val bClock = a.text("", 20f, C.TXT, Fonts.numSemi)
     private val status = a.text("", 18f, C.TXT, Fonts.uiMed, lines = 4).apply {
         gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-        background = rr(0xCC000000.toInt(), a.dpf(18f)); setPadding(a.dp(26), a.dp(16), a.dp(26), a.dp(16))
+        background = a.glass(20, Glass.DARK); setPadding(a.dp(26), a.dp(16), a.dp(26), a.dp(16))
         visibility = View.GONE
     }
     private val numEntry = a.text("", 44f, C.TXT, Fonts.numSemi).apply {
-        background = rr(0xE612141A.toInt(), a.dpf(18f)); setPadding(a.dp(24), a.dp(8), a.dp(24), a.dp(8))
+        background = a.glass(20, Glass.DARK); setPadding(a.dp(24), a.dp(8), a.dp(24), a.dp(8))
         visibility = View.GONE
     }
     private val seekText = a.text("", 26f, C.TXT, Fonts.numSemi).apply {
-        background = rr(0xCC000000.toInt(), a.dpf(18f)); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
+        background = a.glass(20, Glass.DARK); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
         visibility = View.GONE
     }
     private val vTitle = a.text("", 22f, C.TXT, Fonts.uiBold)
@@ -40,11 +40,12 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
 
     override val view: View = FrameLayout(a).apply {
         // live banner
-        val shade = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xF207090D.toInt(), 0x0007090D))
-        banner.background = shade
-        banner.setPadding(a.dp(48), a.dp(60), a.dp(48), a.dp(34))
+        // a floating pane of dark glass, with a soft shade under it so it reads on bright pictures
+        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0x9907090D.toInt(), 0x0007090D, 0x0007090D))
+        banner.background = a.glass(30, Glass.DARK)
+        banner.setPadding(a.dp(28), a.dp(20), a.dp(28), a.dp(20))
         banner.addView(bNum)
-        banner.addView(FrameLayout(a).apply { background = rr(0x1AFFFFFF, a.dpf(14f)); setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)); addView(bLogo, flp(MATCH, MATCH)) },
+        banner.addView(FrameLayout(a).apply { background = a.glass(16, Glass.RAISED); setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)); addView(bLogo, flp(MATCH, MATCH)) },
             lp(a.dp(64), a.dp(64)))
         val col = a.vbox(6)
         col.addView(bName); col.addView(bNow)
@@ -66,7 +67,7 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
                 setPadding(0, a.dp(8), 0, 0)
             })
         }
-        addView(banner, flp(MATCH, WRAP, Gravity.BOTTOM))
+        addView(banner, flp(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(a.dp(40), 0, a.dp(40), a.dp(30)) })
         addView(status, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(80), 0, a.dp(80), 0) })
         addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(48), a.dp(40), 0, 0) })
         addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))

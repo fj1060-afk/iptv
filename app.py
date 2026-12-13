@@ -25,10 +25,10 @@ try:
 except Exception:  # noqa: BLE001
     vlc = None
 
-from PySide6.QtCore import QAbstractListModel, QByteArray, QEvent, QModelIndex, QObject, QPoint, QRect, QRectF, \
+from PySide6.QtCore import QAbstractListModel, QByteArray, QEvent, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, \
     QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QLinearGradient, \
-    QPainter, QPainterPath, QPixmap, QShortcut
+    QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontDatabase
@@ -42,95 +42,101 @@ import iptv_core as core
 APP_NAME = "LiteIPTV"
 
 # ------------------------------------------------------------------ theme
-# "Signal" identity: charcoal ground, ONE signal orange for what matters now (live, quality, the main action),
-# a cool blue only for "quality verified". Text on orange is always dark (white on it would be 2.8:1).
-BG, SURF, SURF2, LINE = "#0e0f11", "#16181c", "#1e2126", "#2a2e35"
-TXT, MUTED, DIM = "#f2f2ef", "#a3a8b0", "#8a9099"
-ACC, ON_ACC, BLUE, RED, GOLD = "#ff6b3d", "#0e0f11", "#7cc4ff", "#ff5c5c", "#ffb547"
+# "Glass" identity: the picture comes first, the UI is a quiet graphite layer over it.
+# White is the main action (dark text on it), one soft blue (HI) marks what is selected or verified,
+# red only means live. Radii are large and controls are pills.
+BG, SURF, SURF2, LINE = "#07090d", "#12141a", "#1c1f27", "#2b2f39"
+TXT, MUTED, DIM = "#f4f5f7", "#a9afba", "#8e94a1"
+ACC, ON_ACC, HI, BLUE, RED, GOLD = "#ffffff", "#0b0d12", "#8ad4ff", "#8ad4ff", "#ff5a5f", "#ffc14d"
+GREEN = "#34c38f"
 REDF = "#d92d3c"      # recording tag (white text, 4.8:1)
-FONT_UI, FONT_NUM = "IBM Plex Sans Arabic", "IBM Plex Mono"
+FONT_UI, FONT_NUM = "Noto Sans Arabic", "Inter"
 
 ALL, FAV, RECENT, CONTINUE = "الكل", "المفضلة", "آخر المشاهدات", "متابعة المشاهدة"
 
 _QSS_T = f"""
 * {{ color: {TXT}; font-size: 10pt; outline: 0; }}
 QMainWindow, #shell, #pages {{ background: {BG}; }}
-QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding: 4px 8px; }}
-#nav {{ background: {SURF}; border-left: 1px solid {LINE}; }}
-QToolButton#navbtn {{ border: none; border-radius: 14px; padding: 9px 2px 7px 2px; color: {MUTED}; font-size: 9pt; }}
-QToolButton#navbtn:hover {{ background: {SURF2}; color: {TXT}; }}
-QToolButton#navbtn:checked {{ background: rgba(255,107,61,0.12); color: {ACC}; font-weight: 600; }}
-#panel, #card {{ background: {SURF}; border-radius: 16px; }}
-QLabel#h1 {{ font-size: 19pt; font-weight: 800; color: white; }}
-QLabel#h2 {{ font-size: 12pt; font-weight: 700; color: white; }}
-QLabel#h3 {{ font-size: 10.5pt; font-weight: 700; color: white; }}
+QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding: 4px 8px; border-radius: 8px; }}
+#nav {{ background: {BG}; }}
+#navpill {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 24px; }}
+QToolButton#navbtn {{ border: none; border-radius: 19px; padding: 8px 20px; color: {TXT}; font-size: 10.5pt; font-weight: 500; }}
+QToolButton#navbtn:hover {{ background: {SURF2}; }}
+QToolButton#navbtn:checked {{ background: {ACC}; color: {ON_ACC}; font-weight: 700; }}
+QPushButton#navicon {{ background: transparent; border: none; border-radius: 19px; padding: 0; }}
+QPushButton#navicon:hover {{ background: {SURF2}; }}
+#panel, #card {{ background: {SURF}; border: 1px solid #1d2029; border-radius: 22px; }}
+QLabel#h1 {{ font-size: 20pt; font-weight: 700; color: white; }}
+QLabel#h2 {{ font-size: 12.5pt; font-weight: 700; color: white; }}
+QLabel#h3 {{ font-size: 10.5pt; font-weight: 600; color: white; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#dim {{ color: {DIM}; font-size: 9pt; }}
-QLabel#live {{ background: {ACC}; color: {ON_ACC}; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
-QLabel#badge {{ background: {SURF2}; color: {MUTED}; border-radius: 8px; padding: 3px 10px; font-size: 9pt; }}
+QLabel#live {{ background: {RED}; color: {ON_ACC}; border-radius: 9px; padding: 1px 9px; font-size: 8pt; font-weight: 700; }}
+QLabel#badge {{ background: {SURF2}; color: {MUTED}; border-radius: 10px; padding: 3px 11px; font-size: 9pt; }}
 QLabel#error {{ color: {RED}; }}
-QLineEdit {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 12px;
-    selection-background-color: {ACC}; selection-color: {ON_ACC}; }}
-QLineEdit:focus {{ border-color: {ACC}; }}
+QLineEdit {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 16px; padding: 9px 14px;
+    selection-background-color: {HI}; selection-color: {ON_ACC}; }}
+QLineEdit:focus {{ border-color: {HI}; }}
 QListView {{ background: transparent; border: none; }}
-QPushButton {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 11px; padding: 9px 18px; }}
-QPushButton:hover {{ background: #25292f; border-color: #3a3f47; }}
+QPushButton {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 18px; padding: 9px 20px; }}
+QPushButton:hover {{ background: #252935; border-color: #3a3f4b; }}
 QPushButton:disabled {{ color: {DIM}; }}
-QPushButton#primary {{ background: {ACC}; border: none; color: {ON_ACC}; font-weight: 700; padding: 10px 24px; }}
-QPushButton#primary:hover {{ background: #ff8457; }}
+QPushButton#primary {{ background: {ACC}; border: none; color: {ON_ACC}; font-weight: 700; padding: 10px 26px; }}
+QPushButton#primary:hover {{ background: #e6e8ec; }}
 QPushButton#primary:disabled {{ background: {SURF2}; color: {MUTED}; }}
-QPushButton#ghost {{ background: transparent; border: none; padding: 7px; border-radius: 10px; }}
+QPushButton#ghost {{ background: transparent; border: none; padding: 7px; border-radius: 18px; }}
 QPushButton#ghost:hover {{ background: {SURF2}; }}
-QPushButton#playbtn {{ background: {ACC}; border: none; border-radius: 10px; padding: 0; }}
-QPushButton#playbtn:hover {{ background: #ff8457; }}
-QPushButton#chip {{ border-radius: 15px; padding: 6px 16px; background: {SURF2}; }}
-QPushButton#chip:checked {{ background: rgba(255,107,61,0.12); border-color: {ACC}; color: {ACC}; font-weight: 600; }}
-QPushButton#seg {{ border-radius: 10px; padding: 8px 14px; background: transparent; border: none; color: {MUTED}; }}
+QPushButton#playbtn {{ background: {ACC}; border: none; border-radius: 21px; padding: 0; }}
+QPushButton#playbtn:hover {{ background: #e6e8ec; }}
+QPushButton#chip {{ border-radius: 17px; padding: 7px 18px; background: {SURF2}; }}
+QPushButton#chip:checked {{ background: {ACC}; border-color: {ACC}; color: {ON_ACC}; font-weight: 700; }}
+QPushButton#seg {{ border-radius: 15px; padding: 8px 16px; background: transparent; border: none; color: {MUTED}; }}
 QPushButton#seg:checked {{ background: {ACC}; color: {ON_ACC}; font-weight: 700; }}
-#segbox {{ background: {SURF2}; border-radius: 12px; }}
+#segbox {{ background: {SURF2}; border-radius: 18px; }}
 QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
-QSlider::sub-page:horizontal {{ background: {ACC}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: white; border-radius: 2px; }}
 QSlider::add-page:horizontal {{ background: {LINE}; border-radius: 2px; }}
-QSlider::handle:horizontal {{ background: white; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }}
+QSlider::handle:horizontal {{ background: white; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 4px 1px; }}
-QScrollBar::handle:vertical {{ background: #30343c; border-radius: 3px; min-height: 36px; }}
-QScrollBar::handle:vertical:hover {{ background: #454a53; }}
+QScrollBar::handle:vertical {{ background: #2e323d; border-radius: 3px; min-height: 36px; }}
+QScrollBar::handle:vertical:hover {{ background: #464b57; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QScrollBar:horizontal {{ height: 0; }}
 QSplitter::handle {{ background: transparent; }}
-QSplitter::handle:hover {{ background: rgba(255,107,61,0.35); border-radius: 3px; }}
+QSplitter::handle:hover {{ background: rgba(138,212,255,0.30); border-radius: 3px; }}
 QProgressBar {{ background: {LINE}; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }}
-QProgressBar::chunk {{ background: {ACC}; border-radius: 2px; }}
-QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 7px 12px 7px 30px; }}
-QComboBox:hover {{ border-color: {ACC}; }}
-QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {ACC}; selection-color: {ON_ACC}; }}
+QProgressBar::chunk {{ background: white; border-radius: 2px; }}
+QComboBox {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 16px; padding: 7px 14px 7px 30px; }}
+QComboBox:hover {{ border-color: {HI}; }}
+QComboBox QAbstractItemView {{ background: {SURF2}; border: 1px solid {LINE}; selection-background-color: {HI}; selection-color: {ON_ACC}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
-#controls {{ background: {SURF}; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }}
-QMenu {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px; }}
-QMenu::item {{ padding: 7px 48px 7px 24px; border-radius: 7px; }}   /* RTL: the 48px side is where the sub-menu arrow sits */
-QMenu::item:selected {{ background: {SURF}; color: {ACC}; }}
+#controls {{ background: {SURF}; border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }}
+QMenu {{ background: {SURF2}; border: 1px solid {LINE}; border-radius: 14px; padding: 6px; }}
+QMenu::item {{ padding: 7px 48px 7px 24px; border-radius: 9px; }}   /* RTL: the 48px side is where the sub-menu arrow sits */
+QMenu::item:selected {{ background: {SURF}; color: {HI}; }}
 QMenu::item:disabled {{ color: {DIM}; }}
 QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
 QMenu::indicator {{ width: 14px; height: 14px; }}
 QDialog {{ background: {SURF}; }}
 QScrollArea, #scrollinner {{ background: {BG}; border: none; }}
 QCheckBox {{ spacing: 10px; }}
-QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a3f47; background: {SURF2}; }}
-QCheckBox::indicator:checked {{ background: {ACC}; border-color: {ACC}; }}
-QPushButton#qnone, QPushButton#qok, QPushButton#qbad {{ border: 1px solid {LINE}; border-radius: 7px; padding: 3px 10px; font-size: 8.5pt; font-weight: 600; min-height: 20px; background: {SURF2}; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 6px; border: 1px solid #3a3f4b; background: {SURF2}; }}
+QCheckBox::indicator:checked {{ background: {HI}; border-color: {HI}; }}
+QPushButton#qnone, QPushButton#qok, QPushButton#qbad {{ border: none; border-radius: 10px; padding: 3px 11px; font-size: 8.5pt; font-weight: 600; min-height: 20px; background: {SURF2}; }}
 QPushButton#qnone {{ color: {MUTED}; }}
-QPushButton#qok {{ color: {TXT}; }}
-QPushButton#qbad {{ color: {ACC}; border-color: {ACC}; }}
+QPushButton#qok {{ color: #bfe7ff; background: rgba(138,212,255,0.16); }}
+QPushButton#qbad {{ color: {GOLD}; background: rgba(255,193,77,0.14); }}
 QPushButton#qnone:hover, QPushButton#qok:hover, QPushButton#qbad:hover {{ background: {LINE}; }}
 QPushButton:focus {{ outline: none; }}
 QListView:focus {{ border: none; }}
-#mvcell {{ background: #000; border: 2px solid {LINE}; border-radius: 12px; }}
-#mvcell[active="true"] {{ border-color: {ACC}; }}
-#mvhead {{ background: {SURF}; border-top-left-radius: 10px; border-top-right-radius: 10px; }}
-QLabel#rec {{ background: {REDF}; color: white; border-radius: 5px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }}
+#mvcell {{ background: #000; border: 2px solid {LINE}; border-radius: 16px; }}
+#mvcell[active="true"] {{ border-color: white; }}
+#mvhead {{ background: {SURF}; border-top-left-radius: 14px; border-top-right-radius: 14px; }}
+QLabel#rec {{ background: {REDF}; color: white; border-radius: 9px; padding: 1px 9px; font-size: 8pt; font-weight: 700; }}
 #loginbg {{ background: {BG}; }}
-#logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 22px; }}
+#logincard {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 28px; }}
+#shelf {{ background: {SURF}; border: 1px solid #1d2029; border-radius: 22px; }}
 """
 
 
@@ -198,6 +204,8 @@ ICONS = {
     "star": '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
     "starf": '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" fill="currentColor"/>',
     "up": '<path d="M6 15l6-6 6 6"/>',
+    "chevr": '<path d="M9 6l6 6-6 6"/>',
+    "chevl": '<path d="M15 6l-6 6 6 6"/>',
     "down": '<path d="M6 9l6 6 6-6"/>',
     "vol": '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/>',
     "mute": '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
@@ -342,7 +350,7 @@ def menu_header(menu, text):
         menu.addSeparator()
     lb = QLabel(text)
     lb.setTextFormat(Qt.PlainText)
-    lb.setStyleSheet(f"color:{ACC}; font-weight:700; padding:6px 24px 4px 24px; background:transparent;")
+    lb.setStyleSheet(f"color:{HI}; font-weight:700; padding:6px 24px 4px 24px; background:transparent;")
     act = QWidgetAction(menu)
     act.setDefaultWidget(lb)
     act.setEnabled(False)
@@ -670,7 +678,7 @@ class CategoryDelegate(QStyledItemDelegate):
         box = _Box(r, opt.direction == Qt.RightToLeft)
         x = 12
         if special:
-            col = GOLD if special == "FAV" else (ACC if sel else MUTED)
+            col = GOLD if special == "FAV" else (HI if sel else MUTED)
             p.drawPixmap(box(x, (r.height() - 16) // 2, 16, 16), svg_pixmap(self.ICON[special], col, 16))
             x += 26
         f = _font(opt.font, bold=sel)
@@ -685,7 +693,7 @@ class CategoryDelegate(QStyledItemDelegate):
         if not sel:
             _rounded(p, br, 10, SURF2)
         p.setFont(small)
-        p.setPen(QColor(ACC if sel else MUTED))
+        p.setPen(QColor(HI if sel else MUTED))
         p.drawText(br, Qt.AlignCenter, str(count))
         p.restore()
 
@@ -705,14 +713,14 @@ class ChannelDelegate(QStyledItemDelegate):
         r = opt.rect.adjusted(6, 2, -6, -2)
         playing = self.win.current is not None and self.win.current.key == it.key
         if playing:
-            _rounded(p, r, 12, SURF2)
+            _rounded(p, r, 14, SURF2)
         elif opt.state & QStyle.State_Selected:
-            _rounded(p, r, 12, "#1a1d22")
+            _rounded(p, r, 14, "#171a21")
         elif opt.state & QStyle.State_MouseOver:
             _rounded(p, r, 12, SURF2)
         box = _Box(r, opt.direction == Qt.RightToLeft)
         if playing:
-            _rounded(p, box(0, 14, 3, r.height() - 28), 1.5, ACC)
+            _rounded(p, box(0, 14, 3, r.height() - 28), 1.5, HI)
 
         small = _font(opt.font, 0.88)
         p.setFont(small)
@@ -722,13 +730,13 @@ class ChannelDelegate(QStyledItemDelegate):
             cx = box(6, 0, 36, r.height()).center()
             for k in range(3):
                 h = 5 + 9 * abs(math.sin(t * (5.2 + k * 1.7) + k * 1.3))
-                _rounded(p, QRectF(cx.x() - 7 + k * 5, cx.y() + 7 - h, 3, h), 1.5, ACC)
+                _rounded(p, QRectF(cx.x() - 7 + k * 5, cx.y() + 7 - h, 3, h), 1.5, HI)
         else:
-            p.setPen(QColor(ACC if playing else DIM))
+            p.setPen(QColor(HI if playing else DIM))
             p.drawText(box(6, 0, 36, r.height()), Qt.AlignCenter, str(it.num or ""))
 
         lr = box(46, (r.height() - 40) // 2, 40, 40)
-        _rounded(p, lr, 10, SURF2 if not playing else "#2a2e35")
+        _rounded(p, lr, 12, SURF2 if not playing else "#2b2f39")
         pm = self.win.images.get(it.logo, 34, 34)
         if pm:
             sz = pm.deviceIndependentSize()
@@ -904,6 +912,130 @@ def make_list(delegate, grid=False):
 
 
 # ------------------------------------------------------------------ player
+def channel_hue(name):
+    """A stable colour per channel, for cards that have no picture yet."""
+    return int(hashlib.md5((name or "").encode("utf-8")).hexdigest()[:4], 16) % 360
+
+
+class ShelfDelegate(QStyledItemDelegate):
+    """A channel tile: picture or colour, quality, how far the programme has gone, name and what is on."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def sizeHint(self, opt, idx):
+        return QSize(px(150), px(124))
+
+    def paint(self, p, opt, idx):
+        it = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(5, 2, -5, -2)
+        th = QRectF(r.left(), r.top(), r.width(), px(74))
+        path = QPainterPath()
+        path.addRoundedRect(th, px(14), px(14))
+        hue = channel_hue(it.name)
+        g = QLinearGradient(th.topRight(), th.bottomLeft())
+        g.setColorAt(0, QColor.fromHsl(hue, 100, 64))
+        g.setColorAt(1, QColor.fromHsl(hue, 110, 20))
+        p.fillPath(path, g)
+        playing = self.win.current is not None and self.win.current.key == it.key
+        if playing or opt.state & (QStyle.State_Selected | QStyle.State_MouseOver):
+            p.setPen(QPen(QColor("white" if playing else "#a0ffffff"), 2))
+            p.drawPath(path)
+            p.setPen(Qt.NoPen)
+        lg = self.win.images.get(it.logo, px(44), px(44))
+        if lg:
+            sz = lg.deviceIndependentSize()
+            p.drawPixmap(QPointF(th.center().x() - sz.width() / 2, th.center().y() - sz.height() / 2), lg)
+        else:
+            f = _font(opt.font, 1.2, True)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255, 235))
+            p.drawText(th.adjusted(8, 0, -8, 0), Qt.AlignCenter,
+                       elide(QFontMetrics(f), core.clean_name(it.name), int(th.width() - 16)))
+        pills = self.win.quality_pills(it)
+        if pills:
+            f = _font(opt.font, 0.72, True)
+            f.setFamily(FONT_NUM)
+            p.setFont(f)
+            txt = pills[-1][0]
+            w = QFontMetrics(f).horizontalAdvance(txt) + 12
+            pr = QRectF(th.right() - w - 6, th.top() + 6, w, px(17))
+            _rounded(p, pr, px(8), "#8c000000")
+            p.setPen(QColor("white"))
+            p.drawText(pr, Qt.AlignCenter, txt)
+        now = self.win.epg_now(it)
+        if now:
+            frac = max(0.0, min(1.0, (time.time() - now["start"]) / max(1, now["stop"] - now["start"])))
+            p.save()
+            p.setClipPath(path)
+            p.fillRect(QRectF(th.left(), th.bottom() - 3, th.width(), 3), QColor(255, 255, 255, 64))
+            w = th.width() * frac
+            rtl = opt.direction == Qt.RightToLeft
+            p.fillRect(QRectF(th.right() - w if rtl else th.left(), th.bottom() - 3, w, 3), QColor("white"))
+            p.restore()
+        box = _Box(r, opt.direction == Qt.RightToLeft)
+        bold = _font(opt.font, 0.95, True)
+        p.setFont(bold)
+        p.setPen(QColor(TXT))
+        y = int(th.height()) + px(6)
+        p.drawText(box(2, y, r.width() - 4, px(20)), box.lead() | Qt.AlignVCenter,
+                   elide(QFontMetrics(bold), core.clean_name(it.name), r.width() - 4))
+        small = _font(opt.font, 0.82)
+        p.setFont(small)
+        p.setPen(QColor(MUTED))
+        sub = now["title"] if now else (it.num and f"قناة {it.num}") or ""
+        p.drawText(box(2, y + px(20), r.width() - 4, px(18)), box.lead() | Qt.AlignVCenter,
+                   elide(QFontMetrics(small), str(sub), r.width() - 4))
+        p.restore()
+
+
+class Shelf(QFrame):
+    """«قنواتك»: favourites (or the last watched) as tiles under the picture, one click away."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("shelf")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 8)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        self.heading = label("قنواتك", "h3")
+        top.addWidget(self.heading)
+        top.addStretch(1)
+        more = QPushButton("كل القنوات")
+        more.setObjectName("link")
+        more.setCursor(Qt.PointingHandCursor)
+        more.setStyleSheet(f"QPushButton#link {{ background: transparent; border: none; color: #bfe7ff; padding: 4px 6px; }}"
+                           "QPushButton#link:hover { text-decoration: underline; }")
+        more.clicked.connect(win.open_switcher)
+        top.addWidget(more)
+        lay.addLayout(top)
+        self.model = ListModel()
+        self.view = make_list(ShelfDelegate(win))
+        self.view.setFlow(QListView.LeftToRight)
+        self.view.setWrapping(False)
+        self.view.setHorizontalScrollMode(QListView.ScrollPerPixel)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.view.setFixedHeight(px(128))
+        self.view.setModel(self.model)
+        self.view.clicked.connect(lambda i: win.play(i.data(Qt.UserRole)))
+        self.view.activated.connect(lambda i: win.play(i.data(Qt.UserRole)))
+        lay.addWidget(self.view)
+
+    def refresh(self, live):
+        favs = live.special_items("FAV")
+        items = favs or live.special_items("RECENT")
+        self.heading.setText("قنواتك" if favs else "شاهدتها مؤخراً")
+        self.model.set_items(items[:30])
+        self.setVisible(bool(items) and not live.theater)
+        for it in items[:8]:          # what is on now, for the first tiles (one small request each, once)
+            self.win._load_epg(it)
+
+
 class VideoWidget(QFrame):
     double_clicked = Signal()
     clicked = Signal()
@@ -1368,8 +1500,14 @@ class LivePage(SectionPage):
         self.controls = ControlBar(win)
         pbl.addWidget(self.controls)
         rl.addWidget(self.player_box, 0)
+        bottom = QHBoxLayout()            # under the picture: what is on now, and «قنواتك» beside it
+        bottom.setSpacing(12)
         self.info = InfoCard(win)
-        rl.addWidget(self.info, 1)
+        bottom.addWidget(self.info, 1)
+        self.shelf = Shelf(win)
+        self.shelf.hide()
+        bottom.addWidget(self.shelf, 1)
+        rl.addLayout(bottom, 1)
         self.right.installEventFilter(self)
         self.right.setMinimumWidth(380)
         self.split.addWidget(self.right)
@@ -1415,6 +1553,8 @@ class LivePage(SectionPage):
         lay = self.right.layout()
         gaps = lay.spacing() * 2 + lay.contentsMargins().top() + lay.contentsMargins().bottom() if lay else 12
         card = max(px(150), self.info.minimumSizeHint().height()) if self.info.isVisible() else 0
+        if self.shelf.isVisible():
+            card = max(card, self.shelf.sizeHint().height())
         avail = self.right.height() - self.controls.height() - gaps - card
         self.video.setFixedHeight(max(px(160), min(w * 9 // 16, avail)))
 
@@ -1422,6 +1562,11 @@ class LivePage(SectionPage):
         super().refresh_cats(names)
         if not hasattr(self, "cat_combo"):
             return
+        if self.items is not None:
+            was = self.shelf.isVisible()
+            self.shelf.refresh(self)
+            if was != self.shelf.isVisible():
+                QTimer.singleShot(0, self._fit_video)
         self.cat_combo.blockSignals(True)
         self.cat_combo.clear()
         for r in range(self.cat_model.rowCount()):
@@ -1464,7 +1609,7 @@ class LivePage(SectionPage):
         self.ch_panel.setVisible(show)
         if show and not was and self.isVisible():
             self.restore_split()     # give the lists their width back right away
-        self.controls.btn_lists.setIcon(icon("list", ACC if self.lists_hidden else TXT, size=20))
+        self.controls.btn_lists.setIcon(icon("list", HI if self.lists_hidden else TXT, size=20))
         self.controls.btn_lists.setToolTip("إظهار القوائم (L)" if self.lists_hidden else "إخفاء القوائم وتكبير الشاشة (L)")
 
     def specials(self):
@@ -1492,6 +1637,8 @@ class LivePage(SectionPage):
     def set_theater(self, on):
         self.theater = on
         self.info.setVisible(not on)
+        if self.items is not None:
+            self.shelf.refresh(self)
         self._apply_lists()
         self._fit_video()
         QTimer.singleShot(0, self._fit_video)
@@ -1741,7 +1888,7 @@ class ControlBar(QFrame):
         m = re.search(r"(\d{3,4})p", short or "")
         h = int(m.group(1)) if m else {"8K": 4320, "4K": 2160, "FHD": 1080, "HD": 720, "SD": 480}.get((short or "").strip(), 0)
         if h:      # the identity's signal bars: how many = real quality, blue = as promised, orange = less
-            col = {"ok": BLUE, "bad": ACC}.get(state, DIM)
+            col = {"ok": BLUE, "bad": GOLD}.get(state, DIM)
             self.q_lbl.setIcon(QIcon(signal_pixmap(bars_for(h), col, px(13))))
             self.q_lbl.setIconSize(QSize(int(px(13) * 18 / 16), px(13)))
         else:
@@ -1857,7 +2004,16 @@ class InfoCard(QFrame):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._sched_label()
         self._fill_next()
+
+    def _sched_label(self):
+        """Beside «قنواتك» the card is narrow: the schedule button keeps only its icon there."""
+        full = "البرامج والأرشيف" if self.item is not None and self.item.extra.get("archive") else "البرامج"
+        narrow = self.width() < px(470)
+        self.btn_sched.setText("" if narrow else "  " + full)
+        self.btn_sched.setAccessibleName(full)
+        self.btn_sched.setToolTip((full + " — " if narrow else "") + "برامج اليوم، ومشاهدة البرامج اللي فاتت لو القناة تدعم الأرشيف")
 
     def _fill_next(self):
         ups = self._upcoming
@@ -1884,7 +2040,7 @@ class InfoCard(QFrame):
         self.item = it
         xt = it is not None and self.win.client_kind() == "xtream"
         self.btn_sched.setVisible(xt)
-        self.btn_sched.setText("  البرامج والأرشيف" if it is not None and it.extra.get("archive") else "  البرامج")
+        self._sched_label()
         self.name.setText(iso(core.clean_name(it.name)) if it else "المعاينة")
         if it is None:
             self.cat.setText("اختر قناة من القائمة وتبدأ المعاينة هنا")
@@ -2201,7 +2357,7 @@ class ScheduleDelegate(QStyledItemDelegate):
         box = _Box(opt.rect.adjusted(8, 0, -8, 0), opt.direction == Qt.RightToLeft)
         if isinstance(row, str):  # day header
             p.setFont(_font(opt.font, 1.05, True))
-            p.setPen(QColor(ACC))
+            p.setPen(QColor(HI))
             p.drawText(box(4, 10, opt.rect.width() - 24, 26), box.lead() | Qt.AlignVCenter, row)
             p.restore()
             return
@@ -2211,9 +2367,9 @@ class ScheduleDelegate(QStyledItemDelegate):
         past = row["stop"] <= now
         playable = past and row.get("archive") and self.can_archive
         if live:
-            _rounded(p, r, 11, "#2a1d18")
+            _rounded(p, r, 14, "#2a1619")
         elif playable and opt.state & QStyle.State_MouseOver:
-            _rounded(p, r, 11, "#25292f")
+            _rounded(p, r, 14, "#252935")
         elif opt.state & QStyle.State_MouseOver:
             _rounded(p, r, 11, SURF2)
         b = _Box(r, opt.direction == Qt.RightToLeft)
@@ -2223,7 +2379,7 @@ class ScheduleDelegate(QStyledItemDelegate):
         times = f"\u200f{hhmm(row['start'])} – {hhmm(row['stop'])}"
         tcol = QFontMetrics(tf).horizontalAdvance(times) + 6          # time column follows the font size
         p.drawText(b(12, 0, tcol, r.height()), b.lead() | Qt.AlignVCenter, times)
-        tag, col = (("مباشر الآن", ACC) if live else ("▶  إعادة", SURF2) if playable else ("", None))
+        tag, col = (("مباشر الآن", RED) if live else ("▶  إعادة", SURF2) if playable else ("", None))
         tagw = QFontMetrics(_font(opt.font, 0.85, True)).horizontalAdvance(tag) + 18 if tag else 0
         bold = _font(opt.font, bold=True)
         x0 = 12 + tcol + 16
@@ -2237,8 +2393,8 @@ class ScheduleDelegate(QStyledItemDelegate):
             p.setFont(small)
             tw2 = QFontMetrics(small).horizontalAdvance(tag) + 18
             tr = b(r.width() - tw2 - 10, (r.height() - 22) // 2, tw2, 22)
-            _rounded(p, tr, 8, col)
-            p.setPen(QColor(ON_ACC if live else ACC))
+            _rounded(p, tr, 11, col)
+            p.setPen(QColor(ON_ACC if live else TXT))
             p.drawText(tr, Qt.AlignCenter, tag)
         p.restore()
 
@@ -2257,7 +2413,7 @@ class ScheduleDialog(DarkDialog):
         arch = channel.extra.get("archive")
         tag = label(f"أرشيف {channel.extra.get('archive_days') or ''} أيام" if arch else "بدون أرشيف", "badge")
         if arch:
-            tag.setStyleSheet(f"color:{ACC}; font-weight:700;")
+            tag.setStyleSheet(f"color:{HI}; font-weight:700;")
         head.addWidget(tag)
         lay.addLayout(head)
         lay.addWidget(label("اضغط على أي برنامج فات وعليه \"إعادة\" عشان تشوفه من الأرشيف." if arch else
@@ -2454,7 +2610,7 @@ class MVCell(QFrame):
         self.setProperty("active", "true" if on else "false")
         repolish(self)
         self.apply_audio()
-        self.b_audio.setIcon(icon("vol" if on else "mute", ACC if on else MUTED, size=18))
+        self.b_audio.setIcon(icon("vol" if on else "mute", HI if on else MUTED, size=18))
 
     def _update_buttons(self):
         has = self.item is not None
@@ -2725,7 +2881,7 @@ class AccountPage(QWidget):
         c2.addWidget(self.cb_up)
         c2.addWidget(label("ملاحظة: التحسين يخلي الصورة أنعم بس ما يحوّل 480 إلى 1080 حقيقي.", "dim"))
         self.restart_note = label("يطبّق التغيير بعد ما تقفل البرنامج وتفتحه.", "dim")
-        self.restart_note.setStyleSheet(f"color:{ACC};")
+        self.restart_note.setStyleSheet(f"color:{HI};")
         self.restart_note.hide()
         c2.addWidget(self.restart_note)
         c2.addWidget(label("الاختصارات", "h3"))
@@ -2799,7 +2955,7 @@ class AccountPage(QWidget):
             r.addWidget(label(acc.get("name") or account_name(acc)))
             if account_key(acc) == cur:
                 t = label("الحالي", "badge")
-                t.setStyleSheet(f"color:{ACC}; font-weight:700;")
+                t.setStyleSheet(f"color:{HI}; font-weight:700;")
                 r.addWidget(t)
             r.addStretch(1)
             if account_key(acc) != cur:
@@ -3009,6 +3165,373 @@ class LoginPage(QWidget):
 
 
 # ------------------------------------------------------------------ main window
+class Carousel(QWidget):
+    """Channels as cards in depth: the chosen one in front, its neighbours turned away on each side."""
+    picked = Signal(int)          # a side card was clicked
+    chosen = Signal()             # the front card was clicked
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.items = []
+        self.index = 0
+        self.pos = 0.0            # drawn position, follows index smoothly
+        self._anim = QTimer(self, interval=16, timeout=self._step)
+        self.setMinimumHeight(px(300))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def set_items(self, items, index=0):
+        self.items = items
+        self.index = max(0, min(index, len(items) - 1)) if items else 0
+        self.pos = float(self.index)
+        self.update()
+
+    def go(self, index):
+        if not self.items:
+            return
+        self.index = max(0, min(index, len(self.items) - 1))
+        self._anim.start()
+
+    def _step(self):
+        d = self.index - self.pos
+        if abs(d) < 0.004:
+            self.pos = float(self.index)
+            self._anim.stop()
+        else:
+            self.pos += d * 0.22           # eases out: fast at first, settles softly
+        self.update()
+
+    def _card_size(self):
+        h = min(self.height() - px(30), px(330))
+        return h * 16 / 9, h
+
+    def _geom(self, k):
+        """Where card k sits: (center x offset, scale, angle, opacity)."""
+        d = k - self.pos
+        cw, _ = self._card_size()
+        a = abs(d)
+        rtl = self.layoutDirection() == Qt.RightToLeft
+        x = (-1 if rtl else 1) * d * cw * 0.62 / (1 + a * 0.18)
+        return x, max(0.5, 1 - a * 0.14), (1 if rtl else -1) * max(-38, min(38, d * 24)), max(0.0, 1 - a * 0.33)
+
+    def paintEvent(self, e):
+        if not self.items:
+            return
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        cw, ch = self._card_size()
+        lo, hi = max(0, int(self.pos) - 3), min(len(self.items), int(self.pos) + 4)
+        order = sorted(range(lo, hi), key=lambda k: -abs(k - self.pos))     # far cards first
+        self._hits = []
+        for k in order:
+            x, sc, ang, op = self._geom(k)
+            if op <= 0.02:
+                continue
+            t = QTransform()
+            t.translate(self.width() / 2 + x, self.height() / 2)
+            t.rotate(ang, Qt.YAxis)
+            t.scale(sc, sc)
+            p.setTransform(t)
+            p.setOpacity(op)
+            self._draw_card(p, self.items[k], QRectF(-cw / 2, -ch / 2, cw, ch), k == self.index)
+            self._hits.append((k, t.mapRect(QRectF(-cw / 2, -ch / 2, cw, ch))))
+        p.end()
+
+    def _draw_card(self, p, it, r, front):
+        hue = channel_hue(it.name)
+        g = QLinearGradient(r.topRight(), r.bottomLeft())
+        g.setColorAt(0, QColor.fromHsl(hue, 110, 72))
+        g.setColorAt(1, QColor.fromHsl(hue, 120, 20))
+        path = QPainterPath()
+        path.addRoundedRect(r, px(26), px(26))
+        p.fillPath(path, g)
+        if front:
+            p.setPen(QColor(255, 255, 255, 230))
+            p.drawPath(path)
+        p.setPen(Qt.NoPen)
+        lg = self.win.images.get(it.logo, int(r.height() * 0.42), int(r.height() * 0.42))
+        if lg:
+            sz = lg.deviceIndependentSize()
+            p.drawPixmap(QPointF(r.center().x() - sz.width() / 2, r.center().y() - sz.height() / 2 - r.height() * 0.06), lg)
+        else:
+            f = QFont(self.font())
+            f.setFamilies([FONT_NUM, FONT_UI])
+            f.setPixelSize(int(r.height() * 0.2))
+            f.setWeight(QFont.Bold)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255, 235))
+            p.drawText(r.adjusted(24, 0, -24, -r.height() * 0.1), Qt.AlignCenter,
+                       elide(QFontMetrics(f), core.clean_name(it.name), int(r.width() - 48)))
+        pills = self.win.quality_pills(it)
+        if pills:
+            f = QFont(self.font())
+            f.setFamilies([FONT_NUM, FONT_UI])
+            f.setPixelSize(px(13))
+            f.setWeight(QFont.DemiBold)
+            p.setFont(f)
+            txt = pills[-1][0]
+            w = QFontMetrics(f).horizontalAdvance(txt) + 18
+            pr = QRectF(r.right() - w - 16, r.top() + 16, w, px(24))
+            _rounded(p, pr, px(12), "#99000000")
+            p.setPen(QColor("white"))
+            p.drawText(pr, Qt.AlignCenter, txt)
+        now = self.win.epg_now(it)
+        if now:
+            span = max(1, now["stop"] - now["start"])
+            frac = max(0.0, min(1.0, (time.time() - now["start"]) / span))
+            p.save()
+            p.setClipPath(path)
+            p.fillRect(QRectF(r.left(), r.bottom() - 5, r.width(), 5), QColor(255, 255, 255, 70))
+            rtl = self.layoutDirection() == Qt.RightToLeft
+            w = r.width() * frac
+            p.fillRect(QRectF(r.right() - w if rtl else r.left(), r.bottom() - 5, w, 5), QColor("white"))
+            p.restore()
+
+    def mousePressEvent(self, e):
+        for k, rect in reversed(getattr(self, "_hits", [])):     # front-most first
+            if rect.contains(e.position()):
+                if k == self.index:
+                    self.chosen.emit()
+                else:
+                    self.picked.emit(k)
+                return
+
+    def wheelEvent(self, e):
+        self.picked.emit(self.index + (1 if e.angleDelta().y() < 0 else -1))
+
+
+class Switcher(QWidget):
+    """Ctrl+K: search and flip through channels over the picture, which keeps playing behind."""
+
+    def __init__(self, win):
+        super().__init__(win, Qt.Tool | Qt.FramelessWindowHint)
+        self.win = win
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.source = "ALL"
+        self.items = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(40, 34, 40, 26)
+        lay.setSpacing(14)
+
+        top = QHBoxLayout()
+        top.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setObjectName("switchsearch")
+        self.search.setPlaceholderText("اسم القناة أو رقمها")
+        self.search.setAccessibleName("ابحث عن قناة")
+        self.search.addAction(icon("search", MUTED, size=18), QLineEdit.LeadingPosition)
+        self.search.setFixedWidth(px(560))
+        self.search.setMinimumHeight(px(50))
+        self.search.textChanged.connect(lambda *_: self._timer.start())
+        self.search.installEventFilter(self)
+        top.addWidget(self.search)
+        top.addStretch(1)
+        lay.addLayout(top)
+        self._timer = QTimer(self, singleShot=True, interval=160, timeout=self.refilter)
+
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        chips.addStretch(1)
+        self.chip_group = QButtonGroup(self)
+        self.chips = {}
+        for key, text in (("FAV", FAV), ("RECENT", RECENT), ("ALL", ALL)):
+            b = QPushButton(text)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda _=False, k=key: self.set_source(k))
+            self.chip_group.addButton(b)
+            self.chips[key] = b
+            chips.addWidget(b)
+        chips.addStretch(1)
+        lay.addLayout(chips)
+        lay.addStretch(1)
+
+        self.carousel = Carousel(win)
+        self.carousel.picked.connect(self.go)
+        self.carousel.chosen.connect(self.choose)
+        lay.addWidget(self.carousel, 6)
+
+        self.meta = label("", "muted")
+        self.meta.setAlignment(Qt.AlignCenter)
+        self.title = label("", "h1")
+        self.title.setAlignment(Qt.AlignCenter)
+        self.next = label("", "muted")
+        self.next.setAlignment(Qt.AlignCenter)
+        self.empty = label("", "muted")
+        self.empty.setAlignment(Qt.AlignCenter)
+        for w in (self.meta, self.title, self.next, self.empty):
+            lay.addWidget(w)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(14)
+        btns.addStretch(1)
+        self.b_prev = self._round("chevr", "القناة السابقة", -1)
+        self.b_play = QPushButton("  شاهد الآن")
+        self.b_play.setObjectName("primary")
+        self.b_play.setIcon(icon("play", ON_ACC, size=16))
+        self.b_play.setMinimumHeight(px(48))
+        self.b_play.setCursor(Qt.PointingHandCursor)
+        self.b_play.setFocusPolicy(Qt.NoFocus)
+        self.b_play.clicked.connect(self.choose)
+        self.b_next = self._round("chevl", "القناة التالية", 1)
+        for b in (self.b_prev, self.b_play, self.b_next):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        hint = label("الأسهم أو عجلة الماوس للتقليب · Enter للمشاهدة · Esc للرجوع", "dim")
+        hint.setAlignment(Qt.AlignCenter)
+        lay.addWidget(hint)
+
+    def _round(self, ic, tip, d):
+        b = QPushButton()
+        b.setObjectName("roundbtn")
+        b.setIcon(icon(ic, TXT, size=20))
+        b.setIconSize(QSize(20, 20))
+        b.setFixedSize(px(48), px(48))
+        b.setToolTip(tip)
+        b.setAccessibleName(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setStyleSheet(f"QPushButton#roundbtn {{ border-radius: {px(24)}px; background: {SURF2}; }}"
+                        "QPushButton#roundbtn:hover { background: #2b2f39; }")
+        b.clicked.connect(lambda: self.go(self.carousel.index + d))
+        return b
+
+    # ---- data
+    def open(self):
+        live = self.win.live
+        if live.items is None:
+            if "live" not in self.win.data:
+                self.win.load_section("live")
+            return
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        favs = live.special_items("FAV")
+        self.set_source("FAV" if favs else "ALL", keep_current=True)
+        self.setGeometry(QRect(self.win.mapToGlobal(QPoint(0, 0)), self.win.size()))
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.search.setFocus()
+
+    def set_source(self, key, keep_current=False):
+        self.source = key
+        self.chips[key].setChecked(True)
+        self.refilter(keep_current=keep_current)
+
+    def refilter(self, keep_current=True):
+        live = self.win.live
+        q = core.search_norm(self.search.text())
+        if q:
+            if live._norm_of is not live.items:
+                live._norm, live._norm_of = [(core.search_norm(i.name), i) for i in live.items or []], live.items
+            digits = q.isdigit()
+            res = [i for n, i in live._norm if q in n or (digits and str(i.num or "") == q)]
+            if digits:                         # the channel with exactly that number comes first
+                res.sort(key=lambda i: str(i.num or "") != q)
+        else:
+            res = live.special_items(self.source)
+        self.items = res
+        cur = self.win.current
+        idx = 0
+        if keep_current and cur is not None:
+            idx = next((k for k, i in enumerate(res) if i.key == cur.key), 0)
+        self.carousel.set_items(res, idx)
+        self._show_meta()
+
+    def _show_meta(self):
+        has = bool(self.items)
+        for w in (self.meta, self.title, self.next, self.b_play, self.b_prev, self.b_next):
+            w.setVisible(has)
+        self.empty.setVisible(not has)
+        if not has:
+            q = self.search.text().strip()
+            self.empty.setText(no_results(q) if q else "ما أضفت قنوات للمفضلة بعد" if self.source == "FAV"
+                               else "القنوات اللي تشوفها تطلع هنا" if self.source == "RECENT" else "ما فيه قنوات")
+            return
+        it = self.items[self.carousel.index]
+        self.win._load_epg(it)
+        num = f"{it.num}  ·  " if it.num else ""
+        self.meta.setText(iso(f"{num}{core.clean_name(it.name)}"))
+        now = self.win.epg_now(it)
+        self.title.setText(iso(now["title"]) if now else iso(self.win.live.cat_map.get(it.cat, it.cat) or ""))
+        nxt = ""
+        if now:
+            later = [e for e in self.win.epg.get(it.key) or () if e["start"] >= now["stop"]]
+            if later:
+                nxt = f"التالي {hhmm(later[0]['start'])}  ·  {later[0]['title']}"
+        self.next.setText(iso(nxt))
+        self.next.setVisible(bool(nxt))
+
+    def go(self, k):
+        if not self.items:
+            return
+        self.carousel.go(k)
+        self._show_meta()
+
+    def choose(self):
+        if not self.items:
+            return
+        it = self.items[self.carousel.index]
+        self.hide()
+        if self.win.pages.currentWidget() is not self.win.live:
+            self.win.show_section("live")
+        self.win.play(it)
+
+    def epg_loaded(self, it):
+        if self.isVisible() and self.items and self.items[self.carousel.index] is it:
+            self._show_meta()
+            self.carousel.update()
+
+    # ---- keys and painting
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.KeyPress:
+            k = ev.key()
+            back = Qt.Key_Right if self.layoutDirection() == Qt.RightToLeft else Qt.Key_Left
+            if k in (Qt.Key_Up, back, Qt.Key_PageUp):
+                self.go(self.carousel.index - 1)
+                return True
+            if k in (Qt.Key_Down, Qt.Key_Left, Qt.Key_Right, Qt.Key_PageDown):
+                self.go(self.carousel.index + 1)
+                return True
+            if k in (Qt.Key_Return, Qt.Key_Enter):
+                self.choose()
+                return True
+            if k == Qt.Key_Escape:
+                self.hide()
+                return True
+        return super().eventFilter(obj, ev)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.hide()
+        else:
+            super().keyPressEvent(e)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and not self.isActiveWindow() and self.isVisible():
+            QTimer.singleShot(0, lambda: None if self.isActiveWindow() else self.hide())
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(5, 7, 11, 222))
+        if self.items:                         # the chosen channel's colour seeps into the room
+            hue = channel_hue(self.items[self.carousel.index].name)
+            g = QRadialGradient(QPointF(self.width() / 2, self.height() * 0.45), self.width() * 0.55)
+            c = QColor.fromHsl(hue, 120, 60)
+            c.setAlpha(70)
+            g.setColorAt(0, c)
+            g.setColorAt(1, QColor(0, 0, 0, 0))
+            p.fillRect(self.rect(), g)
+        p.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -3058,27 +3581,40 @@ class MainWindow(QMainWindow):
 
         self.shell = QWidget()
         self.shell.setObjectName("shell")
-        sl = QHBoxLayout(self.shell)
+        sl = QVBoxLayout(self.shell)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
+        # top bar: logo at the start, the sections as one floating pill in the middle, search and account at the end
         self.nav = QFrame()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(px(90))
-        nl = QVBoxLayout(self.nav)
-        nl.setContentsMargins(9, 18, 9, 16)
-        nl.setSpacing(6)
+        nl = QHBoxLayout(self.nav)
+        nl.setContentsMargins(18, 12, 18, 0)
+        nl.setSpacing(10)
         brand = QLabel()
-        brand.setPixmap(brand_pixmap(40))
-        brand.setAlignment(Qt.AlignCenter)
+        brand.setPixmap(brand_pixmap(34))
+        brand.setToolTip(APP_NAME)
         nl.addWidget(brand)
-        nl.addSpacing(20)
+        nl.addStretch(1)
+        pill = QFrame()
+        pill.setObjectName("navpill")
+        pl = QHBoxLayout(pill)
+        pl.setContentsMargins(5, 5, 5, 5)
+        pl.setSpacing(4)
         self.nav_group = QButtonGroup(self)
         self.nav_btns = {}
         for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات"),
                               ("multi", "multi", "متعدد")):
-            nl.addWidget(self._nav_btn(key, ic, text))
+            pl.addWidget(self._nav_btn(key, ic, text))
+        sep = QFrame()
+        sep.setFixedSize(1, 22)
+        sep.setStyleSheet(f"background:{LINE};")
+        pl.addWidget(sep)
+        self.btn_switch = self._nav_icon("search", "تبديل القناة والبحث (Ctrl+K)")
+        self.btn_switch.clicked.connect(lambda: self.open_switcher())
+        pl.addWidget(self.btn_switch)
+        nl.addWidget(pill)
         nl.addStretch(1)
-        nl.addWidget(self._nav_btn("account", "user", "الحساب"))
+        nl.addWidget(self._nav_btn("account", "user", "الحساب", pill=False))
         sl.addWidget(self.nav)
 
         self.pages = QStackedWidget()
@@ -3093,6 +3629,7 @@ class MainWindow(QMainWindow):
             self.pages.addWidget(p)
         sl.addWidget(self.pages, 1)
         self.root.addWidget(self.shell)
+        self.switcher = None
 
         self.images.loaded.connect(self._image_loaded)
         self.live.video.msg.setText(self.player.error or "اختر قناة من القائمة")
@@ -3116,19 +3653,30 @@ class MainWindow(QMainWindow):
             self.root.setCurrentWidget(self.login_page)
 
     # -------------------------------------------------- helpers
-    def _nav_btn(self, key, ic, text):
+    def _nav_btn(self, key, ic, text, pill=True):
         b = QToolButton()
         b.setObjectName("navbtn")
         b.setText(text)
-        b.setIcon(icon(ic, MUTED, ACC, 24))
-        b.setIconSize(QSize(24, 24))
-        b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        if not pill:                        # account: an icon with its name, outside the pill
+            b.setIcon(icon(ic, TXT, ON_ACC, 18))
+            b.setIconSize(QSize(18, 18))
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
-        b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         b.clicked.connect(lambda: self.show_section(key))
         self.nav_group.addButton(b)
         self.nav_btns[key] = b
+        return b
+
+    def _nav_icon(self, ic, tip):
+        b = QPushButton()
+        b.setObjectName("navicon")
+        b.setIcon(icon(ic, TXT, size=19))
+        b.setIconSize(QSize(19, 19))
+        b.setFixedSize(px(38), px(38))
+        b.setToolTip(tip)
+        b.setAccessibleName(tip)
+        b.setCursor(Qt.PointingHandCursor)
         return b
 
     def save(self):
@@ -3170,6 +3718,7 @@ class MainWindow(QMainWindow):
         sc(["R"], self.toggle_record)
         sc(["N"], self.next_episode)
         sc(["Ctrl+F"], self.focus_search)
+        sc(["Ctrl+K"], self.open_switcher)
         for d in "0123456789":
             sc([d], lambda d=d: self._type_number(d))
 
@@ -3352,7 +3901,7 @@ class MainWindow(QMainWindow):
         claimed = core.claimed_of(best)
         if real:
             bad = claimed and real < claimed * 0.8
-            out.append((qtag(real, fps), ACC if bad else BLUE, "#2e1d17" if bad else "#15232f"))
+            out.append((qtag(real, fps), GOLD if bad else BLUE, "#2e2512" if bad else "#15232f"))
         elif claimed:
             out.append((core.quality_label(claimed), MUTED, SURF2))
         if len(vs) > 1:
@@ -3518,6 +4067,13 @@ class MainWindow(QMainWindow):
         elif isinstance(self.focusWidget(), QLineEdit):
             self.focusWidget().clear()
 
+    def open_switcher(self):
+        if self.root.currentWidget() is not self.shell:
+            return
+        if self.switcher is None:
+            self.switcher = Switcher(self)
+        self.switcher.open()
+
     def focus_search(self):
         page = self.pages.currentWidget()
         if isinstance(page, SectionPage):
@@ -3546,6 +4102,7 @@ class MainWindow(QMainWindow):
         if item.kind == "live" and self.current and self.current.kind == "live" and self.current.key != item.key:
             self.prev_live = self.current
         self.current = item
+        self.live.shelf.view.viewport().update()
         self.live.video.msg.setText(self.player.error or "جاري الاتصال…")
         self.live.controls.set_mode(item)
         self.live.controls.set_playing(True)
@@ -3696,17 +4253,23 @@ class MainWindow(QMainWindow):
         self.save()
 
     def _load_epg(self, item):
-        if self.client_kind() != "xtream" or item.key in self.epg:
+        wait = self.__dict__.setdefault("_epg_wait", set())
+        if self.client_kind() != "xtream" or item.key in self.epg or item.key in wait:
             return
+        wait.add(item.key)
         client = self.client
         target = self.resolve(item)
 
         def done(res, err, it=item):
+            wait.discard(it.key)
             self.epg[it.key] = res or []
             if self.current is it:
                 self.live.info.show_epg(it)
                 self._update_sub()
             self.live.view.viewport().update()
+            self.live.shelf.view.viewport().update()
+            if self.switcher is not None:
+                self.switcher.epg_loaded(it)
         run_async(lambda: client.short_epg(target), done)
 
     def _update_sub(self):
@@ -3941,8 +4504,10 @@ class MainWindow(QMainWindow):
             self.live.controls.hide()
 
     def _image_loaded(self, url):
-        for v in (self.live.view, self.vod.view, self.series.view, self.detail.ep_view):
+        for v in (self.live.view, self.vod.view, self.series.view, self.detail.ep_view, self.live.shelf.view):
             v.viewport().update()
+        if self.switcher is not None and self.switcher.isVisible():
+            self.switcher.carousel.update()
         if self.current and self.current.logo == url and self.current.kind == "live":
             self.live.info.show_item(self.current)
         if self.pages.currentWidget() is self.detail:
@@ -3950,7 +4515,6 @@ class MainWindow(QMainWindow):
 
     def apply_scale(self, scale):
         apply_scale(QApplication.instance(), scale)
-        self.nav.setFixedWidth(px(90))
         self.live.cat_panel.setMinimumWidth(160)
         self.live.ch_panel.setMinimumWidth(250)
         self.live.right.setMinimumWidth(380)
@@ -3973,7 +4537,7 @@ class MainWindow(QMainWindow):
 
 
 def load_fonts():
-    """The identity's typefaces (IBM Plex Sans Arabic + Plex Mono, OFL) ship in fonts/ next to the code."""
+    """The identity's typefaces (Noto Sans Arabic for words, Inter for Latin and numbers, OFL) ship in fonts/."""
     d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
     if os.path.isdir(d):
         for fn in sorted(os.listdir(d)):
@@ -3988,7 +4552,7 @@ def apply_scale(app, scale):
         scale = 1.15
     UI["scale"] = scale
     f = QFont()
-    f.setFamilies([FONT_UI, "Segoe UI", "Noto Sans Arabic", "Noto Sans", "Tahoma"])
+    f.setFamilies([FONT_UI, FONT_NUM, "Segoe UI", "Noto Sans", "Tahoma"])
     f.setPointSizeF(10 * scale)
     app.setFont(f)
     app.setStyleSheet(make_qss(scale))

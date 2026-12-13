@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     lateinit var content: FrameLayout
     lateinit var playerView: PlayerView
     lateinit var ambient: Ambient
+    lateinit var moment: Moment
     lateinit var player: ExoPlayer
     lateinit var store: Store
     private lateinit var toastView: TextView
@@ -151,7 +152,10 @@ class MainActivity : Activity() {
             visibility = View.GONE
             elevation = dpf(12f)
         }
+        moment = Moment(this)
+        root.addView(moment, flp(dp(460), WRAP, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(36), 0, dp(36), dp(36)) })
         root.addView(toastView, flp(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(36) })
+        ui.postDelayed(reminderRun, 5000)
         setContentView(root)
 
         val acc = store.account
@@ -206,6 +210,7 @@ class MainActivity : Activity() {
     private var backAt = 0L
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val t = top ?: return super.dispatchKeyEvent(e)
+        if (moment.open) return moment.onKey(e) || super.dispatchKeyEvent(e)   // the card has the keys while it is up
         if (t.onKey(e)) return true
         if (e.keyCode == KeyEvent.KEYCODE_BACK || e.keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (e.action == KeyEvent.ACTION_UP) {
@@ -249,6 +254,7 @@ class MainActivity : Activity() {
                 source = src; accountInfo = it
                 sections.clear()
                 store.account = acc
+                Guide.clear()
                 onOk?.invoke()
                 stop()
                 resetTo(HomeScreen(this@MainActivity))
@@ -263,6 +269,7 @@ class MainActivity : Activity() {
 
     fun logout() {
         stop()
+        Guide.clear()
         store.logout()
         source = null; sections.clear()
         resetTo(LoginScreen(this))
@@ -296,6 +303,52 @@ class MainActivity : Activity() {
         for (it in merged) cmap[it.cat]?.let { c -> it.cat = c }
         merged.forEachIndexed { i, it -> if (it.num <= 0) it.num = i + 1 }
         return Section(order, merged)
+    }
+
+    /** Background work whose failure the user should read: done(null) on success, else the reason. */
+    fun ioResult(work: () -> Unit, done: (String?) -> Unit) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching(work) }
+            done(r.exceptionOrNull()?.let { Net.human(it) })
+        }
+    }
+
+    // ------------------------------------------------------------------ «تابِع»: reminders
+    private val momentShown = HashSet<String>()
+    private val autoPlayed = HashSet<String>()
+    private val reminderRun = object : Runnable {
+        override fun run() {
+            ui.postDelayed(this, 15000)
+            if (source == null) return
+            val now = System.currentTimeMillis() / 1000
+            val rs = store.reminders()
+            for (r in rs) {
+                if (r.auto && now >= r.start && r.id !in autoPlayed) {
+                    autoPlayed.add(r.id)
+                    if (moment.showing?.id == r.id) moment.dismiss()
+                    watchKey(r.key)
+                    continue
+                }
+                if (r.start - now in -120..300 && r.id !in momentShown && !moment.open) {
+                    momentShown.add(r.id)
+                    moment.show(r, sections["live"]?.items?.firstOrNull { it.key == r.key })
+                }
+            }
+        }
+    }
+
+    /** Full screen on a channel, from wherever you are. */
+    fun watch(item: Item, list: List<Item> = emptyList()) {
+        while (top is PlayerScreen || top is ScheduleScreen) pop()
+        play(item)
+        push(PlayerScreen(this, item, list))
+    }
+
+    fun watchKey(key: String) {
+        section("live") { s, _ ->
+            val it = s?.items?.firstOrNull { it.key == key } ?: run { toast("ما لقينا القناة في قائمتك"); return@section }
+            watch(it)
+        }
     }
 
     fun <T> io(work: () -> T, done: (T?) -> Unit) {

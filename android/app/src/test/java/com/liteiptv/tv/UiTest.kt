@@ -280,5 +280,40 @@ class UiTest {
         a.push(PhoneScreen(a)); pump(600)
         shot("16_phone_screen")
         key(KeyEvent.KEYCODE_BACK); pump(300)
+
+        // «تابِع»: matches from the guide, a reminder, a search, the moment card
+        (a.top as HomeScreen).show("follow", focus = true)
+        waitFor(30000, "games") { texts(a.top!!.view).any { it.contains("×") } }
+        pump(800)
+        println("follow: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(16).joinToString(" | "))
+        println("follow focus: " + focusedText())
+        shot("17_follow")
+        var tries = 0
+        while (btn(a.window.decorView, "نبّهني") == null && tries++ < 12) key(KeyEvent.KEYCODE_DPAD_DOWN)
+        println("remind focus: " + focusedText())
+        btn(a.window.decorView, "نبّهني")!!.performClick(); pump(300)
+        println("after remind focus: " + focusedText())
+        pump(400)
+        println("after remind focus 2: " + focusedText() + " page " + (a.top as HomeScreen).page?.javaClass?.simpleName)
+        assertTrue("reminder saved", a.store.reminders().size == 1)
+        shot("17b_follow_reminded")
+        run {
+            val f = ArrayList<EditText>(); fun ff(v: View) { if (v is EditText && v.isShown) f.add(v); if (v is ViewGroup) for (i in 0 until v.childCount) ff(v.getChildAt(i)) }
+            ff(a.top!!.view)
+            f[0].setText("العين"); f[0].onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+        }
+        pump(600)
+        println("search: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(10).joinToString(" | "))
+        assertTrue("search finds", texts(a.top!!.view).any { it.contains("العين") && it.contains("×") })
+        shot("18_follow_search")
+        val now = System.currentTimeMillis() / 1000
+        val ch = a.sections["live"]!!.items.first { it.epg.isNotEmpty() }
+        a.store.setReminders(a.store.reminders() + Store.Reminder(ch.key, now + 120, now + 3720, "الهلال × النصر", ch.title, false))
+        waitFor(40000, "moment") { a.moment.open }
+        pump(500)
+        println("moment focus: " + focusedText())
+        shot("19_moment")
+        key(KeyEvent.KEYCODE_BACK); pump(500)
+        assertTrue("moment dismissed", !a.moment.open)
     }
 }

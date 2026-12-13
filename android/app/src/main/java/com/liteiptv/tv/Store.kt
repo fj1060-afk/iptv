@@ -66,6 +66,32 @@ class Store(ctx: Context) {
         if (variant == null) remove("pref:$group") else putString("pref:$group", variant)
     }.apply()
 
+    // ------------------------------------------------------------------ «تابِع»
+    /** A programme to be reminded of: channel key, start, title; `auto` plays it when it starts. */
+    class Reminder(val key: String, val start: Long, val stop: Long, val title: String, val channel: String, var auto: Boolean) {
+        val id get() = "$key|$start"
+    }
+
+    fun reminders(): MutableList<Reminder> {
+        val a = try { JSONArray(p.getString("reminders", "[]")) } catch (e: Exception) { JSONArray() }
+        val now = System.currentTimeMillis() / 1000
+        return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i) }.map {
+            Reminder(it.optString("key"), it.optLong("start"), it.optLong("stop"), it.optString("title"), it.optString("channel"), it.optBoolean("auto"))
+        }.filter { it.stop > now }.toMutableList()
+    }
+
+    fun setReminders(l: List<Reminder>) = p.edit().putString("reminders", JSONArray(l.take(200).map {
+        JSONObject().put("key", it.key).put("start", it.start).put("stop", it.stop).put("title", it.title)
+            .put("channel", it.channel).put("auto", it.auto)
+    }).toString()).apply()
+
+    fun reminder(key: String, start: Long) = reminders().firstOrNull { it.key == key && it.start == start }
+
+    /** Saved searches («الهلال / Al Hilal»), newest first. */
+    var follows: List<String>
+        get() = list("follows")
+        set(v) = putList("follows", v.take(30))
+
     var aspect: Int
         get() = p.getInt("aspect", 0)
         set(v) = p.edit().putInt("aspect", v).apply()

@@ -41,7 +41,7 @@ class Glass(private val radius: Float, private val tone: Int = LIGHT, private va
         r.set(b.left + 0.75f, b.top + 0.75f, b.right - 0.75f, b.bottom - 0.75f)
         val (top, bottom) = when (tone) {
             RAISED -> 0x5CFFFFFF to 0x2EFFFFFF
-            DARK -> 0xE01A1D26.toInt() to 0xEB0B0D12.toInt()
+            DARK -> 0xF01A1D26.toInt() to 0xF50B0D12.toInt()
             CLEAR -> 0 to 0
             else -> 0x1FFFFFFF to 0x0AFFFFFF
         }

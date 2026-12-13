@@ -172,3 +172,11 @@ fun clock(ms: Long): String {
 
 /** Keep Latin names and numbers from jumping around inside Arabic text. */
 fun iso(s: String) = if (s.isEmpty()) "" else "\u2068$s\u2069"
+
+/** Arabic counts: دقيقة، دقيقتين، 3 دقائق، 15 دقيقة */
+fun minutes(n: Int) = when {
+    n == 1 -> "دقيقة"
+    n == 2 -> "دقيقتين"
+    n in 3..10 -> "$n دقائق"
+    else -> "$n دقيقة"
+}

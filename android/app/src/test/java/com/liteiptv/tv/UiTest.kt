@@ -165,6 +165,46 @@ class UiTest {
         pump(800)
         println("zapped to: " + a.current?.name)
         shot("06_zap")
+        // the player menu: copies of a merged channel, then the schedule and a catch-up
+        key(KeyEvent.KEYCODE_DPAD_UP, 3); pump(600)
+        println("menu channel: " + a.current?.name + " copies " + a.current?.variants?.size)
+        key(KeyEvent.KEYCODE_MENU); pump(500)
+        println("menu: " + texts((a.top as PlayerScreen).view).filter { it.isNotBlank() }.joinToString(" | "))
+        shot("06b_menu")
+        fun row(v: View, label: String): View? {
+            if (v.isFocusable && v.isClickable && v is ViewGroup && texts(v).any { it == label }) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) row(v.getChildAt(i), label)?.let { return it }
+            return null
+        }
+        val cur = a.current!!
+        if (cur.variants.size > 1) {
+            val r = row(a.window.decorView, "النسخة")!!
+            println("copy row: ${r.javaClass.simpleName} parent ${(r.parent as View).javaClass.simpleName} clickable ${r.isClickable} hasL ${r.hasOnClickListeners()}")
+            println("click -> " + r.performClick()); pump(400)
+            println("after click: " + texts((a.top as PlayerScreen).view).filter { it.isNotBlank() }.joinToString(" | "))
+            shot("06c_copies")
+            val second = cur.variants[1]
+            row(a.window.decorView, Merge.variantLabel(second))!!.performClick(); pump(500)
+            assertTrue("copy chosen", a.stream?.key == second.key && a.store.preferred(cur.key) == second.key)
+            key(KeyEvent.KEYCODE_MENU); pump(500)
+        }
+        row(a.window.decorView, "جدول البرامج")!!.performClick()
+        waitFor(10000, "schedule") { a.top is ScheduleScreen && texts(a.top!!.view).any { it == "شاهد" } }
+        pump(600)
+        println("schedule focus: " + focusedText())
+        shot("06d_schedule")
+        fun watchRow(v: View): View? {
+            if (v.isClickable && v is ViewGroup && texts(v).contains("شاهد")) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) watchRow(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        watchRow(a.top!!.view)!!.performClick(); pump(800)
+        println("catch-up url: " + a.current?.url)
+        assertTrue("catch-up plays", a.top is PlayerScreen && a.current?.url?.contains("/timeshift/demo/demo/60/") == true)
+        shot("06e_catchup")
+        key(KeyEvent.KEYCODE_BACK); pump(400)
+        key(KeyEvent.KEYCODE_BACK); pump(600)
+        println("after schedule: " + a.top?.javaClass?.simpleName + " playing " + a.current?.name)
         key(KeyEvent.KEYCODE_BACK)
         pump(800)
         println("back on: " + a.top?.javaClass?.simpleName + " focus " + focusedText())

@@ -51,7 +51,12 @@ fun sha(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByt
 
 class Section(val cats: List<String>, val items: List<Item>)
 
-class Prog(val title: String, val desc: String, val start: Long, val stop: Long)
+class Prog(
+    val title: String, val desc: String, val start: Long, val stop: Long,
+    val archive: Boolean = false,
+    /** the server's own start time ("2025-01-31 20:00:00"), what catch-up links need */
+    val startStr: String = "",
+)
 
 class Info(
     val plot: String, val genre: String, val cast: String, val year: String, val rating: String,
@@ -139,6 +144,9 @@ interface Source {
     fun shortEpg(item: Item): List<Prog> = emptyList()
     fun vodInfo(item: Item): Info? = null
     fun seriesInfo(item: Item): Info? = null
+    /** Two days or so of programmes, the past ones marked when they can be watched again. */
+    fun schedule(item: Item): List<Prog> = emptyList()
+    fun catchup(item: Item, prog: Prog): String? = null
 }
 
 class Xtream(server: String, private val user: String, private val pass: String) : Source {
@@ -220,7 +228,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
                         val sid = o["stream_id"]?.takeIf { it.isNotEmpty() } ?: continue
                         items.add(Item("live", sid, o["name"] ?: "", "$server/live/$u/$p/$sid.ts", cat,
                             o["stream_icon"] ?: "", num(o["num"]).takeIf { it > 0 } ?: i,
-                            epg = (o["epg_channel_id"] ?: "").take(120)))
+                            epg = (o["epg_channel_id"] ?: "").take(120),
+                            ext = if (o["tv_archive"] == "1") hashMapOf("archive" to (o["tv_archive_duration"] ?: "1")) else HashMap()))
                     }
                     "vod" -> {
                         val sid = o["stream_id"]?.takeIf { it.isNotEmpty() } ?: continue
@@ -246,6 +255,26 @@ class Xtream(server: String, private val user: String, private val pass: String)
         val d = json(api(15, "action" to "get_short_epg", "stream_id" to item.id, "limit" to "4"), 15) as? JSONObject
             ?: return emptyList()
         return progs(d.optJSONArray("epg_listings"))
+    }
+
+    override fun schedule(item: Item): List<Prog> {
+        val d = json(api(30, "action" to "get_simple_data_table", "stream_id" to item.id), 30) as? JSONObject
+            ?: return emptyList()
+        val days = (item.ext["archive"]?.toIntOrNull() ?: 0).coerceIn(0, 14)
+        val now = System.currentTimeMillis() / 1000
+        return progs(d.optJSONArray("epg_listings"))
+            .filter { it.stop > now - maxOf(days, 1) * 86400L && it.start < now + 36 * 3600 }
+            .take(400)
+    }
+
+    override fun catchup(item: Item, prog: Prog): String? {
+        if (!prog.archive || item.ext["archive"] == null) return null
+        // the server reads the start in its own clock: use its string when it gave one
+        val m = Regex("^(\\d{4}-\\d{2}-\\d{2})[ T](\\d{2}):(\\d{2})").find(prog.startStr)
+        val start = if (m != null) "${m.groupValues[1]}:${m.groupValues[2]}-${m.groupValues[3]}"
+        else java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US).format(java.util.Date(prog.start * 1000))
+        val minutes = ((prog.stop - prog.start) / 60).coerceIn(1, 600)
+        return "$server/timeshift/$u/$p/$minutes/$start/${item.id}.ts"
     }
 
     override fun vodInfo(item: Item): Info? {
@@ -309,7 +338,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
                 val start = e.optString("start_timestamp").toLongOrNull() ?: continue
                 val stop = e.optString("stop_timestamp").toLongOrNull() ?: continue
                 if (start !in 946684800L until stop || stop > start + 2 * 86400) continue
-                out.add(Prog(b64(e.optString("title")).take(300), b64(e.optString("description")).take(2000), start, stop))
+                out.add(Prog(b64(e.optString("title")).take(300), b64(e.optString("description")).take(2000), start, stop,
+                    e.optString("has_archive") == "1", e.optString("start").take(19)))
             }
             return out.sortedBy { it.start }
         }

@@ -66,6 +66,10 @@ class Store(ctx: Context) {
         if (variant == null) remove("pref:$group") else putString("pref:$group", variant)
     }.apply()
 
+    var aspect: Int
+        get() = p.getInt("aspect", 0)
+        set(v) = p.edit().putInt("aspect", v).apply()
+
     var lastChannel: String?
         get() = p.getString("last_channel", null)
         set(v) = p.edit().putString("last_channel", v).apply()

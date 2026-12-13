@@ -3330,6 +3330,7 @@ class Switcher(QWidget):
         top.addStretch(1)
         lay.addLayout(top)
         self._timer = QTimer(self, singleShot=True, interval=160, timeout=self.refilter)
+        self._epg_timer = QTimer(self, singleShot=True, interval=300, timeout=self._load_epg)
 
         chips = QHBoxLayout()
         chips.setSpacing(8)
@@ -3455,7 +3456,7 @@ class Switcher(QWidget):
                                else "القنوات اللي تشوفها تطلع هنا" if self.source == "RECENT" else "ما فيه قنوات")
             return
         it = self.items[self.carousel.index]
-        self.win._load_epg(it)
+        self._epg_timer.start()               # ask for the programme only once the flipping stops
         num = f"{it.num}  ·  " if it.num else ""
         self.meta.setText(iso(f"{num}{core.clean_name(it.name)}"))
         now = self.win.epg_now(it)
@@ -3467,6 +3468,10 @@ class Switcher(QWidget):
                 nxt = f"التالي {hhmm(later[0]['start'])}  ·  {later[0]['title']}"
         self.next.setText(iso(nxt))
         self.next.setVisible(bool(nxt))
+
+    def _load_epg(self):
+        if self.isVisible() and self.items:
+            self.win._load_epg(self.items[self.carousel.index])
 
     def go(self, k):
         if not self.items:

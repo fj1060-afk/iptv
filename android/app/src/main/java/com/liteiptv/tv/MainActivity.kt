@@ -136,7 +136,7 @@ class MainActivity : Activity() {
             player = this@MainActivity.player
             setShutterBackgroundColor(Color.BLACK)
             setKeepContentOnPlayerReset(false)
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            resizeMode = ASPECTS[store.aspect.coerceIn(0, 2)]
             isFocusable = false
             visibility = View.INVISIBLE
         }
@@ -330,6 +330,32 @@ class MainActivity : Activity() {
         player.prepare()
         player.playWhenReady = true
         top?.onPlayer(Player.STATE_BUFFERING, null)
+    }
+
+    // ------------------------------------------------------------------ picture and sleep
+    val ASPECTS = intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_FILL,
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
+    val ASPECT_NAMES = listOf("الأصلي", "ملء الشاشة", "تكبير")
+
+    fun setAspect(i: Int) {
+        store.aspect = i
+        playerView.resizeMode = ASPECTS[i]
+    }
+
+    /** When the sleep timer stops playback (ms since boot clock), 0 when off. */
+    var sleepAt = 0L; private set
+    private val sleepRun = Runnable {
+        sleepAt = 0
+        (top as? PlayerScreen)?.savePosition()
+        stop()
+        while (stack.size > 1) pop()
+        toast("انتهى مؤقت النوم، وقّفنا التشغيل")
+    }
+
+    fun setSleep(minutes: Int) {
+        ui.removeCallbacks(sleepRun)
+        sleepAt = if (minutes > 0) System.currentTimeMillis() + minutes * 60_000L else 0
+        if (minutes > 0) ui.postDelayed(sleepRun, minutes * 60_000L)
     }
 
     fun stop() {

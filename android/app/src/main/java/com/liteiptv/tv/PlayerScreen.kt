@@ -10,8 +10,10 @@ import androidx.media3.common.C as MC
 import androidx.media3.common.Player
 
 /** Full screen. Live: up/down changes channel, OK shows what is on. Films: OK pauses, left/right seek. */
-class PlayerScreen(a: MainActivity, private var item: Item, private val list: List<Item>, private val startMs: Long = 0) : Screen(a) {
-    private val live = item.kind == "live"
+class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, private val startMs: Long = 0) : Screen(a) {
+    var item: Item = first; private set
+    private val live = first.kind == "live"
+    private val menu = PlayerMenu(a, this)
     private val banner = a.hbox(18)
     private val bLogo = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val bNum = a.text("", 30f, C.TXT, Fonts.numSemi)
@@ -63,7 +65,7 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
             row.addView(vTime, lp(0, WRAP, 1f))
             row.addView(vState)
             banner.addView(row)
-            banner.addView(a.text("OK: إيقاف وتشغيل   ·   يسار: تقديم 10 ثواني   ·   يمين: ترجيع", 14f, C.DIM).apply {
+            banner.addView(a.text("${iso("OK")} إيقاف وتشغيل   ·   يسار: تقديم 10 ثواني   ·   يمين: ترجيع   ·   ☰ الخيارات", 14f, C.DIM).apply {
                 setPadding(0, a.dp(8), 0, 0)
             })
         }
@@ -71,6 +73,7 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
         addView(status, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(80), 0, a.dp(80), 0) })
         addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(48), a.dp(40), 0, 0) })
         addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))
+        addView(menu, flp(MATCH, MATCH))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
@@ -103,7 +106,7 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
 
     fun savePosition() {
         savedAt = System.currentTimeMillis()
-        if (live || a.current?.key != item.key) return
+        if (live || item.kind == "catchup" || a.current?.key != item.key) return
         val d = a.player.duration
         a.store.setPosition(item.key, a.player.currentPosition, if (d == MC.TIME_UNSET) 0 else d)
     }
@@ -122,7 +125,10 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
             return
         }
         bNum.text = item.num.toString()
-        bName.text = iso(item.title) + if (item.tag.isNotEmpty()) "  ·  ${item.tag}" else ""
+        // what the copy really delivers once measured, else what its name promises
+        val seen = a.stream?.let { a.store.measured()[it.key] }?.first?.let { Merge.label(it) }
+        val q = seen ?: item.tag
+        bName.text = iso(item.title) + if (q.isNotEmpty()) "  ·  ${iso(q)}" else ""
         Images.load(bLogo, item.logo, a.dp(64))
         bClock.text = hhmm(System.currentTimeMillis() / 1000)
         val now = System.currentTimeMillis() / 1000
@@ -158,6 +164,10 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
     }
 
     override fun onPlayer(state: Int, error: String?) {
+        if (state == -1) {                     // the picture's size is known: show the real quality
+            if (live) bindLive()
+            return
+        }
         when {
             error != null -> {
                 status.text = "$error\n\nOK: حاول مرة ثانية" + if (live) "   ·   أعلى/أسفل: قناة ثانية" else ""
@@ -218,6 +228,19 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
 
     override fun onKey(e: KeyEvent): Boolean {
         val k = e.keyCode
+        val menuKey = k == KeyEvent.KEYCODE_MENU || k == KeyEvent.KEYCODE_BOOKMARK
+        if (menu.open) {
+            // the menu is ordinary focusable rows: arrows and OK go to them
+            if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE || menuKey) {
+                if (e.action == KeyEvent.ACTION_UP) { if (menuKey) menu.close() else menu.back() }
+                return true
+            }
+            return false
+        }
+        if (menuKey) {
+            if (e.action == KeyEvent.ACTION_UP) { a.ui.removeCallbacks(hideBanner); hideBanner.run(); menu.show() }
+            return true
+        }
         if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) return false
         if (e.action != KeyEvent.ACTION_DOWN) return true
         val ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER
@@ -228,10 +251,6 @@ class PlayerScreen(a: MainActivity, private var item: Item, private val list: Li
             when (k) {
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> zap(-1)
                 KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> zap(1)
-                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BOOKMARK -> {
-                    val on = a.store.toggleFav(item)
-                    a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
-                }
                 in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
                     if (typed.length < 5) typed += (k - KeyEvent.KEYCODE_0).toString()
                     numEntry.text = typed; numEntry.visibility = View.VISIBLE

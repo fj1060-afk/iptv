@@ -180,6 +180,14 @@ class LivePage(home: HomeScreen) : Page(home) {
     private val iBar = ProgressLine(a)
     private val iNext = a.text("", 15f, C.MUTED, lines = 1)
     private val iDesc = a.text("", 14f, C.DIM, lines = 3)
+    // «قنواتك»: favourites, or what was watched lately, one press away
+    private val shelfHead = a.text("", 15f, C.MUTED, Fonts.uiSemi)
+    private val shelfRow = a.hbox(10).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = Gravity.END or Gravity.CENTER_VERTICAL; setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)) }
+    private val shelfScroll = android.widget.HorizontalScrollView(a).apply {
+        isHorizontalScrollBarEnabled = false; isFocusable = false; clipToPadding = false
+        layoutDirection = View.LAYOUT_DIRECTION_LTR; isFillViewport = true
+        addView(shelfRow, android.widget.FrameLayout.LayoutParams(WRAP, MATCH))
+    }
     private val nowRow = a.hbox(10)
     private val numEntry = a.text("", 40f, C.TXT, Fonts.numSemi).apply {
         background = a.glass(20, Glass.DARK); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
@@ -229,7 +237,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         val info = a.vbox(10).apply { panel(24); setPadding(a.dp(14), a.dp(14), a.dp(14), a.dp(16)) }
         preview.background = a.glass(16, Glass.CLEAR)
         preview.addView(hint, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(14), a.dp(14), a.dp(14), a.dp(14)) })
-        info.addView(preview, lp(MATCH, a.dp(372 * 9 / 16)))
+        info.addView(preview, lp(a.dp(336), a.dp(189)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         val txt = a.vbox(8).apply { setPadding(a.dp(6), a.dp(4), a.dp(6), 0) }
         txt.addView(iName)
         nowRow.addView(iLive); nowRow.addView(iTime)
@@ -237,10 +245,9 @@ class LivePage(home: HomeScreen) : Page(home) {
         txt.addView(iNow)
         txt.addView(iBar, lp(MATCH, a.dp(4)))
         txt.addView(iNext)
-        txt.addView(iDesc)
         info.addView(txt, lp(MATCH, 0, 1f))
-        info.addView(a.text("OK: تشغيل، ومرة ثانية شاشة كاملة   ·   زر القائمة ☰: مفضلة", 13f, C.DIM, lines = 2)
-            .apply { setPadding(a.dp(6), 0, a.dp(6), 0) })
+        info.addView(shelfHead, lp(MATCH, WRAP).apply { marginStart = a.dp(6) })
+        info.addView(shelfScroll, lp(MATCH, a.dp(90)))
         addView(info, lp(a.dp(400), MATCH))
         // number typed on the remote
         layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -282,6 +289,7 @@ class LivePage(home: HomeScreen) : Page(home) {
                     if (i >= 0) chList.scrollToPosition(i)
                 }
                 showInfo(last ?: shown.firstOrNull())
+                bindShelf()
                 if (a.top === home && home.page === this) focusIn()
                 placeVideo()
             }
@@ -345,7 +353,8 @@ class LivePage(home: HomeScreen) : Page(home) {
         (col.getChildAt(0) as TextView).text = iso(it.title)
         val now = epg[it.key]?.second?.firstOrNull { p -> p.stop > System.currentTimeMillis() / 1000 }
         (col.getChildAt(1) as TextView).text =
-            listOf(iso(it.tag), if (it.variants.size > 1) "${it.variants.size} نسخ" else "", iso(now?.title ?: it.cat))
+            listOf(iso(it.tag), if (it.variants.size > 1) "${it.variants.size} نسخ" else "",
+                iso(now?.title ?: if (it.variants.size > 1) "" else it.cat))
                 .filter { s -> s.isNotEmpty() }.joinToString("  ·  ")
         v.getChildAt(3).visibility = if (a.store.isFav(it)) View.VISIBLE else View.GONE
         v.isActivated = a.current?.key == it.key
@@ -368,6 +377,9 @@ class LivePage(home: HomeScreen) : Page(home) {
     private fun fav(it: Item) {
         val on = a.store.toggleFav(it)
         a.toast(if (on) "انضافت ${it.title} للمفضلة" else "انشالت ${it.title} من المفضلة")
+        val keep = a.focused()
+        bindShelf()
+        if (keep != null && keep.isAttachedToWindow && keep.parent != null) keep.requestFocus()
         if (cat == FAV) {
             val f = a.focused()
             selectCat(FAV)
@@ -395,6 +407,32 @@ class LivePage(home: HomeScreen) : Page(home) {
             val i = shown.indexOf(it)
             if (i >= 0) chRows.notifyItemChanged(i)
         }
+    }
+
+    private fun bindShelf() {
+        val byKey = items.associateBy { it.key }
+        val favs = a.store.favs.mapNotNull { byKey[it] }
+        val list = favs.ifEmpty { a.store.recent.mapNotNull { byKey[it] } }.take(12)
+        shelfHead.text = if (favs.isNotEmpty()) "قنواتك المفضلة" else if (list.isNotEmpty()) "شاهدتها مؤخراً" else ""
+        shelfHead.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+        shelfScroll.visibility = shelfHead.visibility
+        shelfRow.removeAllViews()
+        for (it in list.asReversed()) {          // reversed in an LTR row: the first sits on the right
+            val tile = FrameLayout(a).apply {
+                isFocusable = true; isClickable = true
+                background = a.glassState(18, rest = Glass.RAISED)
+                setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8))
+                addView(ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER; Images.load(this, it.logo, a.dp(56)) },
+                    flp(a.dp(44), a.dp(40), Gravity.CENTER_HORIZONTAL or Gravity.TOP))
+                addView(a.text(it.num.toString(), 13f, C.MUTED, Fonts.numSemi, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow(),
+                    flp(WRAP, WRAP, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
+                setOnClickListener { _ -> click(it) }
+                setOnFocusChangeListener { _, has -> if (has) { showInfo(it); fetchEpg(it) } }
+                scaleOnFocus(1.06f)
+            }
+            shelfRow.addView(tile, lp(a.dp(76), a.dp(76)))
+        }
+        shelfScroll.post { shelfScroll.scrollTo(shelfRow.width, 0) }   // fullScroll would also move the focus
     }
 
     private fun showInfo(it: Item?) {
@@ -466,6 +504,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     override fun onShow() {
         if (items.isNotEmpty()) {
             if (cat == FAV || cat == RECENT) selectCat(cat) else chRows.refresh()
+            bindShelf()
         }
         val c = a.current
         if (c != null && c.kind != "live") a.stop()

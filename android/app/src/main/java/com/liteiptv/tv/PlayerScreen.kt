@@ -14,6 +14,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
     var item: Item = first; private set
     private val live = first.kind == "live"
     private val menu = PlayerMenu(a, this)
+    private val carousel = Carousel(a)
     private val banner = a.hbox(18)
     private val bLogo = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val bNum = a.text("", 30f, C.TXT, Fonts.numSemi)
@@ -73,6 +74,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         addView(status, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(80), 0, a.dp(80), 0) })
         addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(48), a.dp(40), 0, 0) })
         addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))
+        addView(carousel, flp(MATCH, MATCH))
         addView(menu, flp(MATCH, MATCH))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
@@ -100,6 +102,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         a.ui.removeCallbacks(tick)
         a.ui.removeCallbacks(hideBanner)
         a.ui.removeCallbacks(jump)
+        a.ui.removeCallbacks(closeCarousel)
         savePosition()
         if (!live) a.stop()
     }
@@ -199,6 +202,21 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         bindLive(); showBanner()
     }
 
+    private val closeCarousel = Runnable { if (carousel.open) carousel.close() }
+
+    private fun openCarousel() {
+        val all = a.sections["live"]?.items.orEmpty()
+        val byKey = all.associateBy { it.key }
+        val srcs = listOf(
+            Carousel.Source("هذي القائمة", list.ifEmpty { all }),
+            Carousel.Source("المفضلة", a.store.favs.mapNotNull { byKey[it] }),
+            Carousel.Source("شاهدتها مؤخراً", a.store.recent.mapNotNull { byKey[it] }),
+        )
+        a.ui.removeCallbacks(hideBanner); hideBanner.run()
+        carousel.show(srcs, item)
+        a.ui.removeCallbacks(closeCarousel); a.ui.postDelayed(closeCarousel, 10000)
+    }
+
     private var seekAcc = 0L
     private val doSeek = Runnable {
         val p = a.player
@@ -237,6 +255,22 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
             }
             return false
         }
+        if (carousel.open) {
+            if (e.action != KeyEvent.ACTION_DOWN) return true
+            a.ui.removeCallbacks(closeCarousel); a.ui.postDelayed(closeCarousel, 10000)
+            when (k) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> carousel.close()
+                KeyEvent.KEYCODE_DPAD_LEFT -> carousel.move(1)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> carousel.move(-1)
+                KeyEvent.KEYCODE_DPAD_UP -> carousel.switchList(-1)
+                KeyEvent.KEYCODE_DPAD_DOWN -> carousel.switchList(1)
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    carousel.current?.let { if (it.key != item.key) { item = it; a.play(it); bindLive() } }
+                    carousel.close(); showBanner()
+                }
+            }
+            return true
+        }
         if (menuKey) {
             if (e.action == KeyEvent.ACTION_UP) { a.ui.removeCallbacks(hideBanner); hideBanner.run(); menu.show() }
             return true
@@ -256,7 +290,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
                     numEntry.text = typed; numEntry.visibility = View.VISIBLE
                     a.ui.removeCallbacks(jump); a.ui.postDelayed(jump, 1500)
                 }
-                else -> if (ok && banner.visibility == View.VISIBLE) hideBanner.run() else showBanner()
+                else -> if (ok) openCarousel() else showBanner()
             }
             return true
         }

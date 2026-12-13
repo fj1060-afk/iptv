@@ -226,7 +226,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
 
     private fun buildSeasons(keys: List<String>) {
         seasonRow.removeAllViews()
-        seasonScroll.post { seasonScroll.fullScroll(View.FOCUS_RIGHT) }
+        seasonScroll.post { seasonScroll.scrollTo(seasonScroll.getChildAt(0).width, 0) }   // fullScroll would also move the focus
         for (s in keys.reversed()) {
             seasonRow.addView(a.text("الموسم $s", 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
                 isFocusable = true; isClickable = true; tag = s

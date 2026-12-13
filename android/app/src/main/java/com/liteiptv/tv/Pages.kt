@@ -26,8 +26,8 @@ class SearchPage(home: HomeScreen) : Page(home) {
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         background = android.graphics.drawable.StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), rr(C.SURF2, a.dpf(26f), a.dp(2), C.ACC))
-            addState(intArrayOf(), rr(C.SURF2, a.dpf(26f)))
+            addState(intArrayOf(android.R.attr.state_focused), rr(0x33FFFFFF, a.dpf(26f), a.dp(2), C.ACC))
+            addState(intArrayOf(), a.glass(26, Glass.RAISED))
         }
         setPadding(a.dp(24), a.dp(14), a.dp(24), a.dp(14))
     }
@@ -159,13 +159,14 @@ class AccountPage(home: HomeScreen) : Page(home) {
             } else row("ينتهي الاشتراك", "غير محدد")
             if (!i["max"].isNullOrBlank()) row("الأجهزة", "${i["active"] ?: "0"} من ${i["max"]} متصلة الحين")
         }
-        val btns = a.hbox(12)
+        val btns = a.hbox(12).apply { setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)); clipToPadding = false; clipChildren = false }
         first = a.button("حدّث القوائم") {
             a.stop(); a.sections.clear()
             a.toast("تنحدّث القوائم أول ما تفتحها")
             a.resetTo(HomeScreen(a))
         }
         btns.addView(first)
+        btns.addView(a.button("غيّر الاشتراك بالجوال") { a.push(PhoneScreen(a)) })
         btns.addView(a.button("تسجيل خروج") { a.logout() })
         box.addView(btns, lp(WRAP, WRAP).apply { topMargin = a.dp(6) })
         val v = runCatching { a.packageManager.getPackageInfo(a.packageName, 0).versionName }.getOrNull() ?: ""

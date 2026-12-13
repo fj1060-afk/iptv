@@ -27,7 +27,7 @@ class Item(
     val id: String,
     name: String,
     val url: String,
-    val cat: String,
+    var cat: String,
     val logo: String,
     var num: Int = 0,
     val rating: String = "",
@@ -36,9 +36,12 @@ class Item(
     val ext: MutableMap<String, String> = HashMap(),
 ) {
     val name: String = name.trim().ifEmpty { "بدون اسم" }.take(300)
-    val title: String by lazy { Names.clean(this.name) }
+    /** Copies of this channel (SD/HD/FHD/4K, other sources), best first; empty for a single stream. */
+    var variants: List<Item> = emptyList()
+    val title: String by lazy { if (kind == "live") Merge.clean(this.name) else this.name.trim() }
     val norm: String by lazy { Names.norm(this.name) }
-    val tag: String by lazy { Names.tag(this.name) }
+    /** Quality the name promises: "FHD", "4K"… (for a merged channel: its best copy). */
+    val tag: String get() = Merge.label(Merge.claimedOf(variants.firstOrNull() ?: this))
     /** Stable id that does not carry the account's password (stream links do). */
     val key: String by lazy { if (url.isEmpty()) "$kind:$id" else "u:" + sha(url).take(24) }
 }
@@ -120,17 +123,6 @@ object Names {
         'أ' to 'ا', 'إ' to 'ا', 'آ' to 'ا', 'ٱ' to 'ا', 'ة' to 'ه', 'ى' to 'ي', 'ؤ' to 'و', 'ئ' to 'ي',
     )
     private val tashkeel = Regex("[ً-ٰٟـ]")
-    private val quality = Regex(
-        "(?i)(?<![\\p{L}\\d])(fhd|uhd|hd|sd|4k|8k|hevc|h\\.?26[45]|1080p?|720p?|480p?|2160p?|raw|vip|backup|fps|60fps|50fps)(?![\\p{L}\\d])"
-    )
-    private val prefix = Regex("^\\s*[\\p{Lu}]{2,3}\\s*[|:]\\s*")
-
-    private val qtag = Regex("(?i)(?<![\\p{L}\\d])(8k|4k|uhd|fhd|hd|sd|hevc|raw)(?![\\p{L}\\d])")
-
-    /** "beIN SPORTS 1 ᶠᴴᴰ" -> "FHD": tells apart copies of one channel. */
-    fun tag(name: String): String =
-        qtag.find(Normalizer.normalize(name, Normalizer.Form.NFKC))?.value?.uppercase() ?: ""
-
     fun norm(s: String): String {
         val t = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()
         val sb = StringBuilder(t.length)
@@ -138,25 +130,6 @@ object Names {
         return tashkeel.replace(sb, "").split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
-    /** "AR| beIN SP⚽RTS 1 ᴴᴰ :" -> "beIN SPORTS 1": what a person calls the channel. */
-    fun clean(name: String): String {
-        val sb = StringBuilder()
-        for (ch in name) {
-            val t = Character.getType(ch)
-            val n = Normalizer.normalize(ch.toString(), Normalizer.Form.NFKC)
-            when {
-                (t == Character.MODIFIER_LETTER.toInt() || t == Character.OTHER_NUMBER.toInt()) && n != ch.toString() -> sb.append(' ')
-                ch == '⚽' -> sb.append('O')
-                t == Character.OTHER_SYMBOL.toInt() || ch in "▸►▶◉•" -> sb.append(' ')
-                else -> sb.append(ch)
-            }
-        }
-        var out = prefix.replace(sb.toString(), "")
-        out = quality.replace(out, " ")
-        out = out.replace(Regex("[\\(\\[]\\s*[\\)\\]]"), " ").replace(Regex("\\s+"), " ")
-        out = out.trim().trim('|', '-', ':', '&', '+', ' ')
-        return out.ifEmpty { name.trim() }
-    }
 }
 
 interface Source {

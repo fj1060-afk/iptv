@@ -1,0 +1,258 @@
+package com.liteiptv.tv
+
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.media3.common.C as MC
+import androidx.media3.common.Player
+
+/** Full screen. Live: up/down changes channel, OK shows what is on. Films: OK pauses, left/right seek. */
+class PlayerScreen(a: MainActivity, private var item: Item, private val list: List<Item>, private val startMs: Long = 0) : Screen(a) {
+    private val live = item.kind == "live"
+    private val banner = a.hbox(18)
+    private val bLogo = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val bNum = a.text("", 30f, C.TXT, Fonts.numSemi)
+    private val bName = a.text("", 24f, C.TXT, Fonts.uiBold)
+    private val bNow = a.text("", 17f, C.TXT, Fonts.uiMed)
+    private val bBar = ProgressLine(a)
+    private val bNext = a.text("", 15f, C.MUTED)
+    private val bClock = a.text("", 20f, C.TXT, Fonts.numSemi)
+    private val status = a.text("", 18f, C.TXT, Fonts.uiMed, lines = 4).apply {
+        gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
+        background = rr(0xCC000000.toInt(), a.dpf(18f)); setPadding(a.dp(26), a.dp(16), a.dp(26), a.dp(16))
+        visibility = View.GONE
+    }
+    private val numEntry = a.text("", 44f, C.TXT, Fonts.numSemi).apply {
+        background = rr(0xE612141A.toInt(), a.dpf(18f)); setPadding(a.dp(24), a.dp(8), a.dp(24), a.dp(8))
+        visibility = View.GONE
+    }
+    private val seekText = a.text("", 26f, C.TXT, Fonts.numSemi).apply {
+        background = rr(0xCC000000.toInt(), a.dpf(18f)); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
+        visibility = View.GONE
+    }
+    private val vTitle = a.text("", 22f, C.TXT, Fonts.uiBold)
+    private val vBar = ProgressLine(a).apply { color = C.ACC }
+    private val vTime = a.text("", 16f, C.MUTED, Fonts.num)
+    private val vState = a.text("", 16f, C.MUTED, Fonts.uiMed)
+
+    override val view: View = FrameLayout(a).apply {
+        // live banner
+        val shade = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xF207090D.toInt(), 0x0007090D))
+        banner.background = shade
+        banner.setPadding(a.dp(48), a.dp(60), a.dp(48), a.dp(34))
+        banner.addView(bNum)
+        banner.addView(FrameLayout(a).apply { background = rr(0x1AFFFFFF, a.dpf(14f)); setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)); addView(bLogo, flp(MATCH, MATCH)) },
+            lp(a.dp(64), a.dp(64)))
+        val col = a.vbox(6)
+        col.addView(bName); col.addView(bNow)
+        col.addView(bBar, lp(a.dp(420), a.dp(4)))
+        col.addView(bNext)
+        banner.addView(col, lp(0, WRAP, 1f))
+        banner.addView(bClock)
+        // film controls reuse the same bottom area
+        if (!live) {
+            banner.removeAllViews()
+            banner.orientation = android.widget.LinearLayout.VERTICAL
+            banner.addView(vTitle)
+            banner.addView(vBar, lp(MATCH, a.dp(6)).apply { topMargin = a.dp(14); bottomMargin = a.dp(10) })
+            val row = a.hbox(20)
+            row.addView(vTime, lp(0, WRAP, 1f))
+            row.addView(vState)
+            banner.addView(row)
+            banner.addView(a.text("OK: إيقاف وتشغيل   ·   يسار: تقديم 10 ثواني   ·   يمين: ترجيع", 14f, C.DIM).apply {
+                setPadding(0, a.dp(8), 0, 0)
+            })
+        }
+        addView(banner, flp(MATCH, WRAP, Gravity.BOTTOM))
+        addView(status, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(80), 0, a.dp(80), 0) })
+        addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(48), a.dp(40), 0, 0) })
+        addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    private val hideBanner = Runnable { banner.animate().alpha(0f).setDuration(250).withEndAction { banner.visibility = View.GONE }.start() }
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!live) updateVod()
+            if (System.currentTimeMillis() - savedAt > 15000) savePosition()
+            a.ui.postDelayed(this, 500)
+        }
+    }
+    private var savedAt = System.currentTimeMillis()
+
+    override fun onShow() {
+        a.showVideo(null)
+        if (a.current?.key != item.key || a.playError != null) a.play(item, startMs)
+        bindLive()
+        showBanner()
+        onPlayer(a.player.playbackState, a.playError)
+        a.ui.post(tick)
+    }
+
+    override fun onHide() {
+        a.ui.removeCallbacks(tick)
+        a.ui.removeCallbacks(hideBanner)
+        a.ui.removeCallbacks(jump)
+        savePosition()
+        if (!live) a.stop()
+    }
+
+    fun savePosition() {
+        savedAt = System.currentTimeMillis()
+        if (live || a.current?.key != item.key) return
+        val d = a.player.duration
+        a.store.setPosition(item.key, a.player.currentPosition, if (d == MC.TIME_UNSET) 0 else d)
+    }
+
+    private fun showBanner(ms: Long = 5000) {
+        banner.animate().cancel()
+        banner.alpha = 1f; banner.visibility = View.VISIBLE
+        if (!live) updateVod()
+        a.ui.removeCallbacks(hideBanner)
+        if (ms > 0) a.ui.postDelayed(hideBanner, ms)
+    }
+
+    private fun bindLive() {
+        if (!live) {
+            vTitle.text = iso(if (item.kind == "episode") "${item.cat}  ·  ${item.name}" else item.title)
+            return
+        }
+        bNum.text = item.num.toString()
+        bName.text = iso(item.title) + if (item.tag.isNotEmpty()) "  ·  ${item.tag}" else ""
+        Images.load(bLogo, item.logo, a.dp(64))
+        bClock.text = hhmm(System.currentTimeMillis() / 1000)
+        val now = System.currentTimeMillis() / 1000
+        val cached = a.epg[item.key]
+        fun show(ps: List<Prog>) {
+            val cur = ps.firstOrNull { it.start <= now && it.stop > now }
+            val next = ps.firstOrNull { it.start > now }
+            bNow.text = cur?.let { "${iso(hhmm(it.start))}  ${it.title}" } ?: ""
+            bNow.visibility = if (cur == null) View.GONE else View.VISIBLE
+            bBar.visibility = bNow.visibility
+            if (cur != null) bBar.fraction = (now - cur.start).toFloat() / (cur.stop - cur.start)
+            bNext.text = next?.let { "بعدها ${iso(hhmm(it.start))}  ${it.title}" } ?: ""
+        }
+        show(cached?.second.orEmpty())
+        val src = a.source ?: return
+        if (cached == null || now - cached.first > 600) {
+            val it = item
+            a.io({ src.shortEpg(it) }) { r ->
+                if (r != null) {
+                    a.epg[it.key] = now to r; if (item === it) show(r)
+                }
+            }
+        }
+    }
+
+    private fun updateVod() {
+        val p = a.player
+        val d = p.duration
+        val pos = p.currentPosition
+        vBar.fraction = if (d > 0 && d != MC.TIME_UNSET) pos.toFloat() / d else 0f
+        vTime.text = iso(if (d > 0 && d != MC.TIME_UNSET) "${clock(pos)} / ${clock(d)}" else clock(pos))
+        vState.text = if (!p.playWhenReady) "موقوف" else if (p.playbackState == Player.STATE_BUFFERING) "جاري التحميل…" else ""
+    }
+
+    override fun onPlayer(state: Int, error: String?) {
+        when {
+            error != null -> {
+                status.text = "$error\n\nOK: حاول مرة ثانية" + if (live) "   ·   أعلى/أسفل: قناة ثانية" else ""
+                status.visibility = View.VISIBLE
+                showBanner(0)
+            }
+            state == Player.STATE_BUFFERING -> {
+                status.text = "جاري التحميل…"; status.visibility = View.VISIBLE
+            }
+            state == Player.STATE_ENDED && !live -> {
+                a.store.setPosition(item.key, 0, 0)
+                val i = list.indexOfFirst { it.key == item.key }
+                if (i >= 0 && i + 1 < list.size) {
+                    item = list[i + 1]
+                    a.toast("الحلقة التالية: ${item.name}")
+                    a.play(item); bindLive(); showBanner()
+                } else a.pop()
+            }
+            else -> status.visibility = View.GONE
+        }
+        if (!live) updateVod()
+    }
+
+    private fun zap(step: Int) {
+        if (list.isEmpty()) return
+        val i = list.indexOfFirst { it.key == item.key }
+        item = list[((if (i < 0) 0 else i) + step + list.size) % list.size]
+        a.play(item)
+        bindLive(); showBanner()
+    }
+
+    private var seekAcc = 0L
+    private val doSeek = Runnable {
+        val p = a.player
+        var t = p.currentPosition + seekAcc
+        if (p.duration > 0 && p.duration != MC.TIME_UNSET) t = t.coerceIn(0, p.duration - 1000)
+        p.seekTo(t.coerceAtLeast(0)); seekAcc = 0
+        seekText.visibility = View.GONE
+    }
+
+    private fun seek(ms: Long) {
+        seekAcc += ms
+        seekText.text = iso((if (seekAcc >= 0) "+" else "−") + clock(kotlin.math.abs(seekAcc)))
+        seekText.visibility = View.VISIBLE
+        showBanner()
+        a.ui.removeCallbacks(doSeek); a.ui.postDelayed(doSeek, 700)
+    }
+
+    private var typed = ""
+    private val jump = Runnable {
+        val n = typed.toIntOrNull(); typed = ""; numEntry.visibility = View.GONE
+        val all = a.sections["live"]?.items.orEmpty()
+        val it = all.firstOrNull { it.num == n }
+        if (it == null) a.toast("ما فيه قناة برقم $n") else {
+            item = it; a.play(it); bindLive(); showBanner()
+        }
+    }
+
+    override fun onKey(e: KeyEvent): Boolean {
+        val k = e.keyCode
+        if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) return false
+        if (e.action != KeyEvent.ACTION_DOWN) return true
+        val ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (ok && a.playError != null) {
+            a.play(item); return true
+        }
+        if (live) {
+            when (k) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> zap(-1)
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> zap(1)
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BOOKMARK -> {
+                    val on = a.store.toggleFav(item)
+                    a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
+                }
+                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                    if (typed.length < 5) typed += (k - KeyEvent.KEYCODE_0).toString()
+                    numEntry.text = typed; numEntry.visibility = View.VISIBLE
+                    a.ui.removeCallbacks(jump); a.ui.postDelayed(jump, 1500)
+                }
+                else -> if (ok && banner.visibility == View.VISIBLE) hideBanner.run() else showBanner()
+            }
+            return true
+        }
+        val p = a.player
+        when (k) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> seek(10000)           // Arabic: time runs right to left
+            KeyEvent.KEYCODE_DPAD_RIGHT -> seek(-10000)
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seek(30000)
+            KeyEvent.KEYCODE_MEDIA_REWIND -> seek(-30000)
+            KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> p.pause()
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { p.playWhenReady = !p.playWhenReady; showBanner(if (p.playWhenReady) 3000 else 0) }
+            else -> if (ok) {
+                p.playWhenReady = !p.playWhenReady; showBanner(if (p.playWhenReady) 3000 else 0)
+            } else showBanner()
+        }
+        return true
+    }
+}

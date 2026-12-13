@@ -1,0 +1,361 @@
+package com.liteiptv.tv
+
+import android.content.res.ColorStateList
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+
+/** A poster: picture with a white focus frame, rating in the corner, title under it. */
+fun MainActivity.posterCard(): View = vbox(8).apply {
+    isFocusable = true; isClickable = true
+    layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { setMargins(dp(7), dp(7), dp(7), dp(9)) }
+    val frame = FrameLayout(this@posterCard).apply {
+        background = rr(C.SURF2, dpf(16f))
+        clipToOutline = true
+        foreground = ringBg(16)
+        isDuplicateParentStateEnabled = true
+    }
+    frame.addView(ImageView(this@posterCard).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, flp(MATCH, MATCH))
+    frame.addView(text("", 18f, C.DIM, Fonts.uiSemi, lines = 3).apply {
+        gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER; setPadding(dp(10), 0, dp(10), 0)
+    }, flp(MATCH, WRAP, Gravity.CENTER))
+    frame.addView(text("", 13f, C.ON_ACC, Fonts.numSemi).apply {
+        background = rr(C.GOLD, dpf(9f)); setPadding(dp(8), dp(2), dp(8), dp(2))
+    }, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+    frame.addView(ProgressLine(this@posterCard).apply { color = C.HI }, flp(MATCH, dp(4), Gravity.BOTTOM).apply {
+        setMargins(dp(10), 0, dp(10), dp(10))
+    })
+    addView(frame, lp(MATCH, dp(186)))
+    addView(text("", 15f, C.MUTED, Fonts.uiMed, lines = 2).apply {
+        setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(C.TXT, C.MUTED)))
+        isDuplicateParentStateEnabled = true
+    })
+    scaleOnFocus(1.06f)
+}
+
+fun MainActivity.bindPoster(v: View, it: Item, progress: Float = 0f) {
+    v as LinearLayout
+    val frame = v.getChildAt(0) as FrameLayout
+    val img = frame.getChildAt(0) as ImageView
+    val fallback = frame.getChildAt(1) as TextView
+    Images.load(img, it.logo, dp(130) * 2)
+    fallback.text = it.title
+    fallback.visibility = if (it.logo.isBlank()) View.VISIBLE else View.GONE
+    val r = frame.getChildAt(2) as TextView
+    r.text = it.rating; r.visibility = if (it.rating.isEmpty()) View.GONE else View.VISIBLE
+    val bar = frame.getChildAt(3) as ProgressLine
+    bar.visibility = if (progress > 0f) View.VISIBLE else View.GONE
+    bar.fraction = progress
+    (v.getChildAt(1) as TextView).text = iso(it.title)
+}
+
+class GridPage(home: HomeScreen, val kind: String) : Page(home) {
+    private val ALL = "الكل"
+    private val CONT = "أكمل المشاهدة"
+    private var items: List<Item> = emptyList()
+    private var byCat: Map<String, List<Item>> = emptyMap()
+    private var cats: List<String> = emptyList()
+    private var cat = ALL
+    private var shown: List<Item> = emptyList()
+    private val catList = RecyclerView(a)
+    private val grid = RecyclerView(a)
+    private val msg = a.text("", 18f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
+    private val head = a.text("", 15f, C.DIM, Fonts.uiSemi)
+    private var lastFocus = 0
+
+    private val catRows = Rows<String>({
+        a.text("", 16f, C.TXT, Fonts.uiMed, focusAware = true).apply {
+            isFocusable = true; isClickable = true
+            background = a.focusBg(14)
+            setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11))
+            layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { bottomMargin = a.dp(2) }
+        }
+    }) { v, c, _ ->
+        v as TextView
+        v.text = iso(c); v.isActivated = c == cat
+        v.setOnClickListener { select(c); grid.post { focusGrid(0) } }
+        v.setOnFocusChangeListener { _, has -> if (has) catFocus(c) }
+    }
+
+    private val cards = Rows<Item>({ a.posterCard() }) { v, it, pos ->
+        val p = if (kind == "vod") a.store.position(it.key) else 0L
+        a.bindPoster(v, it, if (p > 0) 0.5f else 0f)
+        v.setOnClickListener { _ -> lastFocus = pos; a.push(DetailScreen(a, it)) }
+    }
+
+    override val view: View = a.hbox().apply {
+        setPadding(a.dp(28), a.dp(6), a.dp(28), a.dp(20))
+        val catPanel = FrameLayout(a).apply { panel(24); setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12)) }
+        catList.layoutManager = LinearLayoutManager(a)
+        catList.adapter = catRows
+        catList.itemAnimator = null
+        catPanel.addView(catList, flp(MATCH, MATCH))
+        addView(catPanel, lp(a.dp(210), MATCH).apply { marginEnd = a.dp(14) })
+        val right = a.vbox(6)
+        right.addView(head, lp(MATCH, WRAP).apply { setMargins(a.dp(12), a.dp(6), a.dp(12), 0) })
+        val box = FrameLayout(a)
+        grid.layoutManager = GridLayoutManager(a, 5)
+        grid.adapter = cards
+        grid.itemAnimator = null
+        grid.clipToPadding = false
+        grid.setPadding(0, a.dp(4), 0, a.dp(30))
+        grid.setItemViewCacheSize(15)
+        box.addView(grid, flp(MATCH, MATCH))
+        box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
+        right.addView(box, lp(MATCH, 0, 1f))
+        addView(right, lp(0, MATCH, 1f))
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    init {
+        load()
+    }
+
+    private fun load() {
+        msg.visibility = View.VISIBLE
+        msg.text = if (kind == "vod") "جاري تحميل الأفلام…" else "جاري تحميل المسلسلات…"
+        a.section(kind) { s, err ->
+            if (s == null) {
+                msg.text = "ما قدرنا نحمّلها.\n$err\n\nاضغط OK للمحاولة مرة ثانية"
+                msg.isFocusable = true
+                msg.setOnClickListener { msg.isFocusable = false; load() }
+                return@section
+            }
+            items = s.items
+            val m = LinkedHashMap<String, MutableList<Item>>()
+            for (c in s.cats) m[c] = ArrayList()
+            for (it in items) m.getOrPut(it.cat) { ArrayList() }.add(it)
+            byCat = m.filterValues { it.isNotEmpty() }
+            refreshCats()
+            select(if (cats.contains(CONT)) CONT else ALL)
+        }
+    }
+
+    private fun refreshCats() {
+        val cont = kind == "vod" && items.any { a.store.position(it.key) > 0 }
+        cats = listOf(ALL) + (if (cont) listOf(CONT) else emptyList()) + byCat.keys
+        catRows.items = cats
+    }
+
+    private var pending: String? = null
+    private val catRun = Runnable { pending?.let { if (it != cat) select(it) } }
+    private fun catFocus(c: String) {
+        pending = c; a.ui.removeCallbacks(catRun); a.ui.postDelayed(catRun, 220)
+    }
+
+    private fun select(c: String) {
+        cat = c
+        shown = when (c) {
+            ALL -> items
+            CONT -> items.filter { a.store.position(it.key) > 0 }
+            else -> byCat[c] ?: emptyList()
+        }
+        catRows.refresh()
+        cards.items = shown
+        grid.scrollToPosition(0)
+        head.text = "${iso(c)}  ·  ${shown.size}"
+        msg.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+        if (shown.isEmpty()) msg.text = "ما فيه شي هنا"
+    }
+
+    private fun focusGrid(i: Int) {
+        if (shown.isEmpty()) return
+        val idx = i.coerceIn(0, shown.size - 1)
+        val lm = grid.layoutManager as GridLayoutManager
+        lm.findViewByPosition(idx)?.requestFocus() ?: run {
+            lm.scrollToPositionWithOffset(idx, a.dp(40))
+            grid.post { lm.findViewByPosition(idx)?.requestFocus() }
+        }
+    }
+
+    override fun focusIn() {
+        if (shown.isNotEmpty()) focusGrid(lastFocus) else catList.requestFocus()
+    }
+
+    override fun onShow() {
+        if (items.isNotEmpty()) {
+            refreshCats()
+            if (cat == CONT) select(CONT) else cards.refresh()
+        }
+    }
+
+    override fun onBack(): Boolean {
+        val f = a.focused()
+        if (f != null && f.parent === grid) {
+            (catList.layoutManager as LinearLayoutManager).findViewByPosition(cats.indexOf(cat))?.requestFocus()
+                ?: catList.requestFocus()
+            return true
+        }
+        return false
+    }
+}
+
+class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
+    private var info: Info? = null
+    private val title = a.text(iso(item.title), 30f, C.TXT, Fonts.uiBold, lines = 2)
+    private val meta = a.text("", 16f, C.MUTED, Fonts.uiMed)
+    private val plot = a.text(item.ext["plot"] ?: "", 16f, C.MUTED, lines = 6)
+    private val cast = a.text("", 14f, C.DIM, lines = 2)
+    private val buttons = a.hbox(12)
+    private val poster = ImageView(a).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+    private val epList = RecyclerView(a)
+    private val status = a.text("جاري التحميل…", 16f, C.DIM)
+    private var season = ""
+    private var episodes: List<Item> = emptyList()
+    private val epPanel = a.vbox(8)
+
+    // HorizontalScrollView mis-places its content right to left, so the row is laid out
+    // left to right with the seasons reversed: season 1 still sits on the right
+    private val seasonRow = a.hbox(8).apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+    private val seasonScroll = android.widget.HorizontalScrollView(a).apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
+        isHorizontalScrollBarEnabled = false; isFillViewport = true
+        addView(seasonRow, android.widget.FrameLayout.LayoutParams(WRAP, WRAP))
+    }
+
+    private fun buildSeasons(keys: List<String>) {
+        seasonRow.removeAllViews()
+        seasonScroll.post { seasonScroll.fullScroll(View.FOCUS_RIGHT) }
+        for (s in keys.reversed()) {
+            seasonRow.addView(a.text("الموسم $s", 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
+                isFocusable = true; isClickable = true; tag = s
+                background = a.focusBg(20, rest = C.SURF2, active = C.LINE)
+                setPadding(a.dp(18), a.dp(8), a.dp(18), a.dp(8))
+                setOnClickListener { showSeason(s) }
+                setOnFocusChangeListener { _, has -> if (has && s != season) showSeason(s) }
+            })
+        }
+    }
+
+    private val epRows = Rows<Item>({
+        a.hbox(12).apply {
+            isFocusable = true; isClickable = true
+            background = a.focusBg(14)
+            setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
+            layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { bottomMargin = a.dp(2) }
+            addView(a.text("", 18f, C.DIM, Fonts.numSemi, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow().apply {
+                gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
+            }, lp(a.dp(36), WRAP))
+            val col = a.vbox(3)
+            col.addView(a.text("", 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow())
+            col.addView(a.text("", 13f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+            addView(col.inRow(), lp(0, WRAP, 1f))
+        }
+    }) { v, e, pos ->
+        v as LinearLayout
+        (v.getChildAt(0) as TextView).text = e.num.toString()
+        val col = v.getChildAt(1) as LinearLayout
+        (col.getChildAt(0) as TextView).text = iso(e.name)
+        val p = a.store.position(e.key)
+        val d = e.ext["duration"].orEmpty()
+        (col.getChildAt(1) as TextView).text = listOfNotNull(
+            d.takeIf { it.isNotEmpty() }, if (p > 0) "وقفت عند ${clock(p)}" else null
+        ).joinToString("  ·  ")
+        v.setOnClickListener { a.push(PlayerScreen(a, e, episodes)) }
+    }
+
+    override val view: View = FrameLayout(a).apply {
+        setBackgroundColor(C.BG)
+        val row = a.hbox(36).apply { setPadding(a.dp(48), a.dp(40), a.dp(48), a.dp(32)); gravity = Gravity.TOP }
+        val pframe = FrameLayout(a).apply { background = rr(C.SURF2, a.dpf(20f)); clipToOutline = true }
+        pframe.addView(poster, flp(MATCH, MATCH))
+        row.addView(pframe, lp(a.dp(if (item.kind == "series") 190 else 250), a.dp(if (item.kind == "series") 285 else 375)))
+        val col = a.vbox(14)
+        col.addView(title); col.addView(meta); col.addView(plot); col.addView(cast)
+        col.addView(buttons)
+        col.addView(status)
+        if (item.kind == "series") col.addView(seasonScroll, lp(MATCH, WRAP))
+        row.addView(col, lp(0, MATCH, 1f))
+        if (item.kind == "series") {
+            epPanel.panel(24)
+            epPanel.setPadding(a.dp(10), a.dp(14), a.dp(10), a.dp(10))
+            epPanel.addView(a.text("الحلقات", 18f, C.TXT, Fonts.uiBold).apply { setPadding(a.dp(12), 0, a.dp(12), a.dp(4)) })
+            epList.layoutManager = LinearLayoutManager(a)
+            epList.adapter = epRows
+            epList.itemAnimator = null
+            epPanel.addView(epList, lp(MATCH, 0, 1f))
+            row.addView(epPanel, lp(a.dp(380), MATCH))
+        }
+        addView(row, flp(MATCH, MATCH))
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    init {
+        Images.load(poster, item.logo, a.dp(250) * 2)
+        meta.text = metaLine(item.year, item.rating, "", "")
+        val src = a.source
+        if (src != null) {
+            a.io({ if (item.kind == "series") src.seriesInfo(item) else src.vodInfo(item) }) { r -> loaded(r) }
+        }
+        if (item.kind == "vod") makeButtons()
+    }
+
+    private fun metaLine(year: String, rating: String, duration: String, genre: String) =
+        listOf(year, if (rating.isNotEmpty()) "★ $rating" else "", duration, genre)
+            .filter { it.isNotBlank() }.joinToString("   ·   ") { iso(it) }
+
+    private fun loaded(r: Info?) {
+        info = r
+        if (r == null) {
+            status.text = if (item.kind == "series") "ما قدرنا نجيب الحلقات. ارجع وجرّب مرة ثانية" else ""
+            status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
+            return
+        }
+        meta.text = metaLine(r.year, r.rating, r.duration, r.genre)
+        if (r.plot.isNotEmpty()) plot.text = r.plot
+        cast.text = if (r.cast.isNotEmpty()) "بطولة: ${r.cast}" else ""
+        if (r.poster.isNotEmpty() && r.poster != item.logo) Images.load(poster, r.poster, a.dp(250) * 2)
+        if (item.kind == "series") {
+            if (r.seasons.isEmpty()) {
+                status.text = "ما فيه حلقات لهذا المسلسل عند المزوّد"; return
+            }
+            status.visibility = View.GONE
+            buildSeasons(r.seasons.keys.toList())
+            // start at the season you were watching
+            val watching = r.seasons.entries.firstOrNull { (_, eps) -> eps.any { a.store.position(it.key) > 0 } }?.key
+            showSeason(watching ?: r.seasons.keys.first())
+            epList.post { focusEpisode() }
+        } else status.visibility = View.GONE
+    }
+
+    private fun showSeason(s: String) {
+        season = s
+        episodes = info?.seasons?.get(s) ?: emptyList()
+        for (i in 0 until seasonRow.childCount) seasonRow.getChildAt(i).let { it.isActivated = it.tag == s }
+        epRows.items = episodes
+    }
+
+    private fun focusEpisode() {
+        val i = episodes.indexOfFirst { a.store.position(it.key) > 0 }.coerceAtLeast(0)
+        val lm = epList.layoutManager as LinearLayoutManager
+        lm.scrollToPosition(i)
+        epList.post { lm.findViewByPosition(i)?.requestFocus() }
+    }
+
+    private fun makeButtons() {
+        buttons.removeAllViews()
+        val p = a.store.position(item.key)
+        if (p > 0) {
+            buttons.addView(a.button("أكمل من ${clock(p)}", primary = true) { a.push(PlayerScreen(a, item, emptyList(), p)) })
+            buttons.addView(a.button("من البداية") { a.push(PlayerScreen(a, item, emptyList(), 0)) })
+        } else buttons.addView(a.button("تشغيل", primary = true) { a.push(PlayerScreen(a, item, emptyList(), 0)) })
+    }
+
+    override fun onShow() {
+        a.hideVideo()
+        if (item.kind == "vod") {
+            makeButtons(); view.post { buttons.getChildAt(0)?.requestFocus() }
+        } else epRows.refresh()
+    }
+
+    override fun onKey(e: KeyEvent) = false
+}

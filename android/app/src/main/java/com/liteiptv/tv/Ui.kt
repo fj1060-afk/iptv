@@ -1,0 +1,172 @@
+package com.liteiptv.tv
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.roundToInt
+
+/** «زجاج» on a TV: the picture first, quiet graphite around it, white for the focused thing. */
+object C {
+    const val BG = 0xFF07090D.toInt()
+    const val SURF = 0xFF12141A.toInt()
+    const val SURF2 = 0xFF1C1F27.toInt()
+    const val LINE = 0xFF2B2F39.toInt()
+    const val TXT = 0xFFF4F5F7.toInt()
+    const val MUTED = 0xFFA9AFBA.toInt()
+    const val DIM = 0xFF8E94A1.toInt()
+    const val ACC = 0xFFFFFFFF.toInt()
+    const val ON_ACC = 0xFF0B0D12.toInt()
+    const val ON_ACC_MUTED = 0xFF3A3F4B.toInt()
+    const val HI = 0xFF8AD4FF.toInt()
+    const val RED = 0xFFFF5A5F.toInt()
+    const val GOLD = 0xFFFFC14D.toInt()
+    const val GREEN = 0xFF34C38F.toInt()
+}
+
+object Fonts {
+    lateinit var ui: Typeface
+    lateinit var uiMed: Typeface
+    lateinit var uiSemi: Typeface
+    lateinit var uiBold: Typeface
+    lateinit var num: Typeface
+    lateinit var numSemi: Typeface
+
+    fun load(ctx: Context) {
+        if (::ui.isInitialized) return
+        fun f(n: String) = try {
+            Typeface.createFromAsset(ctx.assets, "fonts/$n.ttf")
+        } catch (e: Exception) {
+            Typeface.DEFAULT
+        }
+        ui = f("NotoSansArabic-Regular"); uiMed = f("NotoSansArabic-Medium")
+        uiSemi = f("NotoSansArabic-SemiBold"); uiBold = f("NotoSansArabic-Bold")
+        num = f("Inter-Regular"); numSemi = f("Inter-SemiBold")
+    }
+}
+
+fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+fun Context.dpf(v: Float): Float = v * resources.displayMetrics.density
+fun View.dp(v: Int): Int = context.dp(v)
+
+fun rr(color: Int, radius: Float, stroke: Int = 0, strokeColor: Int = 0): GradientDrawable =
+    GradientDrawable().apply {
+        setColor(color); cornerRadius = radius
+        if (stroke > 0) setStroke(stroke, strokeColor)
+    }
+
+/** focused: white pill · activated (current choice): raised graphite · else: plain. */
+fun Context.focusBg(radius: Int = 14, rest: Int = Color.TRANSPARENT, active: Int = C.SURF2): Drawable =
+    StateListDrawable().apply {
+        val r = dpf(radius.toFloat())
+        addState(intArrayOf(android.R.attr.state_focused), rr(C.ACC, r))
+        addState(intArrayOf(android.R.attr.state_activated), rr(active, r))
+        addState(intArrayOf(), rr(rest, r))
+    }
+
+/** A focus ring for pictures: the poster stays visible, a white frame shows where you are. */
+fun Context.ringBg(radius: Int = 16): Drawable = StateListDrawable().apply {
+    val r = dpf(radius.toFloat())
+    addState(intArrayOf(android.R.attr.state_focused), rr(Color.TRANSPARENT, r, dp(3), C.ACC))
+    addState(intArrayOf(), rr(Color.TRANSPARENT, r))
+}
+
+fun focusText(normal: Int = C.TXT, focused: Int = C.ON_ACC) = ColorStateList(
+    arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(focused, normal)
+)
+
+fun Context.text(
+    s: CharSequence = "", size: Float = 16f, color: Int = C.TXT, font: Typeface = Fonts.ui,
+    lines: Int = 1, focusAware: Boolean = false, focusedColor: Int = C.ON_ACC
+): TextView = TextView(this).apply {
+    text = s
+    typeface = font
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+    setTextColor(if (focusAware) focusText(color, focusedColor) else ColorStateList.valueOf(color))
+    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+    includeFontPadding = false
+    if (lines != 1) setLineSpacing(0f, 1.12f)     // Arabic glyphs are already tall: single lines stay tight
+    if (lines > 0) {
+        maxLines = lines; ellipsize = TextUtils.TruncateAt.END
+        if (lines == 1) isSingleLine = true
+    }
+}
+
+/** A label inside a focusable row: it turns dark when the row turns white. */
+fun <T : View> T.inRow(): T = apply { isDuplicateParentStateEnabled = true }
+
+fun Context.vbox(gap: Int = 0) = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    if (gap > 0) {
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        dividerDrawable = GradientDrawable().apply { setSize(1, dp(gap)); setColor(Color.TRANSPARENT) }
+    }
+}
+
+fun Context.hbox(gap: Int = 0) = LinearLayout(this).apply {
+    orientation = LinearLayout.HORIZONTAL
+    gravity = Gravity.CENTER_VERTICAL
+    if (gap > 0) {
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        dividerDrawable = GradientDrawable().apply { setSize(dp(gap), 1); setColor(Color.TRANSPARENT) }
+    }
+}
+
+fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+fun flp(w: Int, h: Int, gravity: Int = Gravity.NO_GRAVITY) = FrameLayout.LayoutParams(w, h, gravity)
+
+fun View.pad(all: Int) = setPadding(dp(all), dp(all), dp(all), dp(all))
+fun View.pad(h: Int, v: Int) = setPadding(dp(h), dp(v), dp(h), dp(v))
+
+fun View.panel(radius: Int = 24, color: Int = C.SURF) {
+    background = rr(color, context.dpf(radius.toFloat()))
+}
+
+/** A pill button: white when focused, else a quiet surface. */
+fun Context.button(label: String, primary: Boolean = false, onClick: () -> Unit): TextView =
+    text(label, 17f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
+        isFocusable = true
+        isClickable = true
+        gravity = Gravity.CENTER
+        textAlignment = View.TEXT_ALIGNMENT_CENTER
+        background = focusBg(22, rest = if (primary) 0x33FFFFFF else C.SURF2)
+        setPadding(dp(26), dp(11), dp(26), dp(11))
+        setOnClickListener { onClick() }
+        scaleOnFocus(1.04f)
+    }
+
+fun View.scaleOnFocus(scale: Float = 1.05f) {
+    val prev = onFocusChangeListener
+    setOnFocusChangeListener { v, has ->
+        prev?.onFocusChange(v, has)
+        v.animate().scaleX(if (has) scale else 1f).scaleY(if (has) scale else 1f).setDuration(140).start()
+    }
+}
+
+fun hhmm(ts: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = ts * 1000 }
+    return String.format(java.util.Locale.US, "%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
+}
+
+fun clock(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+    return if (h > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, sec)
+    else String.format(java.util.Locale.US, "%d:%02d", m, sec)
+}
+
+/** Keep Latin names and numbers from jumping around inside Arabic text. */
+fun iso(s: String) = "⁨$s⁩"

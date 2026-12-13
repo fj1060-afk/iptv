@@ -798,6 +798,72 @@ def guide_matches(guide, terms, now=None, index=None):
     return hits
 
 
+# ---------------------------------------------------------------- matches in the guide
+_REPLAY_RE = re.compile(r"(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|"
+                        r"\(r\)|\bre-?air|recorded|best of|goals)", re.I)
+_LIVE_RE = re.compile(r"^\s*(?:\(?\s*(?:live|مباشر|بث مباشر|ᴸᴵⱽᴱ)\s*\)?\s*[:|\-–—]?\s*)+|"
+                      r"\s*[\(\[]\s*(?:live|مباشر|hd|fhd|4k)\s*[\)\]]\s*$", re.I)
+_STRONG_SEP = re.compile(r"\s+(?:vs\.?|v\.?|x|×|ضد)\s+", re.I)
+_WEAK_SEP = re.compile(r"\s+[-–—]\s+")
+_CUT_RE = re.compile(r"\s+[-–—|]\s+|\s*[\(\[]|\s*[:|]\s*")
+_NOT_TEAM = re.compile(r"(دوري|كأس|بطولة|استوديو|ستوديو|تحليل|برنامج|أخبار|نشرة|موجز|league|cup|studio|"
+                       r"show|news|magazine|preview|review|round|week|jornada|journée)", re.I)
+
+
+def _side(t, keep_end):
+    """'Premier League - Arsenal' -> 'Arsenal' (keep_end) / 'Chelsea (HD)' -> 'Chelsea'."""
+    parts = [x for x in _CUT_RE.split(t) if x and x.strip()]
+    if not parts:
+        return ""
+    t = (parts[-1] if keep_end else parts[0]).strip(" .-–—:|")
+    return t if 2 <= len(t) <= 40 and len(t.split()) <= 5 and not t.isdigit() else ""
+
+
+def match_parts(title):
+    """'دوري روشن: الهلال × النصر (مباشر)' -> ('الهلال', 'النصر', 'دوري روشن', strong).
+    None when the title is not a live match between two sides. `strong` is False for the
+    ambiguous 'A - B' form, which the caller should trust only on sports channels."""
+    if not title or len(title) > 160 or _REPLAY_RE.search(title):
+        return None
+    t = _LIVE_RE.sub("", title).strip()
+    t = _LIVE_RE.sub("", t).strip()
+    m = _STRONG_SEP.search(t)
+    strong = m is not None
+    if not strong:
+        ms = list(_WEAK_SEP.finditer(t))
+        if len(ms) != 1:
+            return None
+        m = ms[0]
+    left, right = t[:m.start()], t[m.end():]
+    a, b = _side(left, True), _side(right, False)
+    if not a or not b or search_norm(a) == search_norm(b):
+        return None
+    if not strong and (_NOT_TEAM.search(a) or _NOT_TEAM.search(b) or len(a.split()) > 3 or len(b.split()) > 3):
+        return None
+    # what is left around the two names is usually the competition
+    comp = ""
+    i = left.rfind(a)
+    rest = (left[:i] if i > 0 else "").strip(" .-–—:|")
+    j = right.find(b)
+    after = right[j + len(b):].strip(" .-–—:|()[]") if j >= 0 else ""
+    for c in (rest, after):
+        c = _LIVE_RE.sub("", c).strip(" .-–—:|()[]")
+        if 2 <= len(c) <= 50 and not c.isdigit():
+            comp = c
+            break
+    return a, b, comp, strong
+
+
+def match_index(index):
+    """{title: match_parts(title)} for the titles that look like matches (from guide_index's keys)."""
+    out = {}
+    for t in index:
+        m = match_parts(t)
+        if m:
+            out[t] = m
+    return out
+
+
 def follow_terms(text):
     """'الهلال / Al Hilal، Hilal' -> ['الهلال', 'Al Hilal', 'Hilal']"""
     return [t.strip() for t in re.split(r"[/|،,]+", text or "") if t.strip()][:8]

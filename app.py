@@ -915,6 +915,10 @@ def make_list(delegate, grid=False):
 
 
 # ------------------------------------------------------------------ player
+SPORT_RE = re.compile(r"sport|رياض|bein|\bssc\b|ملاعب|كور[ةه]|koora|thmanyah|ثماني[ةه]|alkass|الكأس|dazn|espn|"
+                      r"arena|football|كرة|\bmatch\b|starz.?play", re.I)
+
+
 def channel_hue(name):
     """A stable colour per channel, for cards that have no picture yet."""
     return int(hashlib.md5((name or "").encode("utf-8")).hexdigest()[:4], 16) % 360
@@ -3219,7 +3223,7 @@ class Toggle(QPushButton):
 
 
 class AiringRow(QFrame):
-    def __init__(self, page, ch_item, e, epg_id):
+    def __init__(self, page, ch_item, e, epg_id, game=None):
         super().__init__()
         self.setObjectName("airing")
         win = page.win
@@ -3250,10 +3254,21 @@ class AiringRow(QFrame):
         lay.addWidget(bar)
         mid = QVBoxLayout()
         mid.setSpacing(0)
-        mid.addWidget(label(iso(title), "h3", elide=True))
-        q = win.quality_pills(ch_item)
-        chl = iso(core.clean_name(ch_item.name)) + (f"  ·  {q[-1][0]}" if q else "")
-        mid.addWidget(label(chl, "muted", elide=True))
+        q = [x[0] for x in win.quality_pills(ch_item) if not x[0].startswith("×")]   # a copy count reads like «×» here
+        chl = iso(core.clean_name(ch_item.name)) + (f"  ·  {q[0]}" if q else "")
+        if game:
+            mid.addWidget(label(f"{iso(game['a'])}   ×   {iso(game['b'])}", "h3", elide=True))
+            more = len(game["rows"]) - 1
+            bits = [iso(game["comp"])] if game["comp"] else []
+            bits.append(chl + ("" if not more else "  ·  وقناة ثانية" if more == 1 else "  ·  وقناتين ثانيتين" if more == 2
+                               else f"  ·  و{more} {'قنوات' if more <= 10 else 'قناة'} ثانية"))
+            sub = label("  ·  ".join(bits), "muted", elide=True)
+            if more:
+                sub.setToolTip("على: " + "، ".join(core.clean_name(r[0].name) for r in game["rows"]))
+            mid.addWidget(sub)
+        else:
+            mid.addWidget(label(iso(title), "h3", elide=True))
+            mid.addWidget(label(chl, "muted", elide=True))
         lay.addLayout(mid, 1)
         if live:
             b = QPushButton("  شاهد الآن")
@@ -3272,6 +3287,27 @@ class AiringRow(QFrame):
             self.t_auto.toggled.connect(lambda on: self._set(win, ch_item, e, on or self.t_alert.isChecked(), on))
             lay.addWidget(self.t_alert)
             lay.addWidget(self.t_auto)
+        if game:
+            b = ghost("more", "تابِع فريق، أو شاهد على قناة ثانية", 18)
+            b.setAccessibleName(f"خيارات {game['a']} ضد {game['b']}")
+            b.clicked.connect(lambda: self._menu(b, win, game, live))
+            lay.addWidget(b)
+
+    def _menu(self, btn, win, game, live):
+        m = QMenu(self)
+        for team in (game["a"], game["b"]):
+            if win.find_follow(team):
+                a = m.addAction(f"تتابع {team}")
+                a.setEnabled(False)
+            else:
+                m.addAction(icon("plus", TXT, size=16), f"تابِع {team}",
+                            lambda t=team: win.add_follow(t))
+        if live and len(game["rows"]) > 1:
+            m.addSeparator()
+            for it, _e, _eid in game["rows"]:
+                m.addAction(icon("play", TXT, size=14), "شاهد على " + core.clean_name(it.name),
+                            lambda it=it: win.watch(it))
+        m.exec(btn.mapToGlobal(QPoint(0, btn.height())))
 
     def _set(self, win, ch_item, e, alert, auto):
         win.set_reminder(self.rid, ch_item, e, alert, auto)
@@ -3300,8 +3336,9 @@ class FollowPage(QWidget):
         ml.setContentsMargins(26, 22, 26, 18)
         ml.setSpacing(12)
         ml.addWidget(label("تابِع", "h1"))
-        ml.addWidget(label("اكتب اسم فريق أو برنامج. نبحث في دليل البرامج لكل قنواتك ونجمع لك كل موعد قادم. "
-                           "تقدر تكتب أكثر من اسم بينها / مثل: الهلال / Al Hilal", "muted", wrap=True))
+        ml.addWidget(label("تحت مباريات اليوم وبكرة على قنواتك. وإذا تبي فريق أو برنامج معيّن اكتبه، "
+                           "ونجمع لك كل موعد قادم له. تقدر تكتب أكثر من اسم بينها / مثل: الهلال / Al Hilal",
+                           "muted", wrap=True))
         row = QHBoxLayout()
         row.setSpacing(10)
         self.query = QLineEdit()
@@ -3413,7 +3450,10 @@ class FollowPage(QWidget):
             if it.widget():
                 it.widget().deleteLater()
         terms = self.terms()
-        hits = self.win.guide_hits(terms) if terms else []
+        if not terms:
+            self.show_games()
+            return
+        hits = self.win.guide_hits(terms)
         self.b_all.setVisible(bool(hits))
         follow = self.win.find_follow(self.query.text())
         self.b_all.setText("تنبيه كل موعد: مفعّل" if follow and follow.get("all") else "نبّهني بكل موعد")
@@ -3439,6 +3479,38 @@ class FollowPage(QWidget):
         elif len(hits) > self.MAX_ROWS:
             more = label(f"وفيه {len(hits) - self.MAX_ROWS} موعد ثاني أبعد. خصّص البحث أكثر لو تبيها.", "dim")
             self.rows.insertWidget(self.rows.count() - 1, more)
+
+    def _day_head(self, text):
+        h = label(text, "dim")
+        h.setStyleSheet("font-weight: 600; padding-top: 6px;")
+        self.rows.insertWidget(self.rows.count() - 1, h)
+
+    def show_games(self):
+        """Nothing typed: the day's matches on your channels, straight from the guide."""
+        self.b_all.setVisible(False)
+        self.b_follow.setEnabled(False)
+        games = self.win.todays_games()
+        days = {}
+        for g in games:
+            days.setdefault(day_label(g["start"]), []).append(g)
+        n = 0
+        for d, lst in days.items():
+            k = len(lst)
+            self._day_head(f"مباريات {d}  ·  {k} {'مباراة' if k == 1 or k > 10 else 'مباريات'}")
+            for g in lst[:self.MAX_ROWS - n]:
+                it, e, eid = g["rows"][0]
+                self.rows.insertWidget(self.rows.count() - 1, AiringRow(self, it, e, eid, game=g))
+                n += 1
+            if n >= self.MAX_ROWS:
+                break
+        self.scroll.setVisible(n > 0)
+        self.empty.setVisible(n == 0)
+        if n == 0:
+            w = self.win
+            self.empty.setText("ننتظر دليل البرامج…" if w.guide_loading
+                               else "ما لقينا مباريات في دليل البرامج لليوم وبكرة.\n"
+                                    "اكتب اسم فريق فوق عشان تبحث في كل البرامج." if w.guide
+                               else "اكتب اسم فريق أو برنامج تبي تتابعه")
 
     def refresh_follows(self):
         while self.follow_box.count():
@@ -4023,6 +4095,7 @@ class MainWindow(QMainWindow):
         self._num_buf = ""
         self._last_cursor = QPoint()
         self.guide, self.guide_map, self.guide_index = {}, {}, {}   # full programme guide, for «تابِع»
+        self.guide_games = {}                                         # guide titles that read as «A × B»
         self.guide_at, self.guide_loading, self.guide_error = 0, False, ""
         self.reminders = {k: v for k, v in (self.settings.get("reminders") or {}).items()
                           if isinstance(v, dict) and v.get("stop", 0) > time.time()}
@@ -4235,6 +4308,7 @@ class MainWindow(QMainWindow):
         self.data.clear()
         self.epg.clear()
         self.guide, self.guide_map, self.guide_index, self.guide_at, self.guide_error = {}, {}, {}, 0, ""
+        self.guide_games = {}
         saved = {k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")}
         saved["name"] = account_name(saved)
         accs = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(saved)]
@@ -4571,7 +4645,8 @@ class MainWindow(QMainWindow):
         client = self.client
         def work():
             g = client.guide(set(gmap))
-            return g, core.guide_index(g)
+            idx = core.guide_index(g)
+            return g, idx, core.match_index(idx)
         run_async(work, lambda res, err: self._guide_loaded(client, gmap, res, err))
 
     def _guide_loaded(self, client, gmap, res, err):
@@ -4581,7 +4656,7 @@ class MainWindow(QMainWindow):
         if err:
             self.guide_error = core.human_error(err)
         else:
-            self.guide, self.guide_index = res
+            self.guide, self.guide_index, self.guide_games = res
             self.guide_map, self.guide_at = gmap, time.time()
             self.settings["guide_at"] = self.guide_at
             for f in self.settings.get("follows") or ():
@@ -4608,6 +4683,54 @@ class MainWindow(QMainWindow):
                 seen.add(k)
                 uniq.append((it, e, eid))
         return uniq
+
+    def todays_games(self, days=2):
+        """Matches in the guide from now to the end of tomorrow: one entry per match, however
+        many of your channels carry it. [{a, b, comp, start, stop, rows: [(item, e, epg id)]}]"""
+        if not self.guide_games:
+            return []
+        now = time.time()
+        ck = (id(self.guide_games), days, int(now // 60))
+        if getattr(self, "_games_cache", (None,))[0] == ck:
+            return self._games_cache[1]
+        end = datetime.datetime.combine(datetime.date.today() + datetime.timedelta(days=days),
+                                        datetime.time()).timestamp()
+        games, sport = self.guide_games, {}
+        found = []
+        for eid, lst in self.guide.items():
+            it = self.guide_map.get(eid)
+            if it is None:
+                continue
+            for e in lst:
+                if e[0] >= end:
+                    break
+                m = games.get(e[2])
+                if m is None or e[1] <= now or e[1] - e[0] > 5 * 3600:
+                    continue
+                if not m[3]:                               # «A - B» counts only on a sports channel
+                    s = sport.get(it.key)
+                    if s is None:
+                        s = sport[it.key] = bool(SPORT_RE.search(f"{it.cat} {it.name}"))
+                    if not s:
+                        continue
+                found.append((e[0], it, e, eid, m))
+        found.sort(key=lambda f: (f[0], f[1].num, f[1].name))
+        out, open_, keys = [], {}, {}
+        for start, it, e, eid, m in found:
+            k = keys.get(m)
+            if k is None:
+                k = keys[m] = tuple(sorted((core.search_norm(m[0]), core.search_norm(m[1]))))
+            g = open_.get(k)
+            if g is None or start - g["start"] > 1800:     # the same pairing hours later is another match
+                g = open_[k] = {"a": m[0], "b": m[1], "comp": m[2], "start": start, "stop": e[1], "rows": [], "keys": set()}
+                out.append(g)
+            if it.key not in g["keys"]:
+                g["keys"].add(it.key)
+                g["rows"].append((it, e, eid))
+                g["comp"] = g["comp"] or m[2]
+        out.sort(key=lambda g: g["start"])
+        self._games_cache = (ck, out)
+        return out
 
     def find_follow(self, text):
         n = core.search_norm(text)

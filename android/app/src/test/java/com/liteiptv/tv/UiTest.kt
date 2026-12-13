@@ -156,6 +156,7 @@ class UiTest {
         shot("03_live_playing")
         key(KeyEvent.KEYCODE_MENU)
         pump(400)
+        println("after fav focus: " + focusedText() + " / " + a.focused()?.javaClass?.simpleName)
         shot("04_fav_toast")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         pump(1200)
@@ -205,6 +206,15 @@ class UiTest {
         key(KeyEvent.KEYCODE_BACK); pump(400)
         key(KeyEvent.KEYCODE_BACK); pump(600)
         println("after schedule: " + a.top?.javaClass?.simpleName + " playing " + a.current?.name)
+        // the carousel: OK in full screen, left is the next channel, OK plays it
+        val before = a.current!!.key
+        key(KeyEvent.KEYCODE_DPAD_CENTER); pump(500)
+        shot("06f_carousel")
+        key(KeyEvent.KEYCODE_DPAD_LEFT, 2); pump(800)
+        shot("06g_carousel_moved")
+        key(KeyEvent.KEYCODE_DPAD_CENTER); pump(600)
+        println("carousel picked: " + a.current?.name)
+        assertTrue("carousel changed channel", a.current!!.key != before && a.top is PlayerScreen)
         key(KeyEvent.KEYCODE_BACK)
         pump(800)
         println("back on: " + a.top?.javaClass?.simpleName + " focus " + focusedText())

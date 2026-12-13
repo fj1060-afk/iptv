@@ -445,13 +445,32 @@ def merge_variants(items, measured=None):
     return out
 
 
+def snap_fps(f, src=0):
+    """Measured rates wobble (49.4, 24.5): snap to the stream's own rate, or twice it after
+    deinterlacing, else to the nearest standard rate."""
+    if src > 0:
+        for c in (src, src * 2):
+            if abs(f - c) <= c * 0.1:
+                return round(c)
+    std = min((24, 25, 30, 50, 60, 100, 120), key=lambda c: abs(f - c))
+    return std if abs(f - std) <= std * 0.06 else round(f)
+
+
+def measured_q(value):
+    """Stored measurement -> (height, fps). Older versions stored the height alone."""
+    if isinstance(value, (list, tuple)) and value:
+        return num(value[0]), num(value[1]) if len(value) > 1 else 0
+    return num(value), 0
+
+
 def sort_variants(vs, measured=None):
+    """Best copy first: real height (or the claimed one until measured), then real frame rate."""
     measured = measured or {}
 
     def score(v):
         claimed = claimed_of(v)
-        real = measured.get(v.key, 0)
-        return (real or claimed, claimed)
+        h, fps = measured_q(measured.get(v.key))
+        return (h or claimed, fps, claimed)
     return sorted(vs, key=score, reverse=True)
 
 

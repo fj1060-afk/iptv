@@ -9,7 +9,7 @@ import os
 import sys
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 # ---- لو مكتبة VLC مرفقة مع البرنامج (النسخة المستقلة) نستخدمها ----
 _HERE = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
@@ -452,6 +452,11 @@ class DarkDialog(QDialog):
     def showEvent(self, e):
         dark_frame(self)
         super().showEvent(e)
+
+
+def qtag(h, fps=0):
+    """Compact quality tag: 1080p, or 1080p50 when the stream really moves at 48+ frames."""
+    return f"{h}p{fps}" if fps >= 48 else f"{h}p"
 
 
 def no_results(q, sp=None):
@@ -928,6 +933,19 @@ class VideoWidget(QFrame):
 _VLC = {"inst": None, "error": ""}
 
 
+def vlc_options(settings):
+    """libVLC start options. Video options must go here: per-channel (media) options don't reach the
+    video output (measured: ":deinterlace-mode" on a media had no effect, on the instance it did)."""
+    opts = ["--no-video-title-show", "--quiet", "--http-reconnect", f"--http-user-agent={core.USER_AGENT}"]
+    if settings.get("deinterlace", True):
+        # interlaced channels (1080i/576i, common for sports) carry 50 motions a second; the default
+        # turns them into 25 frames, yadif2x into 50. Progressive channels are left alone (-1 = auto).
+        opts += ["--deinterlace=-1", "--deinterlace-mode=yadif2x"]
+    if settings.get("upscale") and sys.platform.startswith("win"):
+        opts.append("--d3d11-upscale-mode=super")
+    return opts
+
+
 def vlc_instance():
     """One libVLC instance shared by every player (main + multi-view)."""
     if _VLC["inst"] is None and not _VLC["error"]:
@@ -935,8 +953,11 @@ def vlc_instance():
             _VLC["error"] = "مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org"
         else:
             try:
-                _VLC["inst"] = vlc.Instance(["--no-video-title-show", "--quiet", "--http-reconnect",
-                                             f"--http-user-agent={core.USER_AGENT}"])
+                _VLC["opts"] = vlc_options(core.load_settings())
+                _VLC["inst"] = vlc.Instance(_VLC["opts"])
+                if _VLC["inst"] is None:          # an older VLC that doesn't know an option: start plain
+                    _VLC["opts"] = vlc_options({"deinterlace": False})
+                    _VLC["inst"] = vlc.Instance(_VLC["opts"])
                 if _VLC["inst"] is None:
                     raise RuntimeError("libVLC")
             except Exception as e:  # noqa: BLE001
@@ -995,6 +1016,7 @@ class Player(QObject):
             return
         if not core.safe_stream_url(url):     # never let a server-provided link open local files or shares
             return
+        self._frames = deque(maxlen=12)       # (time, shown, dropped) samples for the frame-rate window
         m = self.inst.media_new(url)
         m.add_option(f":network-caching={buffer_ms}")
         m.add_option(":adaptive-logic=highest")   # HLS with several qualities: always take the best one
@@ -1069,7 +1091,7 @@ class Player(QObject):
 
     def video_info(self):
         """Real resolution / bitrate of what is playing now."""
-        info = {"w": 0, "h": 0, "fps": 0.0, "kbps": 0}
+        info = {"w": 0, "h": 0, "fps": 0.0, "kbps": 0, "out_fps": 0.0, "src_fps": 0.0, "drop": 0.0}
         if not self.ok:
             return info
         try:
@@ -1079,11 +1101,25 @@ class Player(QObject):
         except Exception:  # noqa: BLE001 - no video output yet
             pass
         try:
-            info["fps"] = float(self.mp.get_fps() or 0)
+            info["src_fps"] = info["fps"] = float(self.mp.get_fps() or 0)
             media = self.mp.get_media()
             st = vlc.MediaStats()
             if media is not None and media.get_stats(st):
                 info["kbps"] = int(max(st.demux_bitrate, st.input_bitrate) * 8000)
+                # frames per second really sent to the screen (after deinterlacing: 1080i -> 50),
+                # and the share the computer had to drop to keep up
+                now = time.monotonic()
+                fr = getattr(self, "_frames", None)
+                if fr is not None:
+                    fr.append((now, st.displayed_pictures, st.lost_pictures))
+                    t0, s0, l0 = fr[0]
+                    if now - t0 >= 1.5:
+                        shown, lost = st.displayed_pictures - s0, st.lost_pictures - l0
+                        if shown >= 0 and lost >= 0 and shown + lost > 0:
+                            info["out_fps"] = shown / (now - t0)
+                            info["drop"] = lost / (shown + lost)
+                            stream = (shown + lost) / (now - t0)    # what the stream delivers, drops included
+                            info["fps"] = core.snap_fps(stream, info["src_fps"])
         except Exception:  # noqa: BLE001
             pass
         return info
@@ -2679,11 +2715,19 @@ class AccountPage(QWidget):
         self.cb_mcat.setChecked(win.settings.get("merge_cats", True))
         self.cb_mcat.toggled.connect(self._merge_cats)
         c2.addWidget(self.cb_mcat)
+        self.cb_deint = QCheckBox("حركة أنعم للقنوات المتداخلة 1080i — 50 فريم بدل 25 (مستحسن للرياضة)")
+        self.cb_deint.setChecked(win.settings.get("deinterlace", True))
+        self.cb_deint.toggled.connect(lambda on: self._restart_opt("deinterlace", on))
+        c2.addWidget(self.cb_deint)
         self.cb_up = QCheckBox("تحسين الصورة بكرت الشاشة — Super Resolution (تجريبي: NVIDIA RTX و Intel)")
         self.cb_up.setChecked(win.settings.get("upscale", False))
         self.cb_up.toggled.connect(self._upscale)
         c2.addWidget(self.cb_up)
         c2.addWidget(label("ملاحظة: التحسين يخلي الصورة أنعم بس ما يحوّل 480 إلى 1080 حقيقي.", "dim"))
+        self.restart_note = label("يطبّق التغيير بعد ما تقفل البرنامج وتفتحه.", "dim")
+        self.restart_note.setStyleSheet(f"color:{ACC};")
+        self.restart_note.hide()
+        c2.addWidget(self.restart_note)
         c2.addWidget(label("الاختصارات", "h3"))
         keys = [("F11 / دبل كلك", "ملء الشاشة"), ("Esc", "رجوع"), ("↑ ↓  أو  Page Up/Down", "تغيير القناة"),
                 ("أرقام", "الانتقال لرقم القناة"), ("Backspace", "القناة السابقة"), ("R", "تسجيل القناة"),
@@ -2733,8 +2777,12 @@ class AccountPage(QWidget):
         self.win.rebuild_live()
 
     def _upscale(self, on):
-        self.win.settings["upscale"] = bool(on)
+        self._restart_opt("upscale", on)
+
+    def _restart_opt(self, key, on):
+        self.win.settings[key] = bool(on)
         self.win.save()
+        self.restart_note.setVisible(vlc_options(self.win.settings) != _VLC.get("opts"))
 
     def refresh_accounts(self):
         def clear(lay):
@@ -3293,8 +3341,6 @@ class MainWindow(QMainWindow):
 
     def play_opts(self):
         opts = []
-        if self.settings.get("upscale") and sys.platform.startswith("win"):
-            opts.append(":d3d11-upscale-mode=super")
         return opts
 
     def quality_pills(self, it):
@@ -3302,11 +3348,11 @@ class MainWindow(QMainWindow):
         out = []
         vs = it.extra.get("variants") or [it]
         best = core.sort_variants(vs, self.quality)[0] if len(vs) > 1 else it
-        real = self.quality.get(best.key, 0)
+        real, fps = core.measured_q(self.quality.get(best.key))
         claimed = core.claimed_of(best)
         if real:
             bad = claimed and real < claimed * 0.8
-            out.append((f"{real}p", ACC if bad else BLUE, "#2e1d17" if bad else "#15232f"))
+            out.append((qtag(real, fps), ACC if bad else BLUE, "#2e1d17" if bad else "#15232f"))
         elif claimed:
             out.append((core.quality_label(claimed), MUTED, SURF2))
         if len(vs) > 1:
@@ -3330,7 +3376,13 @@ class MainWindow(QMainWindow):
         if q:
             rows += [("الجودة الفعلية", f"{q['h']}p" + ("   ⚠ أقل من المعلن" if q["bad"] else "   ✓")),
                      ("الدقة", f"{q['w']}×{q['h']}")]
-            if q["fps"]:
+            if q["out_fps"]:
+                src = q["src_fps"]
+                note = f"   (البث {src:.0f} متداخل، مفكوك لـ {q['fps']:.0f})" if src and q["fps"] >= src * 1.8 else ""
+                rows.append(("معدل الإطارات", f"{q['fps']:.0f} FPS{note}"))
+                rows.append(("فريمات ضايعة", f"{q['drop'] * 100:.1f}%" +
+                             ("   ⚠ الجهاز ما يلحق" if q["drop"] > 0.05 else "   ✓")))
+            elif q["fps"]:
                 rows.append(("معدل الإطارات", f"{q['fps']:.0f} FPS"))
             if q["kbps"]:
                 rows.append(("معدل البث", f"{q['kbps'] / 1000:.1f} Mbps"))
@@ -3363,13 +3415,13 @@ class MainWindow(QMainWindow):
             if i == room and len(ordered) > room + 1:
                 target = menu.addMenu(f"نسخ أخرى ({len(ordered) - room})")
             claimed = core.claimed_of(v)
-            real = self.quality.get(v.key)
+            real, rfps = core.measured_q(self.quality.get(v.key))
             tag = core.variant_label(v)
             nm = core.clean_name(v.name)
             nm = nm if len(nm) <= 40 else nm[:39] + "…"
             txt = f"\u200f{tag or core.quality_label(claimed) or 'نسخة'}   ·   {iso(nm)}"
             if real:
-                txt += f"   —   الحقيقي {real}p" + ("  ⚠" if claimed and real < claimed * 0.8 else "  ✓")
+                txt += f"   —   الحقيقي {qtag(real, rfps)}" + ("  ⚠" if claimed and real < claimed * 0.8 else "  ✓")
             if self.variant is not None and v.key == self.variant.key:
                 txt += "   ●  يشتغل الآن"
             act = QAction(txt, menu, checkable=True)
@@ -3399,17 +3451,26 @@ class MainWindow(QMainWindow):
         claimed = core.claimed_of(self.variant)
         bad = bool(claimed and q["h"] < claimed * 0.8)
         self.last_q = dict(q, claimed=claimed, bad=bad)
+        fps = int(q["fps"]) if q["out_fps"] else 0          # only once the frame window is filled
+        tag = qtag(q["h"], fps)
         rate = f" · {q['kbps'] / 1000:.1f} Mb" if q["kbps"] else ""
+        fps_txt = f" · {fps} فريم" if fps else ""
+        drops = (f"\n⚠ الجهاز يتخطى {q['drop'] * 100:.0f}% من الفريمات عشان يلحق — "
+                 "سكّر البرامج الثقيلة، أو خفف الجودة") if q["drop"] > 0.05 else ""
         if bad:
-            self.live.controls.set_quality(f"{q['h']}p", f"{q['h']}p · أقل من المعلن", "bad",
-                                           f"مكتوب {core.quality_label(claimed)} والبث الحقيقي {q['h']}p")
+            self.live.controls.set_quality(tag, f"{tag} · أقل من المعلن", "bad",
+                                           f"مكتوب {core.quality_label(claimed)} والبث الحقيقي {q['h']}p{drops}")
         else:
-            self.live.controls.set_quality(f"{q['h']}p", f"{q['h']}p{rate}", "ok", "الجودة الحقيقية للبث")
+            self.live.controls.set_quality(tag, f"{q['h']}p{fps_txt}{rate}", "ok", f"الجودة الحقيقية للبث{drops}")
         self._q_seen += 1
-        if self._q_seen == 4 and self.quality.get(self.variant.key) != q["h"]:   # stable for ~2 s: remember
-            self.quality[self.variant.key] = q["h"]
-            self.save()
-            self.live.view.viewport().update()
+        # remember per copy: height once stable (~2 s), frame rate once its window is full
+        if self._q_seen in (4, 14):
+            old = core.measured_q(self.quality.get(self.variant.key))
+            new = (q["h"], fps or old[1])
+            if new != old:
+                self.quality[self.variant.key] = list(new)
+                self.save()
+                self.live.view.viewport().update()
 
     # -------------------------------------------------- navigation
     def show_section(self, key, load=True):

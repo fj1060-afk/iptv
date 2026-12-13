@@ -1,0 +1,229 @@
+package com.liteiptv.tv
+
+import android.util.Xml
+import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.zip.GZIPInputStream
+
+/** A match found in the guide: one entry however many channels carry it. */
+class Game(val a: String, val b: String, var comp: String, val start: Long, val stop: Long) {
+    val rows = ArrayList<Pair<Item, Prog>>()
+    val title get() = "$a × $b"
+}
+
+/**
+ * The provider's full guide (XMLTV), kept small: the channels you have, programmes that have not
+ * ended and start within two days. Port of the desktop's parse_guide / match_parts / todays_games.
+ */
+object Guide {
+    const val MAX_PROGRAMMES = 120_000
+    const val PER_CHANNEL = 120
+    private const val MAX_BYTES = 300L shl 20
+
+    @Volatile var progs: Map<String, List<Prog>> = emptyMap(); private set
+    @Volatile var loadedAt = 0L; private set
+    private var titles: Map<String, String> = emptyMap()      // title -> its search form
+    private var games: Map<String, Parts> = emptyMap()
+
+    fun clear() { progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0 }
+
+    fun load(url: String, ids: Set<String>) {
+        val c = Net.open(url, 120)
+        try {
+            var inp: InputStream = BufferedInputStream(CappedStream(c.inputStream, MAX_BYTES), 1 shl 16)
+            inp.mark(2)
+            val gz = inp.read() == 0x1f && inp.read() == 0x8b
+            inp.reset()
+            if (gz) inp = BufferedInputStream(CappedStream(GZIPInputStream(inp, 1 shl 16), MAX_BYTES * 4), 1 shl 16)
+            val p = parse(inp, ids)
+            val t = HashMap<String, String>()
+            val g = HashMap<String, Parts>()
+            for (lst in p.values) for (e in lst) if (e.title !in t) {
+                t[e.title] = Names.norm(e.title)
+                match(e.title)?.let { g[e.title] = it }
+            }
+            titles = t; games = g; progs = p
+            loadedAt = System.currentTimeMillis()
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun parse(inp: InputStream, ids: Set<String>, days: Int = 2, now: Long = System.currentTimeMillis() / 1000): Map<String, List<Prog>> {
+        val end = now + days * 86400L
+        val out = HashMap<String, MutableList<Prog>>()
+        val shared = HashMap<String, String>()
+        var kept = 0
+        val x = Xml.newPullParser()
+        x.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        x.setInput(inp, null)
+        var ch = ""; var start = 0L; var stop = 0L; var inTitle = false; var title: String? = null; var want = false
+        try {
+            var ev = x.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                when (ev) {
+                    XmlPullParser.START_TAG -> when (x.name) {
+                        "programme" -> {
+                            ch = x.getAttributeValue(null, "channel") ?: ""
+                            want = ch in ids && kept < MAX_PROGRAMMES && (out[ch]?.size ?: 0) < PER_CHANNEL
+                            if (want) {
+                                start = time(x.getAttributeValue(null, "start")); stop = time(x.getAttributeValue(null, "stop"))
+                                want = start > 0 && stop > now && start < end && start < stop && stop <= start + 2 * 86400
+                            }
+                            title = null
+                        }
+                        "title" -> inTitle = want && title == null
+                    }
+                    XmlPullParser.TEXT -> if (inTitle) title = x.text
+                    XmlPullParser.END_TAG -> when (x.name) {
+                        "title" -> inTitle = false
+                        "programme" -> {
+                            val t = title?.trim()?.take(300)
+                            if (want && !t.isNullOrEmpty()) {
+                                val s = shared.getOrPut(t) { t }
+                                out.getOrPut(ch) { ArrayList() }.add(Prog(s, "", start, stop))
+                                kept++
+                            }
+                            want = false
+                        }
+                    }
+                }
+                ev = x.next()
+            }
+        } catch (e: Exception) {
+            // a file cut off at the end still gives everything before the break
+            if (out.isEmpty()) throw IllegalStateException("دليل البرامج من المزوّد غير مفهوم")
+        }
+        for (l in out.values) l.sortBy { it.start }
+        return out
+    }
+
+    private val XT = Regex("^\\s*(\\d{4})(\\d\\d)(\\d\\d)(\\d\\d)(\\d\\d)(\\d\\d)?\\s*([+-]\\d{4})?")
+
+    /** "20261213200000 +0300" -> epoch seconds, or 0. */
+    fun time(v: String?): Long {
+        val m = XT.find(v ?: "") ?: return 0
+        val g = m.groupValues
+        val c = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear(); set(g[1].toInt(), g[2].toInt() - 1, g[3].toInt(), g[4].toInt(), g[5].toInt(), g[6].ifEmpty { "0" }.toInt())
+        }
+        var t = c.timeInMillis / 1000
+        val tz = g[7]
+        if (tz.isNotEmpty()) {
+            val off = (tz.substring(1, 3).toInt() * 60 + tz.substring(3, 5).toInt()) * 60
+            t -= if (tz[0] == '+') off else -off
+        }
+        return if (t in 946684800L until 4102444800L) t else 0
+    }
+
+    // ------------------------------------------------------------------ matches
+    class Parts(val a: String, val b: String, val comp: String, val strong: Boolean)
+
+    private val REPLAY = Regex("(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|\\(r\\)|\\bre-?air|recorded|best of|goals)", RegexOption.IGNORE_CASE)
+    private val LIVE = Regex("^\\s*(?:\\(?\\s*(?:live|مباشر|بث مباشر|ᴸᴵⱽᴱ)\\s*\\)?\\s*[:|\\-–—]?\\s*)+|\\s*[(\\[]\\s*(?:live|مباشر|hd|fhd|4k)\\s*[)\\]]\\s*$", RegexOption.IGNORE_CASE)
+    private val STRONG = Regex("\\s+(?:vs\\.?|v\\.?|x|×|ضد)\\s+", RegexOption.IGNORE_CASE)
+    private val WEAK = Regex("\\s+[-–—]\\s+")
+    private val CUT = Regex("\\s+[-–—|]\\s+|\\s*[(\\[]|\\s*[:|]\\s*")
+    private val NOT_TEAM = Regex("(دوري|كأس|بطولة|استوديو|ستوديو|تحليل|برنامج|أخبار|نشرة|موجز|league|cup|studio|show|news|magazine|preview|review|round|week|jornada|journée)", RegexOption.IGNORE_CASE)
+    val SPORT = Regex("sport|رياض|bein|\\bssc\\b|ملاعب|كور[ةه]|koora|thmanyah|ثماني[ةه]|alkass|الكأس|dazn|espn|arena|football|كرة|\\bmatch\\b|starz.?play", RegexOption.IGNORE_CASE)
+    private const val TRIM = " .-–—:|"
+
+    private fun side(t: String, keepEnd: Boolean): String {
+        val parts = CUT.split(t).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return ""
+        val s = (if (keepEnd) parts.last() else parts.first()).trim().trim { it in TRIM }
+        return if (s.length in 2..40 && s.split(Regex("\\s+")).size <= 5 && !s.all { it.isDigit() }) s else ""
+    }
+
+    /** "دوري روشن: الهلال × النصر (مباشر)" -> الهلال, النصر, دوري روشن. Null when not a live match. */
+    fun match(title: String): Parts? {
+        if (title.isEmpty() || title.length > 160 || REPLAY.containsMatchIn(title)) return null
+        val t = LIVE.replace(LIVE.replace(title, "").trim(), "").trim()
+        var m = STRONG.find(t)
+        val strong = m != null
+        if (m == null) {
+            val ms = WEAK.findAll(t).toList()
+            if (ms.size != 1) return null
+            m = ms[0]
+        }
+        val left = t.substring(0, m.range.first); val right = t.substring(m.range.last + 1)
+        val a = side(left, true); val b = side(right, false)
+        if (a.isEmpty() || b.isEmpty() || Names.norm(a) == Names.norm(b)) return null
+        if (!strong && (NOT_TEAM.containsMatchIn(a) || NOT_TEAM.containsMatchIn(b) || a.split(" ").size > 3 || b.split(" ").size > 3)) return null
+        val i = left.lastIndexOf(a)
+        val rest = (if (i > 0) left.substring(0, i) else "").trim { it in TRIM || it.isWhitespace() }
+        val j = right.indexOf(b)
+        val after = if (j >= 0) right.substring(j + b.length).trim { it in "$TRIM()[]" || it.isWhitespace() } else ""
+        var comp = ""
+        for (c0 in listOf(rest, after)) {
+            val c = LIVE.replace(c0, "").trim { it in "$TRIM()[]" || it.isWhitespace() }
+            if (c.length in 2..50 && !c.all { it.isDigit() }) { comp = c; break }
+        }
+        return Parts(a, b, comp, strong)
+    }
+
+    /** Channels by guide id; a merged channel answers for every copy's id. */
+    fun channels(live: List<Item>): Map<String, Item> {
+        val m = HashMap<String, Item>()
+        for (it in live) {
+            if (it.epg.isNotEmpty()) m.putIfAbsent(it.epg, it)
+            for (v in it.variants) if (v.epg.isNotEmpty()) m.putIfAbsent(v.epg, it)
+        }
+        return m
+    }
+
+    /** Matches from now to the end of tomorrow, one per pairing and kick-off. */
+    fun games(live: List<Item>, now: Long = System.currentTimeMillis() / 1000): List<Game> {
+        val chans = channels(live)
+        val end = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, 2); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
+        }.timeInMillis / 1000
+        val sport = HashMap<String, Boolean>()
+        val found = ArrayList<Triple<Item, Prog, Parts>>()
+        for ((id, lst) in progs) {
+            val it = chans[id] ?: continue
+            for (e in lst) {
+                if (e.start >= end) break
+                val m = games[e.title] ?: continue
+                if (e.stop <= now || e.stop - e.start > 5 * 3600) continue
+                if (!m.strong && !sport.getOrPut(it.key) { SPORT.containsMatchIn("${it.cat} ${it.name}") }) continue
+                found.add(Triple(it, e, m))
+            }
+        }
+        found.sortWith(compareBy({ it.second.start }, { it.first.num }, { it.first.name }))
+        val out = ArrayList<Game>()
+        val open = HashMap<String, Game>()
+        for ((it, e, m) in found) {
+            val k = listOf(Names.norm(m.a), Names.norm(m.b)).sorted().joinToString("|")
+            var g = open[k]
+            if (g == null || e.start - g.start > 1800) {         // the same pairing hours later is another match
+                g = Game(m.a, m.b, m.comp, e.start, e.stop); open[k] = g; out.add(g)
+            }
+            if (g.rows.none { r -> r.first.key == it.key }) g.rows.add(it to e)
+            if (g.comp.isEmpty()) g.comp = m.comp
+        }
+        return out.sortedBy { it.start }
+    }
+
+    /** Upcoming programmes whose title holds any of the terms (Arabic letter forms folded). */
+    fun search(live: List<Item>, terms: List<String>, limit: Int = 200, now: Long = System.currentTimeMillis() / 1000): List<Pair<Item, Prog>> {
+        val qs = terms.map { Names.norm(it) }.filter { it.isNotEmpty() }
+        if (qs.isEmpty()) return emptyList()
+        val ok = titles.filter { (_, n) -> qs.any { q -> q in n } }.keys
+        if (ok.isEmpty()) return emptyList()
+        val chans = channels(live)
+        val hits = ArrayList<Pair<Item, Prog>>()
+        for ((id, lst) in progs) {
+            val it = chans[id] ?: continue
+            for (e in lst) if (e.stop > now && e.title in ok) hits.add(it to e)
+        }
+        // one row per programme even when several copies of a channel carry it
+        return hits.distinctBy { "${it.first.key}|${it.second.start}" }.sortedWith(compareBy({ it.second.start }, { it.first.num })).take(limit)
+    }
+
+    /** "الهلال / Al Hilal، Hilal" -> [الهلال, Al Hilal, Hilal] */
+    fun terms(text: String) = text.split(Regex("[/|،,]+")).map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+}

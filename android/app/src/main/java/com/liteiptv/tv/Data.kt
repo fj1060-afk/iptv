@@ -147,6 +147,8 @@ interface Source {
     /** Two days or so of programmes, the past ones marked when they can be watched again. */
     fun schedule(item: Item): List<Prog> = emptyList()
     fun catchup(item: Item, prog: Prog): String? = null
+    /** The full programme guide (XMLTV), for «تابِع». */
+    fun guideUrl(): String? = null
 }
 
 class Xtream(server: String, private val user: String, private val pass: String) : Source {
@@ -256,6 +258,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
             ?: return emptyList()
         return progs(d.optJSONArray("epg_listings"))
     }
+
+    override fun guideUrl() = "$server/xmltv.php?username=$u&password=$p"
 
     override fun schedule(item: Item): List<Prog> {
         val d = json(api(30, "action" to "get_simple_data_table", "stream_id" to item.id), 30) as? JSONObject

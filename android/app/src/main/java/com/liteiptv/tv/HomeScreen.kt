@@ -45,12 +45,12 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             background = a.glass(28)
             setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6))
         }
-        for ((k, label) in listOf("live" to "مباشر", "vod" to "أفلام", "series" to "مسلسلات", "search" to "بحث", "account" to "الحساب")) {
+        for ((k, label) in listOf("live" to "مباشر", "vod" to "أفلام", "series" to "مسلسلات", "follow" to "تابِع", "search" to "بحث", "account" to "الحساب")) {
             val t = a.text(label, 17f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
                 isFocusable = true; isClickable = true
                 gravity = Gravity.CENTER
                 background = a.focusBg(22)
-                setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
+                setPadding(a.dp(20), a.dp(8), a.dp(20), a.dp(8))
                 setOnClickListener { show(k, focus = true) }
                 // Android also parks the focus here for a moment when the screen comes back:
                 // switch only if it stays, so returning from a film does not jump to «مباشر»
@@ -77,6 +77,7 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         "vod" -> GridPage(this, "vod")
         "series" -> GridPage(this, "series")
         "search" -> SearchPage(this)
+        "follow" -> FollowPage(this)
         else -> AccountPage(this)
     }
 

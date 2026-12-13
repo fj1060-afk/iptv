@@ -109,7 +109,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
     private fun sleepText(): String {
         if (a.sleepAt == 0L) return "مطفي"
         val m = ((a.sleepAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1)
-        return "باقي $m دقيقة"
+        return "باقي ${minutes(m.toInt())}"
     }
 
     // ------------------------------------------------------------------ choices

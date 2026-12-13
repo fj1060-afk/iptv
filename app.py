@@ -242,7 +242,7 @@ def svg_pixmap(name, color, size):
     return pm
 
 
-def signal_pixmap(bars, color, size=16, off="#3a3f47"):
+def signal_pixmap(bars, color, size=16, off="#3a3f4b"):
     """The identity's mark: four rising bars, `bars` of them lit (quality: 4K=4, 1080=3, 720=2, less=1)."""
     dpr = QApplication.instance().devicePixelRatio()
     w, h = size * 18 / 16, size
@@ -831,7 +831,7 @@ class PosterDelegate(QStyledItemDelegate):
             txt = f"★ {it.rating}"
             bw = QFontMetrics(small).horizontalAdvance(txt) + 14
             br = box(8, 8, bw, 20)
-            _rounded(p, br, 7, "#d90c0e13")
+            _rounded(p, br, 10, "#d907090d")
             p.setPen(QColor(GOLD))
             p.drawText(br, Qt.AlignCenter, txt)
         if it.key in self.win.positions:
@@ -871,7 +871,7 @@ class EpisodeDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         r = opt.rect.adjusted(0, 3, -6, -3)
-        _rounded(p, r, 12, "#25292f" if opt.state & QStyle.State_MouseOver else SURF2)
+        _rounded(p, r, 14, "#252935" if opt.state & QStyle.State_MouseOver else SURF2)
         box = _Box(r, opt.direction == Qt.RightToLeft)
         nr = box(12, (r.height() - 38) // 2, 38, 38)
         _rounded(p, nr, 19, LINE)
@@ -2177,9 +2177,9 @@ class DetailPage(QWidget):
             p.drawPixmap(int((self.width() - sz.width()) / 2), int((self.height() - sz.height()) / 2), pm)
             p.setOpacity(1)
             g = QLinearGradient(0, 0, 0, self.height())
-            g.setColorAt(0, QColor(14, 15, 17, 110))
-            g.setColorAt(0.7, QColor(14, 15, 17, 245))
-            g.setColorAt(1, QColor(14, 15, 17, 255))
+            g.setColorAt(0, QColor(7, 9, 13, 110))
+            g.setColorAt(0.7, QColor(7, 9, 13, 245))
+            g.setColorAt(1, QColor(7, 9, 13, 255))
             p.fillRect(self.rect(), g)
 
     def open(self, item):

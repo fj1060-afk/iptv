@@ -540,7 +540,7 @@ class XtreamClient:
                 items.append(Item("live", s.get("name"), f"{self.server}/live/{self._u}/{self._p}/{sid}.{self.live_ext}",
                                   cat, s.get("stream_icon"), sid, num(s.get("num")) or i + 1,
                                   extra={"archive": archive, "archive_days": _int(s.get("tv_archive_duration"))
-                                         if archive else 0}))
+                                         if archive else 0, "epg": _clean(s.get("epg_channel_id"), 120)}))
             elif kind == "vod":
                 sid = _sid(s.get("stream_id"))
                 if sid is None:
@@ -637,6 +637,13 @@ class XtreamClient:
         return out
 
 
+    def guide_url(self):
+        return f"{self.server}/xmltv.php?username={self._u}&password={self._p}"
+
+    def guide(self, ids, days=4):
+        """Every channel's programmes for the coming days, from the provider's XMLTV file."""
+        return read_guide(self.guide_url(), ids, days)
+
     def epg_table(self, item):
         """Full schedule for a channel (past and coming), with catch-up availability."""
         d = self._api(timeout=30, action="get_simple_data_table", stream_id=item.id) or {}
@@ -668,6 +675,132 @@ class XtreamClient:
             start = datetime.datetime.fromtimestamp(prog["start"]).strftime("%Y-%m-%d:%H-%M")
         url = f"{self.server}/timeshift/{self._u}/{self._p}/{minutes}/{start}/{channel.id}.ts"
         return Item("catchup", f"{channel.name} — {prog['title']}", url, channel.name, channel.logo, channel.id)
+
+
+# ---------------------------------------------------------------- full programme guide (XMLTV)
+GUIDE_MAX_BYTES = 600 * 1024 * 1024    # big providers send 100-300 MB of XML
+GUIDE_MAX_PROGRAMMES = 400000          # what we keep in memory, at most (about 100 MB)
+GUIDE_PER_CHANNEL = 160                # so channels late in the file still get their programmes
+
+
+class _Capped:
+    """File-like wrapper that stops a download past a size or a time limit."""
+
+    def __init__(self, f, limit, deadline):
+        self.f, self.limit, self.deadline, self.size = f, limit, deadline, 0
+
+    def read(self, n=-1):
+        b = self.f.read(1 << 16 if n is None or n < 0 else min(n, 1 << 20))
+        self.size += len(b)
+        if self.size > self.limit:
+            raise TooLarge("دليل البرامج أكبر من المسموح")
+        if time.monotonic() > self.deadline:
+            raise TooLarge("تحميل دليل البرامج أخذ وقت طويل جداً")
+        return b
+
+
+_XT_RE = re.compile(r"^\s*(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?\s*([+-]\d{4})?")
+
+
+def xmltv_time(v):
+    """'20261213200000 +0300' -> epoch seconds, or 0."""
+    m = _XT_RE.match(v or "")
+    if not m:
+        return 0
+    import calendar
+    y, mo, d, h, mi = (int(x) for x in m.groups()[:5])
+    sec = int(m.group(6) or 0)
+    try:
+        t = calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0))
+    except (ValueError, OverflowError):
+        return 0
+    tz = m.group(7)
+    if tz:
+        off = (int(tz[1:3]) * 60 + int(tz[3:5])) * 60
+        t -= off if tz[0] == "+" else -off
+    return t if 946684800 <= t < 4102444800 else 0
+
+
+def parse_guide(stream, ids, days=4, now=None):
+    """Read XMLTV from a file-like object. Keeps only channels in `ids` and programmes that
+    have not ended and start within `days`. Returns {channel id: [(start, stop, title)]}, sorted.
+    Tuples and shared title strings keep a big provider's week in tens of MB, not hundreds."""
+    import xml.etree.ElementTree as ET
+    now = time.time() if now is None else now
+    end = now + days * 86400
+    out, kept, titles = {}, 0, {}
+    ids = set(ids)
+    try:
+        for _ev, el in ET.iterparse(stream, events=("end",)):
+            if el.tag != "programme":
+                if el.tag in ("channel", "tv"):
+                    el.clear()
+                continue
+            ch = el.get("channel") or ""
+            if ch in ids and kept < GUIDE_MAX_PROGRAMMES and len(out.get(ch, ())) < GUIDE_PER_CHANNEL:
+                start, stop = xmltv_time(el.get("start")), xmltv_time(el.get("stop"))
+                if start and stop > now and start < end and start < stop <= start + 2 * 86400:
+                    title = _clean(el.findtext("title") or "", 300)
+                    if title:
+                        title = titles.setdefault(title, title)
+                        out.setdefault(ch, []).append((start, stop, title))
+                        kept += 1
+            el.clear()
+    except ET.ParseError:
+        if not out:
+            raise ValueError("دليل البرامج من المزوّد غير مفهوم") from None
+        # a file cut off at the end still gives everything before the break
+    for lst in out.values():
+        lst.sort()
+    return out
+
+
+def read_guide(url, ids, days=4, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        f = _Capped(r, GUIDE_MAX_BYTES, time.monotonic() + 600)
+        if url.lower().split("?")[0].endswith(".gz") or (r.headers.get("Content-Type") or "").endswith("gzip"):
+            import gzip
+            f = _Capped(gzip.GzipFile(fileobj=f), GUIDE_MAX_BYTES * 4, time.monotonic() + 600)
+        return parse_guide(f, ids, days)
+
+
+def guide_index(guide):
+    """Each distinct title in its search form, computed once (titles repeat a lot)."""
+    idx = {}
+    for lst in guide.values():
+        for e in lst:
+            if e[2] not in idx:
+                idx[e[2]] = search_norm(e[2])
+    return idx
+
+
+def guide_matches(guide, terms, now=None, index=None):
+    """Upcoming programmes whose title contains any of the terms (Arabic letter forms folded)."""
+    now = time.time() if now is None else now
+    qs = [search_norm(t) for t in terms if search_norm(t)]
+    if not qs:
+        return []
+    hits, seen = [], index if index is not None else {}
+    ok = {t for t, n in seen.items() if any(q in n for q in qs)} if index is not None else None
+    for ch, lst in guide.items():
+        if ok is not None:
+            hits.extend((ch, e) for e in lst if e[1] > now and e[2] in ok)
+            continue
+        for e in lst:
+            if e[1] > now:
+                n = seen.get(e[2])
+                if n is None:
+                    n = seen[e[2]] = search_norm(e[2])
+                if any(q in n for q in qs):
+                    hits.append((ch, e))
+    hits.sort(key=lambda h: (h[1][0], h[0]))
+    return hits
+
+
+def follow_terms(text):
+    """'الهلال / Al Hilal، Hilal' -> ['الهلال', 'Al Hilal', 'Hilal']"""
+    return [t.strip() for t in re.split(r"[/|،,]+", text or "") if t.strip()][:8]
 
 
 # ---------------------------------------------------------------- M3U

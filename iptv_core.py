@@ -1,5 +1,6 @@
 """Pure logic: Xtream Codes API, M3U parsing, settings. No GUI here."""
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -282,8 +283,11 @@ def quality_label(h):
     return "SD"
 
 
+@functools.lru_cache(maxsize=8192)
 def _is_tag_char(ch):
     """Superscript / modifier letters providers use for tags: ᴮᴱ ᴿᴬᵂ ⁸ᴷ ⱽᴵᴾ ᶠᴴᴰ ..."""
+    if ch < "\x80":
+        return False
     return unicodedata.category(ch) in ("Lm", "No") and unicodedata.normalize("NFKC", ch) != ch
 
 
@@ -329,6 +333,7 @@ def _no_symbols(text):
     return "".join(" " if unicodedata.category(ch) in ("So", "Sk", "Cs") or ch in "▸►▶" else ch for ch in text)
 
 
+@functools.lru_cache(maxsize=200000)
 def clean_name(name):
     """Channel name without quality/codec/source tags, for display."""
     out, _ = split_tags(name or "")
@@ -341,6 +346,7 @@ def clean_name(name):
     return out or (name or "").strip()
 
 
+@functools.lru_cache(maxsize=200000)
 def base_key(name):
     """Normalised name used to recognise copies of the same channel."""
     k = _no_symbols(clean_name(name)).strip()
@@ -360,12 +366,14 @@ def source_tags(name):
     return seen
 
 
+@functools.lru_cache(maxsize=200000)
 def category_display(name):
     rest, _ = split_tags(name or "")
     rest, _ = _strip_trailing(re.sub(r"\s+", " ", rest))
     return re.sub(r"\s*[&+|\-]+\s*$", "", rest).strip() or (name or "").strip()
 
 
+@functools.lru_cache(maxsize=200000)
 def category_key(name):
     """Categories that differ only by source/quality tags share this key ("AR| THMANYAH ᴮᴱ" ~ "◉ AR| THMANYAH F")."""
     rest, _ = split_tags(name or "")
@@ -640,9 +648,9 @@ class XtreamClient:
     def guide_url(self):
         return f"{self.server}/xmltv.php?username={self._u}&password={self._p}"
 
-    def guide(self, ids, days=4):
+    def guide(self, ids, days=2, sport_ids=()):
         """Every channel's programmes for the coming days, from the provider's XMLTV file."""
-        return read_guide(self.guide_url(), ids, days)
+        return read_guide(self.guide_url(), ids, days, sport_ids=sport_ids)
 
     def epg_table(self, item):
         """Full schedule for a channel (past and coming), with catch-up availability."""
@@ -678,9 +686,9 @@ class XtreamClient:
 
 
 # ---------------------------------------------------------------- full programme guide (XMLTV)
-GUIDE_MAX_BYTES = 600 * 1024 * 1024    # big providers send 100-300 MB of XML
-GUIDE_MAX_PROGRAMMES = 400000          # what we keep in memory, at most (about 100 MB)
-GUIDE_PER_CHANNEL = 160                # so channels late in the file still get their programmes
+GUIDE_MAX_BYTES = 900 * 1024 * 1024    # big providers send 100-700 MB of XML; past this we keep what was read
+GUIDE_MAX_PROGRAMMES = 1500000         # two days of 30k channels; ~24 bytes each in Progs
+GUIDE_PER_CHANNEL = 80                 # two days of half-hour slots: channels late in the file still get theirs
 
 
 class _Capped:
@@ -721,53 +729,208 @@ def xmltv_time(v):
     return t if 946684800 <= t < 4102444800 else 0
 
 
-def parse_guide(stream, ids, days=4, now=None):
+class Progs:
+    """One channel's programmes, (start, stop, title) when iterated. Kept as number arrays plus
+    the index of the title in one shared table: about 20 bytes a programme instead of ~130 as
+    tuples (a big provider's two days are well over a million programmes)."""
+    __slots__ = ("st", "sp", "ti", "titles")
+
+    def __init__(self, st, sp, ti, titles):
+        self.st, self.sp, self.ti, self.titles = st, sp, ti, titles
+
+    def __len__(self):
+        return len(self.ti)
+
+    def __iter__(self):
+        return zip(self.st, self.sp, map(self.titles.__getitem__, self.ti))
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return list(zip(self.st[i], self.sp[i], map(self.titles.__getitem__, self.ti[i])))
+        return self.st[i], self.sp[i], self.titles[self.ti[i]]
+
+    def __bool__(self):
+        return bool(self.ti)
+
+
+_COMPETITION_RE = re.compile(r"(دوري|كأس|بطولة|نهائي|مباراة|league|liga|cup|serie a|bundesliga|ligue|champions|"
+                             r"premier|copa|derby|ديربي|match|football|soccer|كرة)", re.I)
+
+
+_SENTENCE_RE = re.compile(r"(?:^|\s)(?:of|the|from|at|in|on|live|coverage|between|في|من|على|بين|مباشرة)(?:\s|$)", re.I)
+
+
+def match_in_desc(title, desc):
+    """A sports programme titled only by its competition, with the teams in the description:
+    "الدوري السعودي" + "الهلال × النصر …" -> "الهلال × النصر — الدوري السعودي". None otherwise."""
+    if not desc or match_parts(title) or not _COMPETITION_RE.search(title):
+        return None
+    for line in re.split(r"[\n.!؟?]+", desc[:400])[:3]:
+        m = match_parts(line.strip())
+        # only the clear «A × B» / «A vs B» forms, and team-sized names (a sentence is not a team)
+        if m and m[3] and all(len(x.split()) <= 3 and not _SENTENCE_RE.search(x) for x in m[:2]):
+            return f"{m[0]} × {m[1]} — {title}"
+    return None
+
+
+def parse_guide(stream, ids, days=2, now=None, sport_ids=()):
     """Read XMLTV from a file-like object. Keeps only channels in `ids` and programmes that
-    have not ended and start within `days`. Returns {channel id: [(start, stop, title)]}, sorted.
-    Tuples and shared title strings keep a big provider's week in tens of MB, not hundreds."""
+    have not ended and start within `days`. Returns {channel id: Progs}, each iterating as
+    (start, stop, title) in order. Compact arrays and shared titles keep a big provider's two days
+    (over a million programmes) near 50 MB.
+    Fed in small blocks so the window stays responsive while a few hundred MB go through, and a
+    file that is cut off (size or time limit, dropped connection) still gives what came before."""
     import xml.etree.ElementTree as ET
     now = time.time() if now is None else now
     end = now + days * 86400
-    out, kept, titles = {}, 0, {}
+    out, kept, titles, tlist = {}, 0, {}, []
     ids = set(ids)
-    try:
-        for _ev, el in ET.iterparse(stream, events=("end",)):
-            if el.tag != "programme":
-                if el.tag in ("channel", "tv"):
+    sport_ids = set(sport_ids)
+    parser = ET.XMLPullParser(events=("start", "end"))
+    stopped = None
+    root = []
+
+    def take():
+        nonlocal kept
+        for ev, el in parser.read_events():
+            if ev == "start":
+                if not root:
+                    root.append(el)
+                continue
+            tag = el.tag
+            if tag != "programme":
+                if tag in ("channel", "tv"):
                     el.clear()
                 continue
             ch = el.get("channel") or ""
-            if ch in ids and kept < GUIDE_MAX_PROGRAMMES and len(out.get(ch, ())) < GUIDE_PER_CHANNEL:
-                start, stop = xmltv_time(el.get("start")), xmltv_time(el.get("stop"))
-                if start and stop > now and start < end and start < stop <= start + 2 * 86400:
-                    title = _clean(el.findtext("title") or "", 300)
-                    if title:
-                        title = titles.setdefault(title, title)
-                        out.setdefault(ch, []).append((start, stop, title))
-                        kept += 1
+            if ch in ids and kept < GUIDE_MAX_PROGRAMMES:
+                lst = out.get(ch)
+                if lst is None or len(lst[2]) < GUIDE_PER_CHANNEL:
+                    start, stop = xmltv_time(el.get("start")), xmltv_time(el.get("stop"))
+                    if start and stop > now and start < end and start < stop <= start + 2 * 86400:
+                        title = _clean(el.findtext("title") or "", 300)
+                        if title and ch in sport_ids:
+                            title = match_in_desc(title, el.findtext("desc") or "") or title
+                        if title:
+                            if lst is None:
+                                lst = out[ch] = (array("q"), array("q"), array("I"))
+                            n = titles.get(title)
+                            if n is None:
+                                n = titles[title] = len(tlist)
+                                tlist.append(title)
+                            lst[0].append(start); lst[1].append(stop); lst[2].append(n)
+                            kept += 1
             el.clear()
-    except ET.ParseError:
-        if not out:
-            raise ValueError("دليل البرامج من المزوّد غير مفهوم") from None
-        # a file cut off at the end still gives everything before the break
-    for lst in out.values():
-        lst.sort()
-    return out
+
+    import gc
+    from array import array
+    gc_was = gc.isenabled()
+    gc.disable()          # a full collection over a million new objects stalls every thread for half a second
+    try:
+        try:
+            while True:
+                try:
+                    b = stream.read(1 << 15)
+                except (TooLarge, OSError, EOFError) as e:   # limit reached or connection dropped: keep what we have
+                    stopped = e
+                    break
+                if not b:
+                    break
+                parser.feed(b)
+                take()
+                if root:
+                    root[0].clear()                   # done with everything read so far: the tree stays empty
+                time.sleep(0)                         # let the window have the interpreter between blocks
+            if stopped is None:
+                parser.close()
+                take()
+        except ET.ParseError:
+            if not out:
+                raise ValueError("دليل البرامج من المزوّد غير مفهوم") from None
+            # a file cut off at the end still gives everything before the break
+    finally:
+        if gc_was:
+            gc.enable()
+    if stopped is not None and not out:
+        raise stopped
+    res = {}
+    for ch, (st, sp, ti) in out.items():
+        if any(st[i] > st[i + 1] for i in range(len(st) - 1)):
+            order = sorted(range(len(ti)), key=st.__getitem__)
+            st = array("q", (st[i] for i in order)); sp = array("q", (sp[i] for i in order))
+            ti = array("I", (ti[i] for i in order))
+        res[ch] = Progs(st, sp, ti, tlist)
+    return res
 
 
-def read_guide(url, ids, days=4, timeout=60):
+# ---------------------------------------------------------------- guide kept on disk
+_GUIDE_MAGIC = b"LIPGUIDE1\n"
+
+
+def save_guide(path, guide, meta):
+    """The parsed guide in a small binary file (no pickle): a JSON header, then the raw arrays.
+    Opening it takes a fraction of a second; downloading it again takes minutes."""
+    import struct
+    tlist = next((p.titles for p in guide.values()), [])
+    chans = [(cid, len(p)) for cid, p in guide.items()]
+    head = json.dumps({"meta": meta, "titles": tlist, "chans": chans}, ensure_ascii=False).encode()
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(_GUIDE_MAGIC + struct.pack("<I", len(head)) + head)
+        for cid, p in guide.items():
+            f.write(p.st.tobytes()); f.write(p.sp.tobytes()); f.write(p.ti.tobytes())
+    os.replace(tmp, path)
+
+
+def load_guide(path):
+    """-> (guide, meta), or None when the file is missing or not ours."""
+    import struct
+    from array import array
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if not data.startswith(_GUIDE_MAGIC):
+        return None
+    try:
+        o = len(_GUIDE_MAGIC)
+        (hl,) = struct.unpack_from("<I", data, o); o += 4
+        head = json.loads(data[o:o + hl].decode()); o += hl
+        tlist = [str(t) for t in head["titles"]]
+        mv = memoryview(data)
+        guide = {}
+        for cid, n in head["chans"]:
+            n = int(n)
+            st = array("q"); st.frombytes(mv[o:o + 8 * n]); o += 8 * n
+            sp = array("q"); sp.frombytes(mv[o:o + 8 * n]); o += 8 * n
+            ti = array("I"); ti.frombytes(mv[o:o + 4 * n]); o += 4 * n
+            if any(i >= len(tlist) for i in ti):
+                return None
+            guide[str(cid)] = Progs(st, sp, ti, tlist)
+        if o != len(data):
+            return None
+        return guide, head.get("meta") or {}
+    except (ValueError, KeyError, TypeError, struct.error):
+        return None
+
+
+def read_guide(url, ids, days=2, timeout=60, sport_ids=()):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         f = _Capped(r, GUIDE_MAX_BYTES, time.monotonic() + 600)
         if url.lower().split("?")[0].endswith(".gz") or (r.headers.get("Content-Type") or "").endswith("gzip"):
             import gzip
             f = _Capped(gzip.GzipFile(fileobj=f), GUIDE_MAX_BYTES * 4, time.monotonic() + 600)
-        return parse_guide(f, ids, days)
+        return parse_guide(f, ids, days, sport_ids=sport_ids)
 
 
 def guide_index(guide):
     """Each distinct title in its search form, computed once (titles repeat a lot)."""
     idx = {}
+    first = next(iter(guide.values()), None)
+    if isinstance(first, Progs):                     # every channel shares one titles table
+        return {t: search_norm(t) for t in first.titles}
     for lst in guide.values():
         for e in lst:
             if e[2] not in idx:
@@ -801,7 +964,7 @@ def guide_matches(guide, terms, now=None, index=None):
 # ---------------------------------------------------------------- matches in the guide
 _REPLAY_RE = re.compile(r"(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|"
                         r"\(r\)|\bre-?air|recorded|best of|goals)", re.I)
-_LIVE_RE = re.compile(r"^\s*(?:\(?\s*(?:live|مباشر|بث مباشر|ᴸᴵⱽᴱ)\s*\)?\s*[:|\-–—]?\s*)+|"
+_LIVE_RE = re.compile(r"^\s*(?:\(?\s*(?:live(?![a-z])|مباشر|بث مباشر|ᴸᴵⱽᴱ)\s*\)?\s*[:|\-–—]?\s*)+|"
                       r"\s*[\(\[]\s*(?:live|مباشر|hd|fhd|4k)\s*[\)\]]\s*$", re.I)
 _STRONG_SEP = re.compile(r"\s+(?:vs\.?|v\.?|x|×|ضد)\s+", re.I)
 _WEAK_SEP = re.compile(r"\s+[-–—]\s+")

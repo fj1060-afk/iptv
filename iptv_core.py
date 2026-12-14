@@ -925,6 +925,20 @@ def read_guide(url, ids, days=2, timeout=60, sport_ids=()):
         return parse_guide(f, ids, days, sport_ids=sport_ids)
 
 
+def guide_to_file(url, ids, sport_ids, path, days=2):
+    """Entry of the guide reader process: download, parse, write the compact file (or path.err)."""
+    try:
+        g = read_guide(url, set(ids), days, sport_ids=set(sport_ids))
+        save_guide(path, g, {"at": time.time()})
+    except BaseException as e:  # noqa: BLE001 - the parent reads the reason from the file
+        try:
+            msg = human_error(e)
+            with open(path + ".err", "w", encoding="utf-8") as f:
+                f.write(msg or type(e).__name__)
+        except OSError:
+            pass
+
+
 def guide_index(guide):
     """Each distinct title in its search form, computed once (titles repeat a lot)."""
     idx = {}

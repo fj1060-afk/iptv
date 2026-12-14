@@ -38,6 +38,7 @@ from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QF
     QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 
 import iptv_core as core
+import leagues
 
 APP_NAME = "LiteIPTV"
 
@@ -341,6 +342,10 @@ class ElideLabel(QLabel):
     def _elide(self):
         m = self.contentsMargins()
         w = self.width() - m.left() - m.right()
+        key = (w, self._full, self.font().key())
+        if getattr(self, "_elided_for", None) == key:   # layouts resize labels all the time, mostly to the same width
+            return
+        self._elided_for = key
         shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, w)) if w > 0 else self._full
         QLabel.setText(self, shown)
         tip = self._full if shown != self._full else ""
@@ -413,6 +418,12 @@ def repolish(w):
 # ------------------------------------------------------------------ background jobs
 class _Job(QObject):
     done = Signal(object, object)
+
+
+class _Batches(QObject):
+    """Results that arrive bit by bit from a worker thread, delivered on the GUI thread."""
+    batch = Signal(object)
+    done = Signal(object)
 
 
 _jobs = set()
@@ -3317,6 +3328,51 @@ class Toggle(QPushButton):
             p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), h / 2 + 3, h / 2 + 3)
 
 
+class LeagueBadge(QWidget):
+    """A competition's badge, drawn: its colour and a short name (no logos are shipped)."""
+
+    def __init__(self, lg, size=30):
+        super().__init__()
+        self.lg = lg
+        self.setFixedSize(px(size), px(size))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())
+        c = QColor(self.lg.color)
+        g.setColorAt(0, c.lighter(125)); g.setColorAt(1, c)
+        path = QPainterPath(); path.addRoundedRect(r, r.width() * 0.28, r.width() * 0.28)
+        p.fillPath(path, g)
+        p.setPen(QColor(255, 255, 255, 70)); p.drawPath(path)
+        text = self.lg.badge
+        if not text:                                   # «other matches»: a plain ball
+            p.setPen(QPen(QColor(255, 255, 255, 220), max(1.5, r.width() * 0.06)))
+            p.drawEllipse(r.center(), r.width() * 0.26, r.width() * 0.26)
+            return
+        f = QFont(self.font())
+        f.setBold(True)
+        size = r.height() * (0.42 if len(text) <= 3 else 0.30 if len(text) <= 5 else 0.22)
+        f.setPixelSize(max(7, int(size)))
+        p.setFont(f)
+        p.setPen(QColor("#FFFFFF"))
+        p.drawText(r, Qt.AlignCenter, text)
+
+
+class LeagueHead(QWidget):
+    def __init__(self, lg, count):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, px(10), 2, 2)
+        lay.setSpacing(10)
+        lay.addWidget(LeagueBadge(lg, 30))
+        t = label(lg.name, "h3")
+        lay.addWidget(t)
+        lay.addWidget(label(f"{count} {'مباراة' if count == 1 or count > 10 else 'مباريات'}", "dim"))
+        lay.addStretch(1)
+
+
 class AiringRow(QFrame):
     def __init__(self, page, ch_item, e, epg_id, game=None):
         super().__init__()
@@ -3332,7 +3388,7 @@ class AiringRow(QFrame):
         tcol.setSpacing(0)
         t = label(hhmm(start), "time")
         t.setAlignment(Qt.AlignCenter)
-        sub = label("الآن" if live else "", "dim")
+        sub = label("الآن" if live else "" if day_label(start) == "اليوم" else day_label(start), "dim")
         sub.setAlignment(Qt.AlignCenter)
         tcol.addWidget(t)
         tcol.addWidget(sub)
@@ -3418,6 +3474,7 @@ class FollowPage(QWidget):
 
     MAX_ROWS = 50
     MAX_GAMES = 400            # every match of today and tomorrow, not a sample
+    PER_LEAGUE = 8             # shown per league before «اعرض الكل»
 
     def __init__(self, win):
         super().__init__()
@@ -3469,7 +3526,8 @@ class FollowPage(QWidget):
         self.b_all.clicked.connect(self.alert_all)
         srow.addWidget(self.b_all)
         self.b_refresh = ghost("refresh", "حدّث دليل البرامج من المزوّد", 18)
-        self.b_refresh.clicked.connect(lambda: win.refresh_guide(force=True))
+        self.b_refresh.clicked.connect(lambda: win.refresh_sports(force=True) if not self.terms()
+                                       else win.refresh_guide(force=True))
         srow.addWidget(self.b_refresh)
         ml.addLayout(srow)
 
@@ -3481,7 +3539,7 @@ class FollowPage(QWidget):
         self.inner.setObjectName("followinner")
         self.inner.setStyleSheet("QWidget#followinner { background: transparent; }")
         self.rows = QVBoxLayout(self.inner)
-        self._pending, self._filling = [], False
+        self._pending, self._filling, self._trash = [], False, []
         self.rows.setContentsMargins(0, 0, 6, 0)
         self.rows.setSpacing(8)
         self.rows.addStretch(1)
@@ -3520,8 +3578,23 @@ class FollowPage(QWidget):
 
     # ---- state
     def enter(self):
-        self.win.refresh_guide()
+        self.win.refresh_sports()
         self.show_results()
+
+    def games_changed(self, final=False):
+        """New sports schedules came in: redraw the table, at most every 2 s while they arrive."""
+        self.set_status()
+        if self.terms():
+            return
+        now = time.monotonic()
+        shown = getattr(self, "_games_shown", 0)
+        # the first matches at once, then at most every 8 s while the rest arrive, and once at the end
+        if final or (shown == 0 and self.win.todays_games()) or now - getattr(self, "_games_drawn", 0) > 8.0:
+            self._games_drawn = now
+            bar = self.scroll.verticalScrollBar()
+            keep = bar.value()
+            self.show_results()
+            QTimer.singleShot(0, lambda: bar.setValue(keep))
 
     def terms(self):
         return core.follow_terms(self.query.text())
@@ -3530,16 +3603,19 @@ class FollowPage(QWidget):
         w = self.win
         if w.client_kind() != "xtream":
             self.status.setText("«تابِع» يحتاج اشتراك Xtream: روابط M3U ما فيها دليل برامج نقدر نقرأه.")
-        elif w.guide_loading:
-            self.status.setText("جاري تحميل دليل البرامج بالخلفية… عند المزوّدين الكبار ياخذ دقيقة أو أكثر، والمرات الجاية يفتح فوراً.")
-        elif w.guide_error:
+        elif self.terms() and w.guide_loading:
+            self.status.setText("نحمّل دليل البرامج الكامل للبحث… عند المزوّدين الكبار ياخذ دقيقة أو أكثر، والمرات الجاية يفتح فوراً.")
+        elif self.terms() and w.guide_error:
             self.status.setText("تعذّر تحميل دليل البرامج: " + w.guide_error)
-        elif w.guide_at:
-            self.status.setText(f"دليل البرامج: آخر تحديث {hhmm(w.guide_at)} · {len(w.guide)} قناة فيها دليل"
-                                f" · {len(w.todays_games())} مباراة اليوم وبكرة")
+        elif w.sport_loading:
+            d, t = w.sport_progress
+            self.status.setText(f"نجيب جداول القنوات الرياضية… {d} من {t}  ·  {len(w.todays_games())} مباراة لين الحين")
+        elif w.sport_at:
+            self.status.setText(f"آخر تحديث {hhmm(w.sport_at)}  ·  {len(w.todays_games())} مباراة اليوم وبكرة"
+                                f"  ·  من {len(w.sport_guide)} قناة رياضية")
         else:
             self.status.setText("")
-        self.b_refresh.setEnabled(not w.guide_loading and w.client_kind() == "xtream")
+        self.b_refresh.setEnabled(not w.sport_loading and not w.guide_loading and w.client_kind() == "xtream")
 
     def _later(self, make):
         """Rows are real widgets (buttons and all); hundreds built in one go froze the window for a
@@ -3549,11 +3625,21 @@ class FollowPage(QWidget):
             self._filling = True
             QTimer.singleShot(0, self._fill_some)
 
+    def _empty_trash(self):
+        """Old rows go a few at a time: hundreds deleted in one go stalled the window."""
+        for w in self._trash[:40]:
+            w.deleteLater()
+        del self._trash[:40]
+        if self._trash:
+            QTimer.singleShot(15, self._empty_trash)
+
     def _fill_some(self):
         t = time.perf_counter()
+        self.inner.setUpdatesEnabled(False)          # one layout pass per batch, not one per row
         while self._pending and time.perf_counter() - t < 0.03:
             w = self._pending.pop(0)()
             self.rows.insertWidget(self.rows.count() - 1, w)
+        self.inner.setUpdatesEnabled(True)
         if self._pending:
             QTimer.singleShot(0, self._fill_some)
         else:
@@ -3562,14 +3648,22 @@ class FollowPage(QWidget):
     def show_results(self):
         self.set_status()
         self._pending = []
+        self.inner.setUpdatesEnabled(False)
         while self.rows.count() > 1:
             it = self.rows.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                it.widget().hide()
+                self._trash.append(it.widget())
+        self.inner.setUpdatesEnabled(True)
+        if self._trash:
+            QTimer.singleShot(0, self._empty_trash)
         terms = self.terms()
         if not terms:
             self.show_games()
             return
+        if not self.win.guide and not self.win.guide_loading:
+            self.win.refresh_guide()             # a search needs every channel's programmes
+            self.set_status()
         hits = self.win.guide_hits(terms)
         self.b_all.setVisible(bool(hits))
         follow = self.win.find_follow(self.query.text())
@@ -3606,32 +3700,56 @@ class FollowPage(QWidget):
         self.b_all.setVisible(False)
         self.b_follow.setEnabled(False)
         games = self.win.todays_games()
-        days = {}
+        self._games_shown = len(games)
+        by = {}
         for g in games:
-            days.setdefault(day_label(g["start"]), []).append(g)
+            by.setdefault(g["league"].key, []).append(g)
         n = 0
-        for d, lst in days.items():
-            k = len(lst)
-            self._day_head(f"مباريات {d}  ·  {k} {'مباراة' if k == 1 or k > 10 else 'مباريات'}")
-            for g in lst[:self.MAX_GAMES - n]:
+        expanded = getattr(self, "_expanded", set())
+        for key in sorted(by, key=lambda k: leagues.by_key(k).order):
+            lst = by[key]
+            lg = leagues.by_key(key)
+            self._later(lambda lg=lg, k=len(lst): LeagueHead(lg, k))
+            # each league: what is on now and next; the rest one click away (hundreds of rows at once
+            # made a long, slow list)
+            show = lst if key in expanded else lst[:self.PER_LEAGUE]
+            for g in show:
                 it, e, eid = g["rows"][0]
                 self._later(lambda a=it, b=e, c=eid, gg=g: AiringRow(self, a, b, c, game=gg))
                 n += 1
-            if n >= self.MAX_GAMES:
-                break
+            if len(lst) > len(show):
+                self._later(lambda lg=lg, k=len(lst) - len(show): self._more_button(lg, k))
         self.scroll.setVisible(n > 0)
         self.empty.setVisible(n == 0)
         if n == 0:
             w = self.win
-            self.empty.setText("ننتظر دليل البرامج… يتحمّل بالخلفية، وتقدر تكمل مشاهدة" if w.guide_loading
-                               else self._why_no_games() if w.guide
-                               else "اكتب اسم فريق أو برنامج تبي تتابعه")
+            self.empty.setText("نجيب جداول القنوات الرياضية… المباريات تطلع هنا أول ما توصل" if w.sport_loading
+                               else self._why_no_games() if (w.sport_guide or w.guide)
+                               else "ما لقينا قنوات رياضية لها جدول عند المزوّد.\nاكتب اسم فريق فوق عشان تبحث في كل البرامج."
+                               if w.sport_at else "اكتب اسم فريق أو برنامج تبي تتابعه")
+
+    def _more_button(self, lg, k):
+        b = QPushButton(f"اعرض كل مباريات {lg.name}  ({k} {'مباراة' if k == 1 or k > 10 else 'مباريات'} ثانية)")
+        b.setObjectName("ghostText")
+        b.setCursor(Qt.PointingHandCursor)
+        b.setStyleSheet(f"QPushButton {{ color: {HI}; background: transparent; border: none; text-align: right;"
+                        f" padding: 2px 8px 8px 8px; font-weight: 600; }} QPushButton:hover {{ text-decoration: underline; }}")
+
+        def go():
+            self._expanded = getattr(self, "_expanded", set()) | {lg.key}
+            bar = self.scroll.verticalScrollBar(); keep = bar.value()
+            self.show_results()
+            QTimer.singleShot(50, lambda: bar.setValue(keep))
+        b.clicked.connect(go)
+        return b
 
     def _why_no_games(self):
         """An empty table says why, with what the provider's guide actually calls things."""
         w = self.win
-        sport = {eid for eid, it in w.guide_map.items() if SPORT_RE.search(f"{it.cat} {it.name}")}
-        with_guide = [eid for eid in sport if w.guide.get(eid)]
+        src = w.sport_guide or w.guide
+        cmap = w.sport_map or w.guide_map
+        sport = {eid for eid, it in cmap.items() if SPORT_RE.search(f"{it.cat} {it.name}")}
+        with_guide = [eid for eid in sport if src.get(eid)]
         if not sport:
             return ("ما لقينا قنوات رياضية في قائمتك.\n"
                     "اكتب اسم فريق فوق عشان تبحث في كل البرامج.")
@@ -3640,7 +3758,7 @@ class FollowPage(QWidget):
                     "فما نقدر نعرف مواعيد المباريات منها.")
         now, seen = time.time(), []
         for eid in with_guide:
-            for st, sp, title in w.guide[eid]:
+            for st, sp, title in src[eid]:
                 if sp > now and title not in seen:
                     seen.append(title)
                     break
@@ -4235,6 +4353,10 @@ class MainWindow(QMainWindow):
         self._last_cursor = QPoint()
         self.guide, self.guide_map, self.guide_index = {}, {}, {}   # full programme guide, for «تابِع»
         self.guide_games = {}                                         # guide titles that read as «A × B»
+        # the sports channels' own schedules, asked channel by channel: the matches table fills in
+        # seconds, without the provider's full guide (hundreds of MB, only fetched for a search)
+        self.sport_guide, self.sport_games, self.sport_map = {}, {}, {}
+        self.sport_loading, self.sport_at, self.sport_progress = False, 0, (0, 0)
         self.guide_at, self.guide_loading, self.guide_error = 0, False, ""
         self.reminders = {k: v for k, v in (self.settings.get("reminders") or {}).items()
                           if isinstance(v, dict) and v.get("stop", 0) > time.time()}
@@ -4317,7 +4439,8 @@ class MainWindow(QMainWindow):
         self._remind_timer.start()
         self.account.refresh_accounts()
         self._shortcuts()
-        QApplication.instance().installEventFilter(self)
+        # the app-wide key filter is installed only in full screen (set_theater): a Python filter on
+        # every event of the whole app (paints, moves, resizes) cost millions of calls a minute
 
         if self.settings.get("mode"):
             self.login(self.settings, startup=True)
@@ -4374,9 +4497,9 @@ class MainWindow(QMainWindow):
         for e in self.epg.get(it.key) or ():
             if e["start"] <= now < e["stop"]:
                 return e
-        if self.guide:                       # the full guide, when «تابِع» has loaded it
+        if self.guide or self.sport_guide:   # the full guide, or the sports channels' schedules
             for eid in self._epg_ids(it):
-                for st, sp, title in self.guide.get(eid, ()):
+                for st, sp, title in self.guide.get(eid) or self.sport_guide.get(eid, ()):
                     if st <= now < sp:
                         return {"title": title, "start": st, "stop": sp, "desc": ""}
                     if st > now:
@@ -4448,6 +4571,8 @@ class MainWindow(QMainWindow):
         self.epg.clear()
         self.guide, self.guide_map, self.guide_index, self.guide_at, self.guide_error = {}, {}, {}, 0, ""
         self.guide_games = {}
+        self.sport_guide, self.sport_games, self.sport_map = {}, {}, {}
+        self.sport_at, self.sport_progress = 0, (0, 0)
         saved = {k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")}
         saved["name"] = account_name(saved)
         accs = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(saved)]
@@ -4502,7 +4627,19 @@ class MainWindow(QMainWindow):
         page = self._page(kind)
         page.set_loading("جاري تحميل القائمة…")
         client = self.client
-        run_async(lambda: client.section(kind), lambda res, err: self._section_loaded(client, kind, res, err))
+
+        def work():
+            res = client.section(kind)
+            if kind == "live":
+                # the name work behind merging copies is cached: do it here, so the window only
+                # finds answers when it builds the list (cold, it was ~1 s on the GUI thread)
+                order, items = res
+                for c in order:
+                    core.category_key(c); core.category_display(c)
+                for it in items:
+                    core.base_key(it.name); core.category_key(it.cat); core.clean_name(it.name)
+            return res
+        run_async(work, lambda res, err: self._section_loaded(client, kind, res, err))
 
     def _page(self, kind):
         return {"live": self.live, "vod": self.vod, "series": self.series}[kind]
@@ -4524,11 +4661,10 @@ class MainWindow(QMainWindow):
             if any(f.get("all") for f in self.settings.get("follows") or ()) and \
                     time.time() - float(self.settings.get("guide_at") or 0) > 12 * 3600:
                 self.refresh_guide()
-            elif self.pages.currentWidget() is self.follow:
-                self.refresh_guide()
             else:
                 # «تابِع» is ready when you open it: today's matches without asking
-                QTimer.singleShot(12000, lambda c=client: c is self.client and self.refresh_guide())
+                QTimer.singleShot(0 if self.pages.currentWidget() is self.follow else 6000,
+                                  lambda c=client: c is self.client and self.refresh_sports())
         else:
             page.set_data(*res)
 
@@ -4768,6 +4904,135 @@ class MainWindow(QMainWindow):
         ids = [it.extra.get("epg")] + [v.extra.get("epg") for v in it.extra.get("variants") or ()]
         return [i for i in dict.fromkeys(ids) if i]
 
+    SPORT_MAX = 600              # sports channel schedules asked for, at most (one request each)
+    SPORT_TTL = 3600             # kept on disk this long
+
+    def _acct_path(self, name):
+        client = self.client
+        acct = hashlib.sha256(f"{getattr(client, 'server', '')}|{getattr(client, 'username', '')}".encode()).hexdigest()[:16]
+        return os.path.join(core.app_dir("cache"), f"{name}-{acct}.bin")
+
+    def refresh_sports(self, force=False):
+        """Today's and tomorrow's matches, fast: the schedule of each sports channel (one small
+        request per channel, six at a time, favourites and Arabic channels first)."""
+        if self.client_kind() != "xtream" or self.sport_loading or self.live.items is None:
+            return
+        if self.sport_guide and not force and time.time() - self.sport_at < self.SPORT_TTL:
+            return
+        picks, smap = [], {}
+        favs, recent = self.favs, set(self.recent[:40])
+        for it in self.live.items:
+            if not SPORT_RE.search(f"{it.cat} {it.name}"):
+                continue
+            streams = it.extra.get("variants") or [it]
+            for v in streams:
+                eid = v.extra.get("epg")
+                if eid and eid not in smap:
+                    smap[eid] = it
+                    arabic = bool(re.search(r"[\u0600-\u06FF]|\b(?:AR|SA|KSA|ARAB)\b", f"{it.cat} {it.name}", re.I))
+                    rank = 0 if it.key in favs else 1 if it.key in recent else 2 if arabic else 3
+                    picks.append((rank, it.num or 0, eid, v))
+        if not picks:
+            self.sport_guide, self.sport_at = {}, time.time()
+            self.follow.set_status()
+            return
+        picks.sort(key=lambda p: (p[0], p[1]))
+        picks = picks[:self.SPORT_MAX]
+        self.sport_map = smap
+        client, path = self.client, self._acct_path("sports")
+        if not force:
+            hit = core.load_guide(path)
+            if hit and time.time() - float(hit[1].get("at") or 0) < self.SPORT_TTL:
+                g = {eid: list(p) for eid, p in hit[0].items()}
+                self._sports_batch(client, g)
+                self.sport_at = float(hit[1]["at"])
+                self.follow.set_status()
+                return
+        self.sport_loading, self.sport_progress = True, (0, len(picks))
+        self.sport_guide, self.sport_games = {}, {}
+        self.follow.set_status()
+        bus = _Batches()
+        self._sport_bus = bus
+        bus.batch.connect(lambda b, c=client: self._sports_batch(c, b), Qt.QueuedConnection)
+        bus.done.connect(lambda all_, c=client, p=path: self._sports_done(c, all_, p), Qt.QueuedConnection)
+
+        def one(eid, v):
+            try:
+                lst = client.short_epg(v, limit=48)
+            except Exception:  # noqa: BLE001 - one channel failing is not the table failing
+                return eid, []
+            out = []
+            for e in lst:
+                t = core.match_in_desc(e["title"], e.get("desc") or "") or e["title"]
+                out.append((e["start"], e["stop"], t))
+            out.sort()
+            return eid, out
+
+        def work():
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            allg, part, last = {}, {}, time.monotonic()
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                futs = [ex.submit(one, eid, v) for _r, _n, eid, v in picks]
+                for f in as_completed(futs):
+                    eid, out = f.result()
+                    if out:
+                        allg[eid] = part[eid] = out
+                    part.setdefault("\0n", 0)
+                    part["\0n"] += 1
+                    if time.monotonic() - last > 1.0:
+                        bus.batch.emit(part)
+                        part, last = {}, time.monotonic()
+            if part:
+                bus.batch.emit(part)
+            bus.done.emit(allg)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _sports_batch(self, client, part):
+        if client is not self.client:
+            return
+        n = part.pop("\0n", 0)
+        if n:
+            d, t = self.sport_progress
+            self.sport_progress = (d + n, t)
+        for eid, lst in part.items():
+            self.sport_guide[eid] = lst
+            for _st, _sp, title in lst:
+                if title not in self.sport_games:
+                    self.sport_games[title] = core.match_parts(title)
+        self._games_cache = (None,)
+        if self.pages.currentWidget() is self.follow:
+            self.follow.games_changed()
+        else:
+            self.follow.set_status()
+
+    def _sports_done(self, client, allg, path):
+        if client is not self.client:
+            return
+        self.sport_loading, self.sport_at = False, time.time()
+        try:
+            if allg:
+                tlist, idx, packed = [], {}, {}
+                from array import array
+                for eid, lst in allg.items():
+                    ti = array("I")
+                    for _a, _b, t in lst:
+                        n = idx.get(t)
+                        if n is None:
+                            n = idx[t] = len(tlist)
+                            tlist.append(t)
+                        ti.append(n)
+                    packed[eid] = core.Progs(array("q", (e[0] for e in lst)), array("q", (e[1] for e in lst)), ti, tlist)
+                core.save_guide(path, packed, {"at": self.sport_at})
+        except OSError:
+            pass
+        settle_gc()
+        self._games_cache = (None,)
+        if self.pages.currentWidget() is self.follow:
+            self.follow.games_changed(final=True)
+        else:
+            self.follow.set_status()
+
     def refresh_guide(self, force=False):
         if self.client_kind() != "xtream" or self.guide_loading:
             return
@@ -4797,12 +5062,29 @@ class MainWindow(QMainWindow):
                 if hit and time.time() - float(hit[1].get("at") or 0) < 6 * 3600:
                     g, at = hit[0], float(hit[1]["at"])
             if g is None:
-                g = client.guide(set(gmap), sport_ids=sport)
-                at = time.time()
+                # read in a separate process: a Python thread chewing through hundreds of MB of XML
+                # competes with the window for the interpreter and everything stutters meanwhile
+                import multiprocessing
+                ctx = multiprocessing.get_context("spawn")
+                err_path = path + ".err"
                 try:
-                    core.save_guide(path, g, {"at": at})
+                    os.remove(err_path)
                 except OSError:
                     pass
+                proc = ctx.Process(target=core.guide_to_file, daemon=True,
+                                   args=(client.guide_url(), sorted(gmap), sorted(sport), path))
+                proc.start()
+                proc.join(20 * 60)
+                if proc.is_alive():
+                    proc.terminate()
+                    raise core.TooLarge("تحميل دليل البرامج أخذ وقت طويل جداً")
+                if os.path.exists(err_path):
+                    with open(err_path, encoding="utf-8") as f:
+                        raise ValueError(f.read()[:300] or "تعذّر تحميل دليل البرامج")
+                hit = core.load_guide(path)
+                if not hit:
+                    raise ValueError("تعذّر قراءة دليل البرامج")
+                g, at = hit[0], float(hit[1].get("at") or time.time())
             idx = core.guide_index(g)
             return g, idx, core.match_index(idx), at
         run_async(work, lambda res, err: self._guide_loaded(client, gmap, res, err))
@@ -4843,28 +5125,40 @@ class MainWindow(QMainWindow):
                 uniq.append((it, e, eid))
         return uniq
 
+    MATCH_LEN = 150 * 60         # a football match is over two and a half hours after kick-off
+
     def todays_games(self, days=2):
-        """Matches in the guide from now to the end of tomorrow: one entry per match, however
-        many of your channels carry it. [{a, b, comp, start, stop, rows: [(item, e, epg id)]}]"""
-        if not self.guide_games:
+        """Matches from now to the end of tomorrow: one entry per match, however many of your
+        channels carry it; finished ones left out.
+        [{a, b, comp, league, start, stop, rows: [(item, e, epg id)]}]"""
+        if not self.guide_games and not self.sport_games:
             return []
         now = time.time()
-        ck = (id(self.guide_games), days, int(now // 60))
+        ck = (id(self.guide_games), len(self.sport_guide), days, int(now // 60))
         if getattr(self, "_games_cache", (None,))[0] == ck:
             return self._games_cache[1]
         end = datetime.datetime.combine(datetime.date.today() + datetime.timedelta(days=days),
                                         datetime.time()).timestamp()
-        games, sport = self.guide_games, {}
+        sport = {}
         found = []
-        for eid, lst in self.guide.items():
-            it = self.guide_map.get(eid)
+
+        def sources():
+            for eid, lst in self.guide.items():
+                yield eid, lst, self.guide_map.get(eid), self.guide_games
+            for eid, lst in self.sport_guide.items():
+                if eid not in self.guide:
+                    yield eid, lst, self.sport_map.get(eid) or self.guide_map.get(eid), self.sport_games
+
+        for eid, lst, it, games in sources():
             if it is None:
                 continue
             for e in lst:
                 if e[0] >= end:
                     break
                 m = games.get(e[2])
-                if m is None or e[1] <= now or e[1] - e[0] > 5 * 3600:
+                if m is None or e[1] - e[0] > 5 * 3600:
+                    continue
+                if now >= min(e[1], e[0] + self.MATCH_LEN):   # over (the slot may run on with the studio)
                     continue
                 if not m[3]:                               # «A - B» counts only on a sports channel
                     s = sport.get(it.key)
@@ -4881,12 +5175,15 @@ class MainWindow(QMainWindow):
                 k = keys[m] = tuple(sorted((core.search_norm(m[0]), core.search_norm(m[1]))))
             g = open_.get(k)
             if g is None or start - g["start"] > 1800:     # the same pairing hours later is another match
-                g = open_[k] = {"a": m[0], "b": m[1], "comp": m[2], "start": start, "stop": e[1], "rows": [], "keys": set()}
+                g = open_[k] = {"a": m[0], "b": m[1], "comp": m[2], "start": start, "stop": e[1], "rows": [],
+                                "keys": set(), "title": e[2]}
                 out.append(g)
             if it.key not in g["keys"]:
                 g["keys"].add(it.key)
                 g["rows"].append((it, e, eid))
                 g["comp"] = g["comp"] or m[2]
+        for g in out:
+            g["league"] = leagues.league_of(g["a"], g["b"], g["comp"], g["title"])
         out.sort(key=lambda g: g["start"])
         self._games_cache = (ck, out)
         return out
@@ -4902,7 +5199,10 @@ class MainWindow(QMainWindow):
             self.settings.setdefault("follows", []).insert(0, f)
         if alert_all:
             f["all"] = True
-            self._remind_all(text, save=False)
+            if self.guide:
+                self._remind_all(text, save=False)
+            else:
+                self.refresh_guide()             # every airing needs the full guide; done when it is in
         self.save_reminders()
         self.follow.refresh_follows()
         self.follow.show_results()
@@ -5407,6 +5707,10 @@ class MainWindow(QMainWindow):
         if on == self.theater:
             return
         self.theater = on
+        if on:
+            QApplication.instance().installEventFilter(self)
+        else:
+            QApplication.instance().removeEventFilter(self)
         self.nav.setVisible(not on)
         self.live.set_theater(on)
         if on:
@@ -5507,4 +5811,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()      # the guide reader runs in its own process (see refresh_guide)
     main()

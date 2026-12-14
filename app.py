@@ -25,9 +25,9 @@ try:
 except Exception:  # noqa: BLE001
     vlc = None
 
-from PySide6.QtCore import QAbstractListModel, QByteArray, QEvent, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, \
+from PySide6.QtCore import QAbstractListModel, QBuffer, QByteArray, QEvent, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, \
     QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QLinearGradient, \
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, \
     QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvg import QSvgRenderer
@@ -418,6 +418,20 @@ class _Job(QObject):
 _jobs = set()
 
 
+def ar_minutes(n):
+    """Arabic counts: دقيقة، دقيقتين، 3 دقائق، 15 دقيقة"""
+    return "دقيقة" if n == 1 else "دقيقتين" if n == 2 else f"{n} دقائق" if 3 <= n <= 10 else f"{n} دقيقة"
+
+
+def settle_gc():
+    """Lists and the guide are hundreds of thousands of long-lived objects. Python's full garbage
+    collection walks all of them every so often and the window stops for that long (0.1 s here,
+    several times that on a laptop). Moving what is loaded out of its reach makes those passes free;
+    objects still go away as usual when nothing refers to them."""
+    import gc
+    gc.freeze()
+
+
 def run_async(fn, cb):
     """Run fn() in a thread, then cb(result, error) on the GUI thread."""
     job = _Job()
@@ -518,15 +532,34 @@ class EmptyState(QWidget):
 
 # ------------------------------------------------------------------ images (logos / posters)
 class ImageCache(QObject):
+    """Logos and posters. Painting only ever reads memory: reading the disk, decoding and scaling
+    run on worker threads (big provider logos take tens of ms each to decode, which froze
+    scrolling when it happened in paint). Downloads go newest-first, so the rows on screen load
+    before the ones scrolled past."""
     loaded = Signal(str)
+    _ready = Signal(object, object)           # (key, QImage or None), from a worker thread
+
+    ACTIVE = 6                                # downloads at once
+    MAX_IMAGE = 8 * 1024 * 1024               # a logo/poster is never this big: stop the download
+    MAX_DISK, KEEP_DISK = 400 << 20, 250 << 20
 
     def __init__(self):
         super().__init__()
+        from concurrent.futures import ThreadPoolExecutor
         self.nam = QNetworkAccessManager(self)
         self.mem = OrderedDict()
-        self.pending, self.failed = set(), set()
+        self.failed = set()
+        self.loading = set()                  # keys being read or decoded
+        self.waiting = {}                     # url -> keys that want it once it is downloaded
+        self.queue = OrderedDict()            # urls to download, newest last
+        self.active = 0
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="images")
         self.dir = core.app_dir("cache")
+        self._ready.connect(self._on_ready, Qt.QueuedConnection)
         threading.Thread(target=self._prune, daemon=True).start()
+
+    def _path(self, url):
+        return os.path.join(self.dir, hashlib.md5(url.encode()).hexdigest())
 
     def get(self, url, w, h, fill=False):
         if not url or not url.lower().startswith("http"):
@@ -538,30 +571,105 @@ class ImageCache(QObject):
             return pm
         if url in self.failed:
             return None
+        if key in self.loading:
+            if url in self.queue:
+                self.queue.move_to_end(url)   # still wanted: to the front of the line
+            return None
         if not core.safe_image_url(url):        # untrusted list: no file:, UNC or other local sources
             self.failed.add(url)
             return None
-        path = os.path.join(self.dir, hashlib.md5(url.encode()).hexdigest())
+        self.loading.add(key)
+        dpr = QApplication.instance().devicePixelRatio()
+        self.pool.submit(self._from_disk, key, dpr)
+        return None
+
+    @staticmethod
+    def _decode(data_or_path, w, h, fill, dpr):
+        """Decode straight to the size it is drawn at (off the GUI thread)."""
+        if isinstance(data_or_path, bytes):
+            buf = QBuffer(); buf.setData(QByteArray(data_or_path)); buf.open(QBuffer.ReadOnly)
+            r = QImageReader(buf)
+        else:
+            r = QImageReader(data_or_path)
+        r.setAutoTransform(True)
+        src = r.size()
+        if src.isValid() and src.width() > 0 and src.height() > 0:
+            tw, th = int(w * dpr), int(h * dpr)
+            k = (max if fill else min)(tw / src.width(), th / src.height())
+            if k < 1:
+                r.setScaledSize(QSize(max(1, round(src.width() * k)), max(1, round(src.height() * k))))
+        img = r.read()
+        return None if img.isNull() else img
+
+    def _from_disk(self, key, dpr):
+        url, w, h, fill = key
+        path = self._path(url)
+        img = None
         if os.path.exists(path):
-            img = QImage(path)
-            if not img.isNull():
+            img = self._decode(path, w, h, fill, dpr)
+            if img is not None:
                 try:
-                    os.utime(path)                  # recently used: kept when the folder is trimmed
+                    os.utime(path)              # recently used: kept when the folder is trimmed
                 except OSError:
                     pass
-                return self._store(key, img)
-        if url not in self.pending and len(self.pending) < 24:
-            self.pending.add(url)
+        self._ready.emit((key, dpr, False), img)
+
+    def _on_ready(self, kdf, img):
+        key, dpr, final = kdf
+        url = key[0]
+        if img is not None or final:
+            self.loading.discard(key)
+            if img is None:
+                self.failed.add(url)            # downloaded, but not a picture we can read
+                return
+            self._store(key, img, dpr)
+            self.loaded.emit(url)
+            return
+        # not on disk yet: download, newest request first
+        self.waiting.setdefault(url, set()).add((key, dpr))
+        self.queue[url] = None
+        self.queue.move_to_end(url)
+        while len(self.queue) > 300:
+            old, _ = self.queue.popitem(last=False)
+            for k, _d in self.waiting.pop(old, ()):
+                self.loading.discard(k)       # asked again if it scrolls back into view
+        self._pump()
+
+    def _pump(self):
+        while self.active < self.ACTIVE and self.queue:
+            url, _ = self.queue.popitem(last=True)
+            self.active += 1
             req = QNetworkRequest(QUrl(url))
             req.setHeader(QNetworkRequest.UserAgentHeader, core.USER_AGENT)
             req.setTransferTimeout(15000)
             reply = self.nam.get(req)
             reply.downloadProgress.connect(lambda got, _t, r=reply: got > self.MAX_IMAGE and r.abort())
-            reply.finished.connect(lambda r=reply, u=url, p=path: self._done(r, u, p))
-        return None
+            reply.finished.connect(lambda r=reply, u=url: self._done(r, u))
 
-    MAX_IMAGE = 8 * 1024 * 1024              # a logo/poster is never this big: stop the download
-    MAX_DISK, KEEP_DISK = 400 << 20, 250 << 20
+    def _done(self, reply, url):
+        self.active -= 1
+        ok = reply.error() == QNetworkReply.NoError
+        data = bytes(reply.readAll()) if ok else b""
+        reply.deleteLater()
+        wanted = self.waiting.pop(url, set())
+        if not data:
+            self.failed.add(url)
+            for k, _d in wanted:
+                self.loading.discard(k)
+        elif wanted:
+            self.pool.submit(self._from_net, url, data, wanted)
+        self._pump()
+
+    def _from_net(self, url, data, wanted):
+        imgs = [(k, d, self._decode(data, k[1], k[2], k[3], d)) for k, d in wanted]
+        if any(i is not None for _k, _d, i in imgs):
+            try:
+                with open(self._path(url), "wb") as f:
+                    f.write(data)
+            except OSError:
+                pass
+        for k, d, img in imgs:
+            self._ready.emit((k, d, True), img)
 
     def _prune(self):
         """Keep the logo/poster folder from growing forever: drop the oldest files past 400 MB."""
@@ -582,31 +690,18 @@ class ImageCache(QObject):
         except OSError:
             pass
 
-    def _store(self, key, img):
+    def _store(self, key, img, dpr):
         _, w, h, fill = key
-        dpr = QApplication.instance().devicePixelRatio()
-        mode = Qt.KeepAspectRatioByExpanding if fill else Qt.KeepAspectRatio
-        pm = QPixmap.fromImage(img.scaled(QSize(int(w * dpr), int(h * dpr)), mode, Qt.SmoothTransformation))
+        tw, th = int(w * dpr), int(h * dpr)
+        if img.width() > tw * 1.05 or img.height() > th * 1.05 or (fill and (img.width() < tw or img.height() < th)):
+            mode = Qt.KeepAspectRatioByExpanding if fill else Qt.KeepAspectRatio
+            img = img.scaled(QSize(tw, th), mode, Qt.SmoothTransformation)
+        pm = QPixmap.fromImage(img)
         pm.setDevicePixelRatio(dpr)
         self.mem[key] = pm
         if len(self.mem) > 900:
             self.mem.popitem(last=False)
         return pm
-
-    def _done(self, reply, url, path):
-        self.pending.discard(url)
-        data = bytes(reply.readAll())
-        ok = reply.error() == QNetworkReply.NoError and not QImage.fromData(data).isNull()
-        reply.deleteLater()
-        if not ok:
-            self.failed.add(url)
-            return
-        try:
-            with open(path, "wb") as f:
-                f.write(data)
-        except OSError:
-            pass
-        self.loaded.emit(url)
 
 
 # ------------------------------------------------------------------ models & delegates
@@ -3322,6 +3417,7 @@ class FollowPage(QWidget):
     """«تابِع»: type a team or a show, see every coming airing on all your channels, get reminded."""
 
     MAX_ROWS = 50
+    MAX_GAMES = 400            # every match of today and tomorrow, not a sample
 
     def __init__(self, win):
         super().__init__()
@@ -3385,6 +3481,7 @@ class FollowPage(QWidget):
         self.inner.setObjectName("followinner")
         self.inner.setStyleSheet("QWidget#followinner { background: transparent; }")
         self.rows = QVBoxLayout(self.inner)
+        self._pending, self._filling = [], False
         self.rows.setContentsMargins(0, 0, 6, 0)
         self.rows.setSpacing(8)
         self.rows.addStretch(1)
@@ -3434,17 +3531,37 @@ class FollowPage(QWidget):
         if w.client_kind() != "xtream":
             self.status.setText("«تابِع» يحتاج اشتراك Xtream: روابط M3U ما فيها دليل برامج نقدر نقرأه.")
         elif w.guide_loading:
-            self.status.setText("جاري تحميل دليل البرامج من المزوّد… أول مرة ممكن تأخذ دقيقة.")
+            self.status.setText("جاري تحميل دليل البرامج بالخلفية… عند المزوّدين الكبار ياخذ دقيقة أو أكثر، والمرات الجاية يفتح فوراً.")
         elif w.guide_error:
             self.status.setText("تعذّر تحميل دليل البرامج: " + w.guide_error)
         elif w.guide_at:
-            self.status.setText(f"دليل البرامج: آخر تحديث {hhmm(w.guide_at)} · {len(w.guide)} قناة فيها دليل")
+            self.status.setText(f"دليل البرامج: آخر تحديث {hhmm(w.guide_at)} · {len(w.guide)} قناة فيها دليل"
+                                f" · {len(w.todays_games())} مباراة اليوم وبكرة")
         else:
             self.status.setText("")
         self.b_refresh.setEnabled(not w.guide_loading and w.client_kind() == "xtream")
 
+    def _later(self, make):
+        """Rows are real widgets (buttons and all); hundreds built in one go froze the window for a
+        second. The first screenful is built now, the rest a batch per turn of the event loop."""
+        self._pending.append(make)
+        if len(self._pending) == 1 and not self._filling:
+            self._filling = True
+            QTimer.singleShot(0, self._fill_some)
+
+    def _fill_some(self):
+        t = time.perf_counter()
+        while self._pending and time.perf_counter() - t < 0.03:
+            w = self._pending.pop(0)()
+            self.rows.insertWidget(self.rows.count() - 1, w)
+        if self._pending:
+            QTimer.singleShot(0, self._fill_some)
+        else:
+            self._filling = False
+
     def show_results(self):
         self.set_status()
+        self._pending = []
         while self.rows.count() > 1:
             it = self.rows.takeAt(0)
             if it.widget():
@@ -3464,10 +3581,8 @@ class FollowPage(QWidget):
             d = day_label(e[0])
             if d != day:
                 day = d
-                h = label(d, "dim")
-                h.setStyleSheet("font-weight: 600; padding-top: 6px;")
-                self.rows.insertWidget(self.rows.count() - 1, h)
-            self.rows.insertWidget(self.rows.count() - 1, AiringRow(self, ch_item, e, epg_id))
+                self._day_head(d)
+            self._later(lambda a=ch_item, b=e, c=epg_id: AiringRow(self, a, b, c))
             n += 1
         self.scroll.setVisible(n > 0)
         self.empty.setVisible(n == 0)
@@ -3477,13 +3592,14 @@ class FollowPage(QWidget):
                                else "ننتظر دليل البرامج…" if self.win.guide_loading
                                else f"ما لقينا مواعيد قادمة لـ\n{iso(q)}\nجرّب الاسم بالإنجليزي كمان، مثل: Al Hilal")
         elif len(hits) > self.MAX_ROWS:
-            more = label(f"وفيه {len(hits) - self.MAX_ROWS} موعد ثاني أبعد. خصّص البحث أكثر لو تبيها.", "dim")
-            self.rows.insertWidget(self.rows.count() - 1, more)
+            self._later(lambda k=len(hits) - self.MAX_ROWS: label(f"وفيه {k} موعد ثاني أبعد. خصّص البحث أكثر لو تبيها.", "dim"))
 
     def _day_head(self, text):
-        h = label(text, "dim")
-        h.setStyleSheet("font-weight: 600; padding-top: 6px;")
-        self.rows.insertWidget(self.rows.count() - 1, h)
+        def make():
+            h = label(text, "dim")
+            h.setStyleSheet("font-weight: 600; padding-top: 6px;")
+            return h
+        self._later(make)
 
     def show_games(self):
         """Nothing typed: the day's matches on your channels, straight from the guide."""
@@ -3497,20 +3613,43 @@ class FollowPage(QWidget):
         for d, lst in days.items():
             k = len(lst)
             self._day_head(f"مباريات {d}  ·  {k} {'مباراة' if k == 1 or k > 10 else 'مباريات'}")
-            for g in lst[:self.MAX_ROWS - n]:
+            for g in lst[:self.MAX_GAMES - n]:
                 it, e, eid = g["rows"][0]
-                self.rows.insertWidget(self.rows.count() - 1, AiringRow(self, it, e, eid, game=g))
+                self._later(lambda a=it, b=e, c=eid, gg=g: AiringRow(self, a, b, c, game=gg))
                 n += 1
-            if n >= self.MAX_ROWS:
+            if n >= self.MAX_GAMES:
                 break
         self.scroll.setVisible(n > 0)
         self.empty.setVisible(n == 0)
         if n == 0:
             w = self.win
-            self.empty.setText("ننتظر دليل البرامج…" if w.guide_loading
-                               else "ما لقينا مباريات في دليل البرامج لليوم وبكرة.\n"
-                                    "اكتب اسم فريق فوق عشان تبحث في كل البرامج." if w.guide
+            self.empty.setText("ننتظر دليل البرامج… يتحمّل بالخلفية، وتقدر تكمل مشاهدة" if w.guide_loading
+                               else self._why_no_games() if w.guide
                                else "اكتب اسم فريق أو برنامج تبي تتابعه")
+
+    def _why_no_games(self):
+        """An empty table says why, with what the provider's guide actually calls things."""
+        w = self.win
+        sport = {eid for eid, it in w.guide_map.items() if SPORT_RE.search(f"{it.cat} {it.name}")}
+        with_guide = [eid for eid in sport if w.guide.get(eid)]
+        if not sport:
+            return ("ما لقينا قنوات رياضية في قائمتك.\n"
+                    "اكتب اسم فريق فوق عشان تبحث في كل البرامج.")
+        if not with_guide:
+            return (f"عندك {len(sport)} قناة رياضية، بس المزوّد ما عطاها دليل برامج،\n"
+                    "فما نقدر نعرف مواعيد المباريات منها.")
+        now, seen = time.time(), []
+        for eid in with_guide:
+            for st, sp, title in w.guide[eid]:
+                if sp > now and title not in seen:
+                    seen.append(title)
+                    break
+            if len(seen) >= 4:
+                break
+        ex = "\n".join(f"• {iso(t[:70])}" for t in seen)
+        return ("المزوّد ما يكتب أسماء الفرق في عناوين برامج قنواتك الرياضية،\n"
+                "فما نقدر نطلع المباريات منها. ابحث باسم الفريق فوق.\n\n"
+                f"أمثلة من عناوين دليله الحين:\n{ex}")
 
     def refresh_follows(self):
         while self.follow_box.count():
@@ -3626,7 +3765,7 @@ class MomentCard(QWidget):
             return
         left = self.rem["start"] - time.time()
         mins = max(0, math.ceil(left / 60))
-        self.title.setText("بدأت الآن" if left <= 0 else f"تبدأ بعد {mins} دقيقة" if mins > 1 else "تبدأ خلال دقيقة")
+        self.title.setText("بدأت الآن" if left <= 0 else f"تبدأ بعد {ar_minutes(mins)}" if mins > 1 else "تبدأ خلال دقيقة")
         it = self.win.find_live(self.rem["ch"])
         self.sub.setText(iso(self.rem["title"]) + ("  ·  " + iso(core.clean_name(it.name)) if it else ""))
         self.ring.update()
@@ -4378,6 +4517,7 @@ class MainWindow(QMainWindow):
             page.empty.show_retry(lambda k=kind: self.load_section(k))
             return
         self.data[kind] = res
+        settle_gc()
         if kind == "live":
             self.rebuild_live()
             # «تابِع» with "remind me of every airing": refresh the guide twice a day in the background
@@ -4386,6 +4526,9 @@ class MainWindow(QMainWindow):
                 self.refresh_guide()
             elif self.pages.currentWidget() is self.follow:
                 self.refresh_guide()
+            else:
+                # «تابِع» is ready when you open it: today's matches without asking
+                QTimer.singleShot(12000, lambda c=client: c is self.client and self.refresh_guide())
         else:
             page.set_data(*res)
 
@@ -4643,10 +4786,25 @@ class MainWindow(QMainWindow):
         self.guide_loading, self.guide_error = True, ""
         self.follow.set_status()
         client = self.client
+        sport = {eid for eid, it in gmap.items() if SPORT_RE.search(f"{it.cat} {it.name}")}
+        # the parsed guide is kept on disk for 6 hours: opening the app again does not download it again
+        acct = hashlib.sha256(f"{getattr(client, 'server', '')}|{getattr(client, 'username', '')}".encode()).hexdigest()[:16]
+        path = os.path.join(core.app_dir("cache"), f"guide-{acct}.bin")
         def work():
-            g = client.guide(set(gmap))
+            g, at = None, 0
+            if not force:
+                hit = core.load_guide(path)
+                if hit and time.time() - float(hit[1].get("at") or 0) < 6 * 3600:
+                    g, at = hit[0], float(hit[1]["at"])
+            if g is None:
+                g = client.guide(set(gmap), sport_ids=sport)
+                at = time.time()
+                try:
+                    core.save_guide(path, g, {"at": at})
+                except OSError:
+                    pass
             idx = core.guide_index(g)
-            return g, idx, core.match_index(idx)
+            return g, idx, core.match_index(idx), at
         run_async(work, lambda res, err: self._guide_loaded(client, gmap, res, err))
 
     def _guide_loaded(self, client, gmap, res, err):
@@ -4656,8 +4814,9 @@ class MainWindow(QMainWindow):
         if err:
             self.guide_error = core.human_error(err)
         else:
-            self.guide, self.guide_index, self.guide_games = res
-            self.guide_map, self.guide_at = gmap, time.time()
+            self.guide, self.guide_index, self.guide_games, at = res
+            self.guide_map, self.guide_at = gmap, at
+            settle_gc()
             self.settings["guide_at"] = self.guide_at
             for f in self.settings.get("follows") or ():
                 if f.get("all"):

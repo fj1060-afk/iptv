@@ -123,7 +123,7 @@ object Guide {
     class Parts(val a: String, val b: String, val comp: String, val strong: Boolean)
 
     private val REPLAY = Regex("(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|\\(r\\)|\\bre-?air|recorded|best of|goals)", RegexOption.IGNORE_CASE)
-    private val LIVE = Regex("^\\s*(?:\\(?\\s*(?:live|مباشر|بث مباشر|ᴸᴵⱽᴱ)\\s*\\)?\\s*[:|\\-–—]?\\s*)+|\\s*[(\\[]\\s*(?:live|مباشر|hd|fhd|4k)\\s*[)\\]]\\s*$", RegexOption.IGNORE_CASE)
+    private val LIVE = Regex("^\\s*(?:\\(?\\s*(?:live(?![a-z])|مباشر|بث مباشر|ᴸᴵⱽᴱ)\\s*\\)?\\s*[:|\\-–—]?\\s*)+|\\s*[(\\[]\\s*(?:live|مباشر|hd|fhd|4k)\\s*[)\\]]\\s*$", RegexOption.IGNORE_CASE)
     private val STRONG = Regex("\\s+(?:vs\\.?|v\\.?|x|×|ضد)\\s+", RegexOption.IGNORE_CASE)
     private val WEAK = Regex("\\s+[-–—]\\s+")
     private val CUT = Regex("\\s+[-–—|]\\s+|\\s*[(\\[]|\\s*[:|]\\s*")

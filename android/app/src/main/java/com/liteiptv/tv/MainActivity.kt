@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -317,27 +318,49 @@ class MainActivity : Activity() {
         val src = source ?: return
         scope.launch {
             val acct = store.account?.let { "${it.optString("server")}|${it.optString("user")}|${it.optString("m3u")}" } ?: ""
+            // the copy on the device shows at once, even a few days old; an old one is
+            // refreshed behind it, so only the very first opening waits for the download
+            var stale = false
             val r = withContext(Dispatchers.IO) {
                 runCatching {
-                    // from the device when it is fresh; else downloaded, and kept (before merging changes it)
-                    Catalog.load(this@MainActivity, acct, kind)
-                        ?: src.section(kind).also { Catalog.save(this@MainActivity, acct, kind, it) }
+                    Catalog.load(this@MainActivity, acct, kind, Catalog.KEEP_MS)?.also {
+                        stale = (Catalog.age(this@MainActivity, acct, kind) ?: 0) > Catalog.FRESH_MS
+                    } ?: download(src, acct, kind)
                 }
             }
             if (src !== source) return@launch
             val cbs = loading.remove(kind) ?: return@launch
             r.onSuccess { s0 ->
-                val s = withContext(Dispatchers.Default) {
-                    val x = if (kind == "live") mergeLive(s0) else s0
-                    // ids are a hash of the link, made the first time they are asked: make them here,
-                    // not on the main thread (80k of them froze the films page for seconds on a TV)
-                    for (it in x.items) { it.key; it.title; for (v in it.variants) v.key }
-                    if (kind == "live") liveIndex = x.items.associateBy { it.key }
-                    x
-                }
+                val s = prepare(kind, s0)
                 sections[kind] = s; cbs.forEach { it(s, null) }
+                if (stale) refreshLater(src, acct, kind)
             }
                 .onFailure { e -> val m = Net.human(e); cbs.forEach { it(null, m) } }
+        }
+    }
+
+    /** Downloaded and kept on the device (before merging changes it). */
+    private fun download(src: Source, acct: String, kind: String): Section {
+        Net.counted = 0
+        return src.section(kind).also { Catalog.save(this, acct, kind, it) }
+    }
+
+    private suspend fun prepare(kind: String, s0: Section): Section = withContext(Dispatchers.Default) {
+        val x = if (kind == "live") mergeLive(s0) else s0
+        // ids are a hash of the link, made the first time they are asked: make them here,
+        // not on the main thread (80k of them froze the films page for seconds on a TV)
+        for (it in x.items) { it.key; it.title; for (v in it.variants) v.key }
+        if (kind == "live") liveIndex = x.items.associateBy { it.key }
+        x
+    }
+
+    /** A list older than 12 hours: download it quietly; the new one is used from the next visit. */
+    private fun refreshLater(src: Source, acct: String, kind: String) {
+        scope.launch {
+            delay(if (kind == "live") 8000 else 20000)          // after the screen has settled
+            val r = withContext(Dispatchers.IO) { runCatching { download(src, acct, kind) } }
+            if (src !== source) return@launch
+            r.onSuccess { sections[kind] = prepare(kind, it) }
         }
     }
 

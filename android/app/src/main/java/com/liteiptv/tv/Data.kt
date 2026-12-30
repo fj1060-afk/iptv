@@ -65,6 +65,9 @@ class Info(
 )
 
 object Net {
+    /** Items read so far by the list being downloaded (shown while it loads). */
+    @Volatile @JvmStatic var counted = 0
+
     fun open(url: String, timeoutS: Int): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15000
@@ -223,6 +226,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
             var i = 0
             while (r.hasNext()) {
                 i++
+                if (i and 255 == 0) Net.counted = i
                 val o = readFlat(r) ?: continue
                 val cat = names[o["category_id"]] ?: ""
                 when (kind) {

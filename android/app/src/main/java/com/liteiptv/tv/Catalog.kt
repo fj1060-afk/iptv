@@ -17,9 +17,16 @@ object Catalog {
 
     private fun file(ctx: Context, acct: String, kind: String) = File(ctx.filesDir, "catalog-${sha(acct).take(16)}-$kind.bin")
 
-    fun load(ctx: Context, acct: String, kind: String): Section? {
+    /** Kept this long at most: older lists are downloaded before anything shows. */
+    const val KEEP_MS = 7 * 24 * 3600_000L
+
+    /** How old the kept lists are (ms), or null when there are none. */
+    fun age(ctx: Context, acct: String, kind: String): Long? =
+        file(ctx, acct, kind).takeIf { it.exists() }?.let { System.currentTimeMillis() - it.lastModified() }
+
+    fun load(ctx: Context, acct: String, kind: String, maxAge: Long = FRESH_MS): Section? {
         val f = file(ctx, acct, kind)
-        if (!f.exists() || System.currentTimeMillis() - f.lastModified() > FRESH_MS) return null
+        if (!f.exists() || System.currentTimeMillis() - f.lastModified() > maxAge) return null
         return runCatching {
             DataInputStream(BufferedInputStream(f.inputStream(), 1 shl 16)).use { d ->
                 if (d.readInt() != VERSION) return null

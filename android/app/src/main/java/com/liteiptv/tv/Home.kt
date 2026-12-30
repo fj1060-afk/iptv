@@ -55,8 +55,12 @@ class HomePage(home: HomeScreen) : Page(home) {
         rows.removeAllViews(); firstTile = null
         val live = a.sections["live"]
         val vod = a.sections["vod"]
-        if (live == null) a.section("live") { s, _ -> if (s != null && home.page === this) build() }
-        if (vod == null && a.source is Xtream) a.section("vod") { s, _ -> if (s != null && home.page === this) build() }
+        // the channels first and alone; the films only when one is half watched, and after them
+        if (live == null) a.section("live") { s, err ->
+            loadErr = err
+            if (home.page === this) build()
+        } else if (vod == null && a.source is Xtream && a.store.positionKeys().isNotEmpty())
+            a.section("vod") { s, _ -> if (s != null && home.page === this) build() }
         val idx = a.liveIndex
         val favs = a.store.favs.mapNotNull { idx[it] }
         val recent = a.store.recent.mapNotNull { idx[it] }.filter { it.key !in a.store.favs }
@@ -72,14 +76,37 @@ class HomePage(home: HomeScreen) : Page(home) {
         val first = picks.firstOrNull()
         if (first == null) {
             show(null)
-            empty.text = if (live == null) "نحمّل قوائمك…" else "اختر قناة من «مباشر» أو فيلم من «أفلام»، وبتلقاها هنا المرة الجاية"
+            val err = loadErr
+            empty.text = when {
+                live != null -> "اختر قناة من «مباشر» أو فيلم من «أفلام»، وبتلقاها هنا المرة الجاية"
+                err != null -> "ما قدرنا نحمّل القنوات:\n$err"
+                else -> loadingText()
+            }
             empty.visibility = View.VISIBLE
-            watch.visibility = View.GONE
+            if (live == null && err != null) {
+                watch.visibility = View.VISIBLE; watch.text = "حاول مرة ثانية"
+                watch.setOnClickListener { loadErr = null; build() }
+            } else watch.visibility = View.GONE
+            if (live == null && err == null) { a.ui.removeCallbacks(ticker); a.ui.postDelayed(ticker, 700) }
         } else {
             empty.visibility = View.GONE
             watch.visibility = View.VISIBLE
             show(first)
         }
+    }
+
+    private var loadErr: String? = null
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (a.sections["live"] != null || loadErr != null || home.page !== this@HomePage) return
+            empty.text = loadingText(); a.ui.postDelayed(this, 700)
+        }
+    }
+
+    private fun loadingText(): String {
+        val n = Net.counted
+        return if (n > 0) "نحمّل قائمة القنوات من مزوّدك…  ${String.format(java.util.Locale.US, "%,d", n)} قناة"
+        else "نتصل بمزوّدك ونحمّل قائمة القنوات…\nأول مرة بس تاخذ وقت، بعدها تفتح من الجهاز مباشرة"
     }
 
     private fun vodPick(it: Item): Pick {
@@ -104,6 +131,7 @@ class HomePage(home: HomeScreen) : Page(home) {
         title.text = iso(p.item.title)
         meta.text = p.meta
         watch.text = if (p.resumeMs > 0) "أكمل المشاهدة" else "شاهد الآن"
+        watch.setOnClickListener { current?.let { open(it) } }
         home.backdrop(p.picture.ifBlank { null })
     }
 

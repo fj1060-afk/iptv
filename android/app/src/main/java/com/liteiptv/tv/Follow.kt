@@ -59,7 +59,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
     private val msg = a.text("", 18f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
     private val head = a.text("", 16f, C.MUTED, Fonts.uiSemi)
     private val field = EditText(a).apply {
-        hint = "تابِع فريق أو برنامج… مثل: الهلال / Al Hilal"
+        hint = "اكتب اسم فريقك"
         setHintTextColor(C.DIM); setTextColor(C.TXT); typeface = Fonts.ui; textSize = 18f
         isSingleLine = true
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI

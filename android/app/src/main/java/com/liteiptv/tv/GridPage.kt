@@ -13,49 +13,45 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 
 /** A poster: picture with a white focus frame, rating in the corner, title under it. */
-fun MainActivity.posterCard(): View = vbox(8).apply {
+fun MainActivity.posterCard(): View = FrameLayout(this).apply {
     isFocusable = true; isClickable = true
-    layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { setMargins(dp(7), dp(7), dp(7), dp(9)) }
-    val frame = FrameLayout(this@posterCard).apply {
-        background = rr(C.SURF2, dpf(16f))
-        clipToOutline = true
-        foreground = ringBg(16)
-        isDuplicateParentStateEnabled = true
-    }
-    frame.addView(ImageView(this@posterCard).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, flp(MATCH, MATCH))
-    frame.addView(text("", 18f, C.DIM, Fonts.uiSemi, lines = 3).apply {
+    layoutParams = RecyclerView.LayoutParams(MATCH, dp(206)).apply { setMargins(dp(6), dp(6), dp(6), dp(8)) }
+    background = rr(C.SURF2, dpf(14f))
+    foreground = ringBg(14)
+    clipToOutline = true
+    addView(ImageView(this@posterCard).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, flp(MATCH, MATCH))
+    addView(text("", 16f, C.DIM, Fonts.uiSemi, lines = 3).apply {
         gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER; setPadding(dp(10), 0, dp(10), 0)
     }, flp(MATCH, WRAP, Gravity.CENTER))
-    frame.addView(text("", 13f, C.ON_ACC, Fonts.numSemi).apply {
-        background = rr(C.GOLD, dpf(9f)); setPadding(dp(8), dp(2), dp(8), dp(2))
-    }, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
-    frame.addView(ProgressLine(this@posterCard).apply { color = C.HI }, flp(MATCH, dp(4), Gravity.BOTTOM).apply {
-        setMargins(dp(10), 0, dp(10), dp(10))
-    })
-    addView(frame, lp(MATCH, dp(186)))
-    addView(text("", 15f, C.MUTED, Fonts.uiMed, lines = 2).apply {
-        setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(C.TXT, C.MUTED)))
-        isDuplicateParentStateEnabled = true
-    })
+    addView(text("", 12f, C.ON_ACC, Fonts.numSemi).apply {
+        background = rr(C.GOLD, dpf(8f)); setPadding(dp(7), dp(1), dp(7), dp(2))
+    }, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(7), dp(7), dp(7), dp(7)) })
+    addView(View(this@posterCard).apply {
+        background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
+            intArrayOf(0xE609090B.toInt(), 0x0009090B))
+    }, flp(MATCH, dp(70), Gravity.BOTTOM))
+    addView(text("", 14f, C.TXT, Fonts.uiSemi, lines = 2).apply {
+        setPadding(dp(10), 0, dp(10), dp(9)); textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+    }, flp(MATCH, WRAP, Gravity.BOTTOM))
+    addView(ProgressLine(this@posterCard).apply { color = C.ACC }, flp(MATCH, dp(3), Gravity.BOTTOM))
     setOnFocusChangeListener { v, has -> if (has) ambient.show(v.tag as? String) }
     scaleOnFocus(1.06f)
 }
 
 fun MainActivity.bindPoster(v: View, it: Item, progress: Float = 0f) {
-    v as LinearLayout
+    v as FrameLayout
     v.tag = it.logo
-    val frame = v.getChildAt(0) as FrameLayout
-    val img = frame.getChildAt(0) as ImageView
-    val fallback = frame.getChildAt(1) as TextView
-    Images.load(img, it.logo, dp(130) * 2)
+    val img = v.getChildAt(0) as ImageView
+    val fallback = v.getChildAt(1) as TextView
+    Images.load(img, it.logo, dp(140) * 2)
     fallback.text = it.title
     fallback.visibility = if (it.logo.isBlank()) View.VISIBLE else View.GONE
-    val r = frame.getChildAt(2) as TextView
+    val r = v.getChildAt(2) as TextView
     r.text = it.rating; r.visibility = if (it.rating.isEmpty()) View.GONE else View.VISIBLE
-    val bar = frame.getChildAt(3) as ProgressLine
+    (v.getChildAt(4) as TextView).text = iso(it.title)
+    val bar = v.getChildAt(5) as ProgressLine
     bar.visibility = if (progress > 0f) View.VISIBLE else View.GONE
     bar.fraction = progress
-    (v.getChildAt(1) as TextView).text = iso(it.title)
 }
 
 class GridPage(home: HomeScreen, val kind: String) : Page(home) {
@@ -69,15 +65,18 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
     private val catList = RecyclerView(a)
     private val grid = RecyclerView(a)
     private val msg = a.text("", 18f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
-    private val head = a.text("", 15f, C.DIM, Fonts.uiSemi)
     private var lastFocus = 0
 
+    private val title = a.text(if (kind == "vod") "الأفلام" else "المسلسلات", 32f, C.TXT, Fonts.uiBold)
+    private val meta = a.text("", 15f, C.MUTED, Fonts.ui)
+
+    // V3: the categories are a row of chips under the title
     private val catRows = Rows<String>({
-        a.text("", 16f, C.TXT, Fonts.uiMed, focusAware = true).apply {
+        a.text("", 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
             isFocusable = true; isClickable = true
-            background = a.focusBg(14)
-            setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11))
-            layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { bottomMargin = a.dp(2) }
+            background = a.focusBg(20)
+            setPadding(a.dp(18), a.dp(7), a.dp(18), a.dp(8))
+            layoutParams = RecyclerView.LayoutParams(WRAP, WRAP).apply { marginEnd = a.dp(6) }
         }
     }) { v, c, _ ->
         v as TextView
@@ -90,29 +89,33 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         val p = if (kind == "vod") a.store.position(it.key) else 0L
         a.bindPoster(v, it, if (p > 0) 0.5f else 0f)
         v.setOnClickListener { _ -> lastFocus = pos; a.push(DetailScreen(a, it)) }
+        val prev = v.onFocusChangeListener
+        v.setOnFocusChangeListener { x, has -> prev?.onFocusChange(x, has); if (has) meta.text = metaOf(it) }
     }
 
-    override val view: View = a.hbox().apply {
-        setPadding(0, 0, 0, 0)
-        val catPanel = FrameLayout(a).apply { panel(24); setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12)) }
-        catList.layoutManager = LinearLayoutManager(a)
+    private fun metaOf(it: Item) = listOf(iso(it.title), it.year, it.rating.takeIf { r -> r.isNotEmpty() }?.let { r -> "★ $r" } ?: "")
+        .filter { s -> s.isNotEmpty() }.joinToString("   •   ")
+
+    override val view: View = a.vbox(8).apply {
+        addView(title, lp(MATCH, WRAP))
+        catList.layoutManager = LinearLayoutManager(a, LinearLayoutManager.HORIZONTAL, false)
         catList.adapter = catRows
         catList.itemAnimator = null
-        catPanel.addView(catList, flp(MATCH, MATCH))
-        addView(catPanel, lp(0, MATCH, 0.27f).apply { marginEnd = a.dp(16) })   // same as «مباشر»
-        val right = a.vbox(6)
-        right.addView(head, lp(MATCH, WRAP).apply { setMargins(a.dp(12), a.dp(6), a.dp(12), 0) })
+        catList.isHorizontalScrollBarEnabled = false
+        catList.clipToPadding = false
+        catList.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4))
+        addView(catList, lp(MATCH, WRAP))
         val box = FrameLayout(a)
-        grid.layoutManager = GridLayoutManager(a, 5)
+        grid.layoutManager = GridLayoutManager(a, 6)
         grid.adapter = cards
         grid.itemAnimator = null
         grid.clipToPadding = false
-        grid.setPadding(0, a.dp(4), 0, a.dp(30))
-        grid.setItemViewCacheSize(15)
+        grid.setPadding(0, a.dp(6), 0, a.dp(30))
+        grid.setItemViewCacheSize(18)
         box.addView(grid, flp(MATCH, MATCH))
         box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
-        right.addView(box, lp(MATCH, 0, 1f))
-        addView(right, lp(0, MATCH, 0.73f))
+        addView(box, lp(MATCH, 0, 1f))
+        addView(meta, lp(MATCH, WRAP))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
@@ -167,7 +170,8 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         catRows.refresh()
         cards.items = shown
         grid.scrollToPosition(0)
-        head.text = "${iso(c)}  ·  ${shown.size}"
+        title.text = (if (kind == "vod") "الأفلام" else "المسلسلات")
+        meta.text = "${iso(c)}  ·  ${shown.size}"
         msg.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         if (shown.isEmpty()) msg.text = "ما فيه شي هنا"
     }
@@ -208,7 +212,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
     private var info: Info? = null
     private val title = a.text(iso(item.title), 30f, C.TXT, Fonts.uiBold, lines = 2)
     private val meta = a.text("", 16f, C.MUTED, Fonts.uiMed)
-    private val plot = a.text(item.ext["plot"] ?: "", 16f, C.MUTED, lines = 6)
+    private val plot = a.text(item.ext["plot"] ?: "", 16f, C.MUTED, lines = 4)
     private val cast = a.text("", 14f, C.DIM, lines = 2)
     private val buttons = a.hbox(12).apply { setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4)); clipToPadding = false; clipChildren = false }
     private val poster = ImageView(a).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
@@ -270,34 +274,44 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
         v.setOnClickListener { a.push(PlayerScreen(a, e, episodes)) }
     }
 
+    // V3: the picture across the whole screen, the text and buttons on the start side over a shade
     override val view: View = FrameLayout(a).apply {
-        setBackgroundColor(0)
-        val row = a.hbox(36).apply { setPadding(a.dp(56), a.dp(40), a.dp(56), a.dp(32)); gravity = Gravity.TOP }
-        val pframe = FrameLayout(a).apply { background = rr(C.SURF2, a.dpf(20f)); clipToOutline = true }
-        pframe.addView(poster, flp(MATCH, MATCH))
-        row.addView(pframe, lp(a.dp(if (item.kind == "series") 190 else 250), a.dp(if (item.kind == "series") 285 else 375)))
-        val col = a.vbox(14)
+        setBackgroundColor(C.BG)
+        addView(poster, flp(MATCH, MATCH))
+        addView(object : View(a) {
+            private val p = android.graphics.Paint()
+            override fun onDraw(c: android.graphics.Canvas) {
+                val w = width.toFloat(); val h = height.toFloat()
+                p.shader = android.graphics.LinearGradient(w, 0f, w * 0.25f, 0f, 0xF209090B.toInt(), 0x4009090B, android.graphics.Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, p)
+                p.shader = android.graphics.LinearGradient(0f, h, 0f, h * 0.4f, C.BG, 0x0009090B, android.graphics.Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, p)
+            }
+        }, flp(MATCH, MATCH))
+        val row = a.hbox(28).apply { setPadding(a.dp(56), a.dp(48), a.dp(56), a.dp(30)); gravity = Gravity.BOTTOM }
+        val col = a.vbox(12)
+        title.textSize = 34f
         col.addView(title); col.addView(meta); col.addView(plot); col.addView(cast)
         col.addView(buttons)
         col.addView(status)
         if (item.kind == "series") col.addView(seasonScroll, lp(MATCH, WRAP))
-        row.addView(col, lp(0, MATCH, 1f))
+        row.addView(col, lp(0, WRAP, 1f))
         if (item.kind == "series") {
-            epPanel.panel(24)
+            epPanel.panel(22, dark = true)
             epPanel.setPadding(a.dp(10), a.dp(14), a.dp(10), a.dp(10))
             epPanel.addView(a.text("الحلقات", 18f, C.TXT, Fonts.uiBold).apply { setPadding(a.dp(12), 0, a.dp(12), a.dp(4)) })
             epList.layoutManager = LinearLayoutManager(a)
             epList.adapter = epRows
             epList.itemAnimator = null
             epPanel.addView(epList, lp(MATCH, 0, 1f))
-            row.addView(epPanel, lp(a.dp(380), MATCH))
-        }
+            row.addView(epPanel, lp(a.dp(360), MATCH))
+        } else row.addView(View(a), lp(a.dp(300), 1))       // the picture shows on the end side
         addView(row, flp(MATCH, MATCH))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
     init {
-        Images.load(poster, item.logo, a.dp(250) * 2)
+        Images.load(poster, item.logo, a.dp(480))
         meta.text = metaLine(item.year, item.rating, "", "")
         val src = a.source
         if (src != null) {
@@ -320,7 +334,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
         meta.text = metaLine(r.year, r.rating, r.duration, r.genre)
         if (r.plot.isNotEmpty()) plot.text = r.plot
         cast.text = if (r.cast.isNotEmpty()) "بطولة: ${r.cast}" else ""
-        if (r.poster.isNotEmpty() && r.poster != item.logo) Images.load(poster, r.poster, a.dp(250) * 2)
+        (r.backdrop.ifEmpty { r.poster }).let { u -> if (u.isNotEmpty() && u != item.logo) Images.load(poster, u, a.dp(480)) }
         if (item.kind == "series") {
             if (r.seasons.isEmpty()) {
                 status.text = "ما فيه حلقات لهذا المسلسل عند المزوّد"; return
@@ -355,6 +369,12 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
             buttons.addView(a.button("أكمل من ${clock(p)}", primary = true) { a.push(PlayerScreen(a, item, emptyList(), p)) })
             buttons.addView(a.button("من البداية") { a.push(PlayerScreen(a, item, emptyList(), 0)) })
         } else buttons.addView(a.button("تشغيل", primary = true) { a.push(PlayerScreen(a, item, emptyList(), 0)) })
+        val fav = a.store.isFav(item)
+        buttons.addView(a.button(if (fav) "✓ في المفضلة" else "إضافة للمفضلة") {
+            val on = a.store.toggleFav(item)
+            a.toast(if (on) "انضاف ${item.title} للمفضلة" else "انشال ${item.title} من المفضلة")
+            val i = buttons.indexOfChild(a.focused()); makeButtons(); buttons.getChildAt(i)?.requestFocus()
+        })
     }
 
     override fun onShow() {

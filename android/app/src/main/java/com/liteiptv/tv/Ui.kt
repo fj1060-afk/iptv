@@ -17,20 +17,20 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-/** «زجاج» on a TV: the picture first, quiet graphite around it, white for the focused thing. */
+/** «زجاج» V3 on a TV: the picture first, near-black around it, white for the focused thing. */
 object C {
-    const val BG = 0xFF07090D.toInt()
-    const val SURF = 0xFF12141A.toInt()
-    const val SURF2 = 0xFF1C1F27.toInt()
-    const val LINE = 0xFF2B2F39.toInt()
+    const val BG = 0xFF09090B.toInt()
+    const val SURF = 0xFF16171C.toInt()
+    const val SURF2 = 0xFF22242C.toInt()
+    const val LINE = 0xFF34353F.toInt()
     const val TXT = 0xFFF4F5F7.toInt()
-    const val MUTED = 0xFFA9AFBA.toInt()
-    const val DIM = 0xFF8E94A1.toInt()
+    const val MUTED = 0xFFC6C8D0.toInt()
+    const val DIM = 0xFF9A9CA6.toInt()
     const val ACC = 0xFFFFFFFF.toInt()
-    const val ON_ACC = 0xFF0B0D12.toInt()
+    const val ON_ACC = 0xFF09090B.toInt()
     const val ON_ACC_MUTED = 0xFF3A3F4B.toInt()
     const val HI = 0xFF8AD4FF.toInt()
-    const val RED = 0xFFFF5A5F.toInt()
+    const val RED = 0xFFFF545D.toInt()
     const val GOLD = 0xFFFFC14D.toInt()
     const val GREEN = 0xFF34C38F.toInt()
 }
@@ -50,8 +50,9 @@ object Fonts {
         } catch (e: Exception) {
             Typeface.DEFAULT
         }
-        ui = f("NotoSansArabic-Regular"); uiMed = f("NotoSansArabic-Medium")
-        uiSemi = f("NotoSansArabic-SemiBold"); uiBold = f("NotoSansArabic-Bold")
+        // V3: IBM Plex Sans Arabic (SIL OFL), Inter for numbers and Latin
+        ui = f("IBMPlexSansArabic-Regular"); uiMed = f("IBMPlexSansArabic-Regular")
+        uiSemi = f("IBMPlexSansArabic-SemiBold"); uiBold = f("IBMPlexSansArabic-Bold")
         num = f("Inter-Regular"); numSemi = f("Inter-SemiBold")
     }
 }

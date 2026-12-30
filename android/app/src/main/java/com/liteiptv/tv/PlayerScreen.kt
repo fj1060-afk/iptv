@@ -43,39 +43,45 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
     /** The buttons OK brings up: quality, audio, subtitles… where they can be seen. */
     private val controls = a.hbox(10).apply { visibility = View.GONE; clipChildren = false; clipToPadding = false; setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(10)) }
 
+    // V3: the information straight on the picture (a dark gradient under it), no card
+    private val bDot = a.text("●", 13f, C.RED)
+    private val bStart = a.text("", 15f, C.TXT, Fonts.num)
+    private val bEnd = a.text("", 15f, C.TXT, Fonts.num)
+    private val vKick = a.text("", 14f, C.MUTED, Fonts.uiMed)
+    private val vTotal = a.text("", 15f, C.TXT, Fonts.num)
+    private val pill = a.hbox(2).apply {
+        background = a.glass(26, Glass.DARK)
+        setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(5)); clipChildren = false; clipToPadding = false
+        visibility = View.GONE
+    }
+
     override val view: View = FrameLayout(a).apply {
-        // live banner
-        // a floating pane of dark glass, with a soft shade under it so it reads on bright pictures
-        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0x9907090D.toInt(), 0x0007090D, 0x0007090D))
-        banner.background = a.glass(30, Glass.DARK)
-        banner.setPadding(a.dp(28), a.dp(20), a.dp(28), a.dp(20))
-        banner.addView(bNum)
-        banner.addView(FrameLayout(a).apply { background = a.glass(16, Glass.RAISED); setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)); addView(bLogo, flp(MATCH, MATCH)) },
-            lp(a.dp(64), a.dp(64)))
-        val col = a.vbox(6)
-        col.addView(bName); col.addView(bNow)
-        col.addView(bBar, lp(a.dp(420), a.dp(4)))
-        col.addView(bNext)
-        banner.addView(col, lp(0, WRAP, 1f))
-        banner.addView(bClock)
-        // film controls reuse the same bottom area
-        if (!live) {
-            banner.removeAllViews()
-            banner.orientation = android.widget.LinearLayout.VERTICAL
-            banner.addView(vTitle)
-            banner.addView(vBar, lp(MATCH, a.dp(6)).apply { topMargin = a.dp(14); bottomMargin = a.dp(10) })
-            val row = a.hbox(20)
-            row.addView(vTime, lp(0, WRAP, 1f))
-            row.addView(vState)
-            banner.addView(row)
-            banner.addView(a.text("يسار: تقديم 10 ثواني   ·   يمين: ترجيع   ·   ${iso("OK")} الأزرار", 14f, C.DIM).apply {
-                setPadding(0, a.dp(8), 0, 0)
-            })
+        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xE609090B.toInt(), 0x8009090B.toInt(), 0x0009090B, 0x0009090B))
+        banner.orientation = android.widget.LinearLayout.VERTICAL
+        banner.setPadding(0, 0, 0, a.dp(6))
+        if (live) {
+            bName.setTextColor(C.MUTED); bName.textSize = 14f; bName.typeface = Fonts.uiMed
+            bNow.textSize = 30f; bNow.typeface = Fonts.uiBold
+            banner.addView(a.hbox(8).apply { addView(bDot); addView(bName) })
+            banner.addView(bNow, lp(MATCH, WRAP).apply { topMargin = a.dp(2) })
+            banner.addView(a.hbox(14).apply {
+                addView(bStart); addView(bBar, lp(0, a.dp(4), 1f)); addView(bEnd)
+            }, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        } else {
+            vTitle.textSize = 30f
+            banner.addView(vKick)
+            banner.addView(vTitle, lp(MATCH, WRAP).apply { topMargin = a.dp(2) })
+            banner.addView(a.hbox(14).apply {
+                addView(vTime); addView(vBar, lp(0, a.dp(4), 1f)); addView(vTotal)
+            }, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+            banner.addView(vState)
         }
-        val bottom = a.vbox(0).apply { clipChildren = false; clipToPadding = false }
-        bottom.addView(controls, lp(WRAP, WRAP))
+        controls.setPadding(0, 0, 0, 0)
+        pill.addView(controls)
+        val bottom = a.vbox(16).apply { clipChildren = false; clipToPadding = false }
         bottom.addView(banner, lp(MATCH, WRAP))
-        addView(bottom, flp(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(a.dp(48), 0, a.dp(48), a.dp(30)) })
+        bottom.addView(pill, lp(WRAP, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        addView(bottom, flp(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(a.dp(56), 0, a.dp(56), a.dp(28)) })
         addView(status, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(80), 0, a.dp(80), 0) })
         addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(48), a.dp(40), 0, 0) })
         addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))
@@ -87,10 +93,9 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
     private fun ctl(label: String, run: () -> Unit) = a.text(label, 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
         isFocusable = true; isClickable = true
         gravity = Gravity.CENTER
-        background = a.focusBg(20, rest = C.SURF2)
-        setPadding(a.dp(20), a.dp(10), a.dp(20), a.dp(10))
+        background = a.focusBg(22)
+        setPadding(a.dp(20), a.dp(8), a.dp(20), a.dp(9))
         setOnClickListener { run() }
-        scaleOnFocus(1.06f)
     }
 
     private fun buildControls() {
@@ -100,25 +105,21 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
             p.playWhenReady = !p.playWhenReady; buildControls(); controls.getChildAt(0)?.requestFocus()
         })
         if (live) controls.addView(ctl("القنوات") { hideControls(); openCarousel() })
-        controls.addView(ctl("الجودة" + menu.qualityNow().let { if (it.isNotEmpty()) "  ·  ${iso(it)}" else "" }) { hideControls(); menu.openAt("quality") })
+        controls.addView(ctl("الجودة") { hideControls(); menu.openAt("quality") })
         controls.addView(ctl("الصوت") { hideControls(); menu.openAt("audio") })
         controls.addView(ctl("الترجمة") { hideControls(); menu.openAt("subs") })
-        controls.addView(ctl("الأبعاد") { hideControls(); menu.openAt("aspect") })
-        if (live) {
-            controls.addView(ctl(if (a.store.isFav(item)) "★ مفضلة" else "☆ للمفضلة") {
-                val on = a.store.toggleFav(item)
-                a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
-                val i = controls.indexOfChild(a.focused()); buildControls(); controls.getChildAt(i)?.requestFocus()
-            })
-            if (a.source is Xtream) controls.addView(ctl("الجدول") { hideControls(); a.push(ScheduleScreen(a, item)) })
-        }
-        controls.addView(ctl("النوم") { hideControls(); menu.openAt("sleep") })
+        if (live) controls.addView(ctl(if (a.store.isFav(item)) "★ المفضلة" else "المفضلة") {
+            val on = a.store.toggleFav(item)
+            a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
+            val i = controls.indexOfChild(a.focused()); buildControls(); controls.getChildAt(i)?.requestFocus()
+        })
+        controls.addView(ctl("المزيد") { hideControls(); menu.openAt("more") })
     }
 
     private val hideControlsRun = Runnable { hideControls() }
     private fun showControls() {
         buildControls()
-        controls.visibility = View.VISIBLE
+        controls.visibility = View.VISIBLE; pill.visibility = View.VISIBLE
         showBanner(0)
         controls.post { controls.getChildAt(0)?.requestFocus() }
         a.ui.removeCallbacks(hideControlsRun); a.ui.postDelayed(hideControlsRun, 9000)
@@ -126,7 +127,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
     private fun hideControls() {
         a.ui.removeCallbacks(hideControlsRun)
         if (controls.visibility != View.VISIBLE) return
-        controls.visibility = View.GONE
+        controls.visibility = View.GONE; pill.visibility = View.GONE
         showBanner(2500)
     }
 
@@ -176,14 +177,19 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
 
     private fun bindLive() {
         if (!live) {
-            vTitle.text = iso(if (item.kind == "episode") "${item.cat}  ·  ${item.name}" else item.title)
+            vTitle.text = iso(item.title)
+            vKick.text = when (item.kind) {
+                "episode" -> listOf(iso(item.cat), "الموسم ${item.ext["season"] ?: ""}", "الحلقة ${item.num}").joinToString("   /   ")
+                "catchup" -> "إعادة   /   ${iso(item.cat)}"
+                else -> listOf("فيلم", item.year).filter { it.isNotEmpty() }.joinToString("   /   ")
+            }
             return
         }
         bNum.text = item.num.toString()
         // what the copy really delivers once measured, else what its name promises
         val seen = a.stream?.let { a.store.measured()[it.key] }?.first?.let { Merge.label(it) }
         val q = seen ?: item.tag
-        bName.text = iso(item.title) + if (q.isNotEmpty()) "  ·  ${iso(q)}" else ""
+        bName.text = listOf("مباشر", iso(item.title), iso(q)).filter { it.isNotEmpty() }.joinToString("   /   ")
         Images.load(bLogo, item.logo, a.dp(64))
         bClock.text = hhmm(System.currentTimeMillis() / 1000)
         val now = System.currentTimeMillis() / 1000
@@ -191,10 +197,13 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         fun show(ps: List<Prog>) {
             val cur = ps.firstOrNull { it.start <= now && it.stop > now }
             val next = ps.firstOrNull { it.start > now }
-            bNow.text = cur?.let { "${iso(hhmm(it.start))}  ${it.title}" } ?: ""
-            bNow.visibility = if (cur == null) View.GONE else View.VISIBLE
-            bBar.visibility = bNow.visibility
-            if (cur != null) bBar.fraction = (now - cur.start).toFloat() / (cur.stop - cur.start)
+            bNow.text = cur?.title ?: iso(item.title)
+            val vis = if (cur == null) View.GONE else View.VISIBLE
+            bBar.visibility = vis; bStart.visibility = vis; bEnd.visibility = vis
+            if (cur != null) {
+                bBar.fraction = (now - cur.start).toFloat() / (cur.stop - cur.start)
+                bStart.text = hhmm(cur.start); bEnd.text = hhmm(cur.stop)
+            }
             bNext.text = next?.let { "بعدها ${iso(hhmm(it.start))}  ${it.title}" } ?: ""
         }
         show(cached?.second.orEmpty())
@@ -214,7 +223,8 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         val d = p.duration
         val pos = p.currentPosition
         vBar.fraction = if (d > 0 && d != MC.TIME_UNSET) pos.toFloat() / d else 0f
-        vTime.text = iso(if (d > 0 && d != MC.TIME_UNSET) "${clock(pos)} / ${clock(d)}" else clock(pos))
+        vTime.text = clock(pos)
+        vTotal.text = if (d > 0 && d != MC.TIME_UNSET) clock(d) else ""
         vState.text = if (!p.playWhenReady) "موقوف" else if (p.playbackState == Player.STATE_BUFFERING) "جاري التحميل…" else ""
     }
 

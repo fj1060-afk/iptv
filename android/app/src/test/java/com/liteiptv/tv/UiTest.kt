@@ -40,7 +40,7 @@ class UiTest {
         while (System.currentTimeMillis() < end) {
             pump(100); if (cond()) return
         }
-        throw AssertionError("timed out waiting for $what")
+        throw AssertionError("timed out waiting for $what; top=${a.top?.javaClass?.simpleName}; problem=${Crash.pending(a)?.take(1500)}")
     }
 
     private fun shot(name: String) {
@@ -137,16 +137,12 @@ class UiTest {
         assertTrue("phone told: $st", st.second.contains("\"ok\""))
         waitFor(20000, "channels") { a.sections["live"] != null }
         pump(1500)
-        println("focus on home: " + focusedText())
+        println("home page focus: " + focusedText())
+        shot("02a_home")
+        (a.top as HomeScreen).show("live", focus = true)
+        pump(1500)
+        println("focus on live: " + focusedText())
         shot("02_live")
-        run {
-            val row = a.focused() as android.widget.LinearLayout
-            val col = row.getChildAt(2) as android.widget.LinearLayout
-            for (i in 0 until col.childCount) {
-                val t = col.getChildAt(i) as? TextView ?: continue
-                println("rowdbg $i '${t.text}' vis=${t.visibility} ${t.width}x${t.height} y=${t.top} color=${Integer.toHexString(t.currentTextColor)} colH=${col.height} rowH=${row.height}")
-            }
-        }
         key(KeyEvent.KEYCODE_DPAD_DOWN, 2)
         pump(800)
         println("focus after 2 down: " + focusedText())
@@ -235,14 +231,11 @@ class UiTest {
         println("back on: " + a.top?.javaClass?.simpleName + " focus " + focusedText())
         key(KeyEvent.KEYCODE_BACK)
         println("back from list -> " + focusedText())
-        key(KeyEvent.KEYCODE_DPAD_DOWN, 3)
-        pump(800)
-        println("category -> " + focusedText())
+        key(KeyEvent.KEYCODE_DPAD_CENTER); pump(600)          // the category button opens the categories
+        println("categories -> " + focusedText())
         shot("07_category")
-        key(KeyEvent.KEYCODE_BACK)
-        println("back from categories -> " + focusedText())
-        key(KeyEvent.KEYCODE_DPAD_LEFT)
-        println("nav left -> " + focusedText())
+        key(KeyEvent.KEYCODE_BACK); pump(300)
+        (a.top as HomeScreen).show("vod", focus = true)
         waitFor(20000, "movies") { a.sections["vod"] != null }
         pump(2500)
         key(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -264,10 +257,7 @@ class UiTest {
         key(KeyEvent.KEYCODE_BACK); pump(500)
         println("after detail back: " + a.top?.javaClass?.simpleName + " " + focusedText())
         // series
-        key(KeyEvent.KEYCODE_BACK, 2); pump(300)
-        println("to nav: " + focusedText())
-        key(KeyEvent.KEYCODE_DPAD_LEFT); pump(300)
-        println("nav left: " + focusedText())
+        (a.top as HomeScreen).show("series", focus = true)
         waitFor(20000, "series") { a.sections["series"] != null }
         pump(2500)
         key(KeyEvent.KEYCODE_DPAD_DOWN); pump(800)
@@ -289,6 +279,10 @@ class UiTest {
         println("from search: " + focusedText())
         key(KeyEvent.KEYCODE_DPAD_LEFT); pump(800)
         shot("14_after_search")
+        (a.top as HomeScreen).show("home", focus = true)
+        pump(1500)
+        println("home with rows: " + focusedText())
+        shot("14b_home_rows")
         (a.top as HomeScreen).show("account", focus = true)
         pump(800)
         shot("15_account")

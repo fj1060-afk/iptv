@@ -64,7 +64,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
     fun openAt(which: String) {
         show(); direct = true
         when (which) {
-            "quality" -> quality(); "audio" -> audio(); "subs" -> subs(); "aspect" -> aspect(); "sleep" -> sleep()
+            "quality" -> quality(); "audio" -> audio(); "subs" -> subs(); "aspect" -> aspect(); "sleep" -> sleep(); "more" -> more()
             else -> { direct = false }
         }
     }
@@ -113,6 +113,18 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         }
         e.forEachIndexed { i, x -> val r = x.run; e[i] = Entry(x.label, x.value, x.chosen) { lastTop = i; r() } }
         fill(if (live) iso(item.title) else "خيارات التشغيل", e, focus)
+    }
+
+    /** «المزيد»: the schedule, the picture's shape, the sleep timer, closing the player. */
+    private fun more() {
+        level = "more"; direct = false
+        val item = host.item
+        val e = ArrayList<Entry>()
+        if (item.kind == "live" && a.source is Xtream) e.add(Entry("دليل البرامج", "", false) { close(); a.push(ScheduleScreen(a, item)) })
+        e.add(Entry("نسبة الأبعاد", a.ASPECT_NAMES[a.store.aspect.coerceIn(0, 2)], false) { direct = true; aspect() })
+        e.add(Entry("مؤقت النوم", sleepText(), false) { direct = true; sleep() })
+        e.add(Entry("إغلاق المشغّل", "", false) { close(); a.pop() })
+        fill("المزيد", e, 0)
     }
 
     private fun sleepText(): String {

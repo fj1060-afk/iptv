@@ -43,7 +43,7 @@ class Glass(private val radius: Float, private val tone: Int = LIGHT, private va
             RAISED -> 0x5CFFFFFF to 0x2EFFFFFF
             DARK -> 0xF01A1D26.toInt() to 0xF50B0D12.toInt()
             CLEAR -> 0 to 0
-            else -> 0x1FFFFFFF to 0x0AFFFFFF
+            else -> 0x17FFFFFF to 0x0AFFFFFF          // V3: quieter panels
         }
         fill.shader = LinearGradient(0f, r.top, 0f, r.bottom, top, bottom, Shader.TileMode.CLAMP)
         sheen.shader = RadialGradient(
@@ -101,7 +101,7 @@ class Ambient(ctx: Context) : FrameLayout(ctx) {
         addView(object : View(ctx) {
             override fun onDraw(c: Canvas) {
                 // keeps text on the glass readable whatever the picture is
-                scrim.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), 0xB807090D.toInt(), 0xE607090D.toInt(), Shader.TileMode.CLAMP)
+                scrim.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), 0x6609090B, 0xB309090B.toInt(), Shader.TileMode.CLAMP)
                 c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrim)
             }
         }, flp(MATCH, MATCH))
@@ -110,11 +110,11 @@ class Ambient(ctx: Context) : FrameLayout(ctx) {
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         c.drawColor(C.BG)
-        light.shader = RadialGradient(w * 0.82f, h * 0.05f, w * 0.55f, 0x5C2F6FE0, 0, Shader.TileMode.CLAMP)
+        light.shader = RadialGradient(w * 0.08f, h * 0.0f, w * 0.6f, 0x3A3A4A66, 0, Shader.TileMode.CLAMP)   // V3: one soft glow, top corner
         c.drawRect(0f, 0f, w, h, light)
-        light.shader = RadialGradient(w * 0.12f, h * 0.95f, w * 0.5f, 0x4A7B3FE4, 0, Shader.TileMode.CLAMP)
+        light.shader = RadialGradient(w * 0.9f, h * 1.0f, w * 0.5f, 0x14223355, 0, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, light)
-        light.shader = RadialGradient(w * 0.45f, h * 0.55f, w * 0.35f, 0x2622B8A8, 0, Shader.TileMode.CLAMP)
+        light.shader = RadialGradient(w * 0.5f, h * 0.5f, w * 0.1f, 0x00000000, 0, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, light)
     }
 

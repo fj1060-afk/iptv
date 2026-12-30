@@ -226,7 +226,11 @@ class MainActivity : Activity() {
     fun focused(): View? = window.decorView.findFocus()
 
     private var backAt = 0L
+    /** When a key was last pressed: focus that moves without one (a list redrawn) is not the user's. */
+    var lastKeyAt = 0L; private set
+
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.action == KeyEvent.ACTION_DOWN) lastKeyAt = android.os.SystemClock.uptimeMillis()
         val t = top ?: return super.dispatchKeyEvent(e)
         if (moment.open) return moment.onKey(e) || super.dispatchKeyEvent(e)   // the card has the keys while it is up
         if (t.onKey(e)) return true
@@ -289,6 +293,7 @@ class MainActivity : Activity() {
 
     fun logout() {
         stop()
+        Catalog.clear(this)
         Guide.clear()
         store.logout()
         source = null; sections.clear()
@@ -305,7 +310,14 @@ class MainActivity : Activity() {
         loading[kind] = mutableListOf(cb)
         val src = source ?: return
         scope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { src.section(kind) } }
+            val acct = store.account?.let { "${it.optString("server")}|${it.optString("user")}|${it.optString("m3u")}" } ?: ""
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    // from the device when it is fresh; else downloaded, and kept (before merging changes it)
+                    Catalog.load(this@MainActivity, acct, kind)
+                        ?: src.section(kind).also { Catalog.save(this@MainActivity, acct, kind, it) }
+                }
+            }
             if (src !== source) return@launch
             val cbs = loading.remove(kind) ?: return@launch
             r.onSuccess { s0 ->

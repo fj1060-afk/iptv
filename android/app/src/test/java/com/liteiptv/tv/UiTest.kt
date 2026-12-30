@@ -143,24 +143,23 @@ class UiTest {
             val row = a.focused() as android.widget.LinearLayout
             val col = row.getChildAt(2) as android.widget.LinearLayout
             for (i in 0 until col.childCount) {
-                val t = col.getChildAt(i) as TextView
+                val t = col.getChildAt(i) as? TextView ?: continue
                 println("rowdbg $i '${t.text}' vis=${t.visibility} ${t.width}x${t.height} y=${t.top} color=${Integer.toHexString(t.currentTextColor)} colH=${col.height} rowH=${row.height}")
             }
         }
         key(KeyEvent.KEYCODE_DPAD_DOWN, 2)
         pump(800)
         println("focus after 2 down: " + focusedText())
-        key(KeyEvent.KEYCODE_DPAD_CENTER)
-        pump(1500)
-        println("playing: " + a.current?.name + " error=" + a.playError)
-        shot("03_live_playing")
+        shot("03_live_focus")
         key(KeyEvent.KEYCODE_MENU)
         pump(400)
         println("after fav focus: " + focusedText() + " / " + a.focused()?.javaClass?.simpleName)
         shot("04_fav_toast")
+        // one OK: full screen
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         pump(1200)
-        println("top after OK on playing: " + a.top?.javaClass?.simpleName)
+        println("top after OK: " + a.top?.javaClass?.simpleName + " playing " + a.current?.name)
+        assertTrue("one OK opens the channel full screen", a.top is PlayerScreen && a.current != null)
         shot("05_fullscreen")
         key(KeyEvent.KEYCODE_DPAD_DOWN)
         pump(800)
@@ -304,8 +303,28 @@ class UiTest {
         println("follow: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(16).joinToString(" | "))
         println("follow focus: " + focusedText())
         shot("17_follow")
-        var tries = 0
-        while (btn(a.window.decorView, "نبّهني") == null && tries++ < 12) key(KeyEvent.KEYCODE_DPAD_DOWN)
+        run {
+            fun find(v: View, pred: (View) -> Boolean): View? {
+                if (pred(v)) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), pred)?.let { return it }
+                return null
+            }
+            val rv = find(a.top!!.view) { it is androidx.recyclerview.widget.RecyclerView && it.isShown && (it as androidx.recyclerview.widget.RecyclerView).adapter?.itemCount ?: 0 > 3 } as androidx.recyclerview.widget.RecyclerView
+            find(a.top!!.view) { it is EditText && it.isShown }?.requestFocus(); pump(100)   // scrolling in code recycles a focused row
+            fun scrollUntil(pred: (View) -> Boolean): View? {
+                for (i in 0 until (rv.adapter?.itemCount ?: 0)) {
+                    find(rv, pred)?.let { return it }
+                    rv.scrollToPosition(i); pump(60)
+                }
+                return find(rv, pred)
+            }
+            if (find(rv) { it is TextView && it.isShown && it.text.toString() == "نبّهني" } == null) {
+                scrollUntil { it is TextView && it.isShown && it.isClickable && it.text.toString().startsWith("اعرض الكل") }?.performClick(); pump(600)
+            }
+            val r = scrollUntil { it is TextView && it.isShown && it.text.toString() == "نبّهني" }
+            println("remind button found: ${r != null}; items ${rv.adapter?.itemCount}; rv ${rv.width}x${rv.height} shown=${rv.isShown}; " + texts(rv).filter { it.isNotBlank() }.take(30).joinToString(" | "))
+            r?.requestFocus(); pump(200)
+        }
         println("remind focus: " + focusedText())
         btn(a.window.decorView, "نبّهني")!!.performClick(); pump(300)
         println("after remind focus: " + focusedText())

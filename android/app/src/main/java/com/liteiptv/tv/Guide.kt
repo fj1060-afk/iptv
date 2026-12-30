@@ -29,7 +29,10 @@ object Guide {
     private var titles: Map<String, String> = emptyMap()      // title -> its search form
     private var games: Map<String, Parts> = emptyMap()
 
-    fun clear() { progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap() }
+    /** Bumped when the account changes: schedules still arriving for the old one are dropped. */
+    @Volatile private var gen = 0
+
+    fun clear() { gen++; progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap() }
 
     // ------------------------------------------------------------------ sports channels, one by one
     /** Which channel each schedule belongs to. */
@@ -53,6 +56,7 @@ object Guide {
         }
         picks.sortWith(compareBy({ it.rank }, { it.num }))
         val todo = picks.take(400)
+        val myGen = gen
         sportsMap = todo.associate { it.eid to it.chan }
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
@@ -64,6 +68,7 @@ object Guide {
             val p: Map<String, List<Prog>>
             synchronized(lock) { p = HashMap(part); part.clear() }
             main.post {
+                if (myGen != gen) return@post          // another account since
                 merge(p)
                 onPart(done.get(), todo.size)
                 if (final) onDone()
@@ -71,6 +76,7 @@ object Guide {
         }
         if (todo.isEmpty()) { main.post { loadedAt = System.currentTimeMillis(); onDone() }; return }
         for (pk in todo) pool.execute {
+            if (myGen != gen) { if (done.incrementAndGet() == todo.size) pool.shutdown(); return@execute }
             val l = runCatching { src.shortEpg(pk.stream, 48) }.getOrDefault(emptyList())
                 .map { p -> matchInDesc(p.title, p.desc)?.let { t -> Prog(t, "", p.start, p.stop) } ?: p }
             val n = done.incrementAndGet()

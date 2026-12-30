@@ -55,7 +55,7 @@ class SearchPage(home: HomeScreen) : Page(home) {
     }
 
     override val view: View = a.vbox(14).apply {
-        setPadding(a.dp(120), a.dp(10), a.dp(120), a.dp(20))
+        setPadding(a.dp(72), 0, a.dp(72), 0)
         addView(field, lp(MATCH, WRAP))
         val box = FrameLayout(a)
         list.layoutManager = LinearLayoutManager(a)
@@ -161,7 +161,7 @@ class AccountPage(home: HomeScreen) : Page(home) {
         }
         val btns = a.hbox(12).apply { setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)); clipToPadding = false; clipChildren = false }
         first = a.button("حدّث القوائم") {
-            a.stop(); a.sections.clear()
+            a.stop(); a.sections.clear(); Catalog.clear(a)
             a.toast("تنحدّث القوائم أول ما تفتحها")
             a.resetTo(HomeScreen(a))
         }

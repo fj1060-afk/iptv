@@ -55,7 +55,9 @@ class HomeScreen(a: MainActivity) : Screen(a) {
                 // Android also parks the focus here for a moment when the screen comes back:
                 // switch only if it stays, so returning from a film does not jump to «مباشر»
                 setOnFocusChangeListener { v, has ->
-                    if (has && k != pageKey) a.ui.postDelayed({
+                    // only when you moved here with a key: a list that redraws can drop the focus here too
+                    val byKey = android.os.SystemClock.uptimeMillis() - a.lastKeyAt < 600
+                    if (has && byKey && k != pageKey) a.ui.postDelayed({
                         if (v.hasFocus() && k != pageKey && a.top === this@HomeScreen) show(k, focus = false)
                     }, 200)
                 }
@@ -64,7 +66,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             pill.addView(t)
         }
         nav.addView(pill, flp(WRAP, WRAP, Gravity.CENTER))
-        addView(nav, lp(MATCH, WRAP).apply { setMargins(a.dp(28), a.dp(18), a.dp(28), a.dp(10)) })
+        addView(nav, lp(MATCH, WRAP).apply { setMargins(a.dp(48), a.dp(22), a.dp(48), a.dp(14)) })
+        body.setPadding(a.dp(48), 0, a.dp(48), a.dp(26))      // TVs crop the edges: keep everything inside
         addView(body, lp(MATCH, 0, 1f))
     }
 
@@ -155,51 +158,30 @@ class LivePage(home: HomeScreen) : Page(home) {
     private val RECENT = "شاهدتها مؤخراً"
     private var items: List<Item> = emptyList()
     private var byCat: Map<String, List<Item>> = emptyMap()
+    private var byKey: Map<String, Item> = emptyMap()
     private var cats: List<String> = emptyList()
     private var cat = ""
     private var shown: List<Item> = emptyList()
-    private var focused: Item? = null
     private val epg get() = a.epg
-    private var started = false
+    private var lastWatched: String? = null
 
     private val catList = RecyclerView(a)
     private val chList = RecyclerView(a)
-    private val loadingText = a.text("جاري تحميل القنوات…", 18f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER }
-    private val chHead = a.text("", 15f, C.DIM, Fonts.uiSemi)
-    val preview = FrameLayout(a)
-    private val hint = a.text("", 16f, C.TXT, Fonts.uiMed, lines = 4).apply {
+    private val loadingText = a.text("جاري تحميل القنوات…", 18f, C.MUTED, lines = 4).apply {
         gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-        background = a.glass(16, Glass.DARK)
-        setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10))
     }
-    private val iName = a.text("", 22f, C.TXT, Fonts.uiBold)
-    private val iLive = a.text("الآن", 13f, C.ON_ACC, Fonts.uiBold).apply {
-        background = rr(C.RED, a.dpf(8f)); setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(3))
-    }
-    private val iTime = a.text("", 14f, C.MUTED, Fonts.num)
-    private val iNow = a.text("", 18f, C.TXT, Fonts.uiSemi, lines = 2)
-    private val iBar = ProgressLine(a)
-    private val iNext = a.text("", 15f, C.MUTED, lines = 1)
-    private val iDesc = a.text("", 14f, C.DIM, lines = 3)
-    // «قنواتك»: favourites, or what was watched lately, one press away
-    private val shelfHead = a.text("", 15f, C.MUTED, Fonts.uiSemi)
-    private val shelfRow = a.hbox(10).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = Gravity.END or Gravity.CENTER_VERTICAL; setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)) }
-    private val shelfScroll = android.widget.HorizontalScrollView(a).apply {
-        isHorizontalScrollBarEnabled = false; isFocusable = false; clipToPadding = false
-        layoutDirection = View.LAYOUT_DIRECTION_LTR; isFillViewport = true
-        addView(shelfRow, android.widget.FrameLayout.LayoutParams(WRAP, MATCH))
-    }
-    private val nowRow = a.hbox(10)
+    private val chHead = a.text("", 17f, C.TXT, Fonts.uiBold)
+    private val chCount = a.text("", 14f, C.DIM, Fonts.num)
     private val numEntry = a.text("", 40f, C.TXT, Fonts.numSemi).apply {
         background = a.glass(20, Glass.DARK); setPadding(a.dp(22), a.dp(8), a.dp(22), a.dp(8))
         visibility = View.GONE
     }
 
-    private val catRows = Rows<String>({ parent ->
+    private val catRows = Rows<String>({ _ ->
         a.text("", 16f, C.TXT, Fonts.uiMed, focusAware = true).apply {
             isFocusable = true; isClickable = true
             background = a.focusBg(14)
-            setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11))
+            setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
             layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { bottomMargin = a.dp(2) }
         }
     }) { v, c, _ ->
@@ -210,21 +192,23 @@ class LivePage(home: HomeScreen) : Page(home) {
         v.setOnFocusChangeListener { _, has -> if (has) catFocus(c) }
     }
 
-    private val chRows = Rows<Item>({ parent -> channelRow() }) { v, it, _ -> bindChannel(v, it) }
+    private val chRows = Rows<Item>({ channelRow() }) { v, it, _ -> bindChannel(v, it) }
 
-    override val view: View = a.hbox().apply {
-        setPadding(a.dp(28), a.dp(6), a.dp(28), a.dp(24))
-        // categories (start side: right in Arabic)
+    // two columns, nothing else: categories (narrow, start side) and channels (wide). Each channel row
+    // carries what is on now, so there is no third column to read. OK opens the channel full screen.
+    override val view: View = FrameLayout(a).apply {
+        val row = a.hbox(16).apply { gravity = Gravity.TOP }
         val catPanel = FrameLayout(a).apply { panel(24); setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12)) }
         catList.layoutManager = LinearLayoutManager(a)
         catList.adapter = catRows
         catList.itemAnimator = null
         catList.isVerticalScrollBarEnabled = false
         catPanel.addView(catList, flp(MATCH, MATCH))
-        addView(catPanel, lp(a.dp(210), MATCH).apply { marginEnd = a.dp(14) })
-        // channels
-        val chPanel = a.vbox(8).apply { panel(24); setPadding(a.dp(10), a.dp(14), a.dp(10), a.dp(10)) }
-        chPanel.addView(chHead, lp(MATCH, WRAP).apply { marginStart = a.dp(12) })
+        row.addView(catPanel, lp(0, MATCH, 0.27f))
+        val chPanel = a.vbox(6).apply { panel(24); setPadding(a.dp(12), a.dp(14), a.dp(12), a.dp(8)) }
+        val head = a.hbox(10).apply { setPadding(a.dp(10), 0, a.dp(10), a.dp(4)) }
+        head.addView(chHead, lp(0, WRAP, 1f)); head.addView(chCount)
+        chPanel.addView(head, lp(MATCH, WRAP))
         val chBox = FrameLayout(a)
         chList.layoutManager = LinearLayoutManager(a)
         chList.adapter = chRows
@@ -233,76 +217,41 @@ class LivePage(home: HomeScreen) : Page(home) {
         chBox.addView(chList, flp(MATCH, MATCH))
         chBox.addView(loadingText, flp(MATCH, WRAP, Gravity.CENTER))
         chPanel.addView(chBox, lp(MATCH, 0, 1f))
-        addView(chPanel, lp(0, MATCH, 1f).apply { marginEnd = a.dp(14) })
-        // preview + programme
-        val info = a.vbox(10).apply { panel(24); setPadding(a.dp(14), a.dp(14), a.dp(14), a.dp(16)) }
-        preview.background = a.glass(16, Glass.CLEAR)
-        preview.addView(hint, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(14), a.dp(14), a.dp(14), a.dp(14)) })
-        info.addView(preview, lp(a.dp(336), a.dp(189)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        val txt = a.vbox(8).apply { setPadding(a.dp(6), a.dp(4), a.dp(6), 0) }
-        txt.addView(iName)
-        nowRow.addView(iLive); nowRow.addView(iTime)
-        txt.addView(nowRow)
-        txt.addView(iNow)
-        txt.addView(iBar, lp(MATCH, a.dp(4)))
-        txt.addView(iNext)
-        info.addView(txt, lp(MATCH, 0, 1f))
-        info.addView(shelfHead, lp(MATCH, WRAP).apply { marginStart = a.dp(6) })
-        info.addView(shelfScroll, lp(MATCH, a.dp(90)))
-        addView(info, lp(a.dp(400), MATCH))
-        // number typed on the remote
+        chPanel.addView(a.text("${iso("OK")} شاهد   ·   ☰ مفضلة   ·   الأرقام: رقم القناة   ·   رجوع: التصنيفات", 13f, C.DIM).apply {
+            gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER; setPadding(0, a.dp(4), 0, 0)
+        }, lp(MATCH, WRAP))
+        row.addView(chPanel, lp(0, MATCH, 0.73f))
+        addView(row, flp(MATCH, MATCH))
+        addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.END).apply { setMargins(a.dp(20), a.dp(16), a.dp(20), 0) })
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
-    init {
-        (a.root).addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(40), a.dp(40), 0, 0) })
-        showInfo(null)
-        load()
-    }
+    init { load() }
 
     private fun load() {
         loadingText.visibility = View.VISIBLE
+        loadingText.isFocusable = false
         loadingText.text = "جاري تحميل القنوات…"
         a.section("live") { s, err ->
             if (s == null) {
                 loadingText.text = "ما قدرنا نحمّل القنوات.\n$err\n\nاضغط OK للمحاولة مرة ثانية"
                 loadingText.isFocusable = true
-                loadingText.setOnClickListener { loadingText.isFocusable = false; load() }
+                loadingText.setOnClickListener { load() }
                 loadingText.requestFocus()
                 return@section
             }
-            a.bg({ groupByCat(s) to s.items.associateBy { it.key } }) { (g, k) -> byKey = k; ready(s, g) }
-        }
-    }
-
-    private fun ready(s: Section, g: Map<String, List<Item>>) {
-        run {
-            loadingText.visibility = View.GONE
-            items = s.items
-            byCat = g
-            cats = listOf(ALL, FAV, RECENT) + byCat.keys
-            catRows.items = cats
-            selectCat(if (a.store.favs.isNotEmpty()) FAV else ALL)
-            // pick up where you left off: last channel plays in the preview
-            if (!started) {
-                started = true
-                val last = a.store.lastChannel?.let { k -> items.firstOrNull { it.key == k } }
-                if (last != null && a.current == null) {
-                    a.play(last)
-                    val i = shown.indexOf(last)
-                    if (i >= 0) chList.scrollToPosition(i)
-                }
-                showInfo(last ?: shown.firstOrNull())
-                bindShelf()
+            a.bg({ group(s) to s.items.associateBy { it.key } }) { (g, k) ->
+                items = s.items; byCat = g; byKey = k
+                loadingText.visibility = View.GONE
+                cats = listOf(ALL, FAV, RECENT) + byCat.keys
+                catRows.items = cats
+                selectCat(if (a.store.favs.isNotEmpty()) FAV else ALL)
                 if (a.top === home && home.page === this) focusIn()
-                placeVideo()
             }
         }
     }
 
-    private var byKey: Map<String, Item> = emptyMap()
-
-    private fun groupByCat(s: Section): Map<String, List<Item>> {
+    private fun group(s: Section): Map<String, List<Item>> {
         val m = LinkedHashMap<String, MutableList<Item>>()
         for (c in s.cats) m[c] = ArrayList()
         for (it in s.items) m.getOrPut(it.cat) { ArrayList() }.add(it)
@@ -321,7 +270,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     private fun catFocus(c: String) {
         catPending = c
         a.ui.removeCallbacks(catRun)
-        a.ui.postDelayed(catRun, 220)
+        a.ui.postDelayed(catRun, 250)
     }
 
     private fun selectCat(c: String) {
@@ -330,7 +279,8 @@ class LivePage(home: HomeScreen) : Page(home) {
         catRows.refresh()
         chRows.items = shown
         chList.scrollToPosition(0)
-        chHead.text = "${iso(c)}  ·  ${shown.size}"
+        chHead.text = iso(c)
+        chCount.text = if (shown.isEmpty()) "" else "${shown.size}"
         if (shown.isEmpty()) {
             loadingText.visibility = View.VISIBLE
             loadingText.text = when (c) {
@@ -341,70 +291,67 @@ class LivePage(home: HomeScreen) : Page(home) {
         } else loadingText.visibility = View.GONE
     }
 
-    private fun channelRow(): View = a.hbox(12).apply {
+    private fun channelRow(): View = a.hbox(14).apply {
         isFocusable = true; isClickable = true; isLongClickable = true
-        background = a.focusBg(14)
-        setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5))
-        layoutParams = RecyclerView.LayoutParams(MATCH, a.dp(70)).apply { bottomMargin = a.dp(2) }
-        addView(a.text("", 15f, C.DIM, Fonts.num, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow().apply {
+        background = a.focusBg(16)
+        setPadding(a.dp(14), a.dp(6), a.dp(14), a.dp(6))
+        layoutParams = RecyclerView.LayoutParams(MATCH, a.dp(74)).apply { bottomMargin = a.dp(2) }
+        addView(a.text("", 16f, C.DIM, Fonts.numSemi, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow().apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-        }, lp(a.dp(42), WRAP))
-        addView(ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, lp(a.dp(40), a.dp(40)))
-        val col = a.vbox(3)
-        col.addView(a.text("", 17f, C.TXT, Fonts.uiSemi, focusAware = true).inRow())
-        col.addView(a.text("", 13f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+        }, lp(a.dp(46), WRAP))
+        addView(ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, lp(a.dp(46), a.dp(46)))
+        val col = a.vbox(4)
+        col.addView(a.text("", 18f, C.TXT, Fonts.uiSemi, focusAware = true).inRow())
+        col.addView(a.text("", 14f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
         col.inRow()
         addView(col, lp(0, WRAP, 1f))
-        addView(a.text("★", 16f, C.GOLD, focusAware = true, focusedColor = 0xFF9A6B00.toInt()).inRow())
+        addView(a.text("★", 17f, C.GOLD, focusAware = true, focusedColor = 0xFF9A6B00.toInt()).inRow())
+        addView(a.text("", 14f, C.MUTED, Fonts.num, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow().apply {
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
+        }, lp(a.dp(110), WRAP))
     }
 
     private fun bindChannel(v: View, it: Item) {
         v as LinearLayout
         (v.getChildAt(0) as TextView).text = it.num.toString()
-        Images.load(v.getChildAt(1) as ImageView, it.logo, a.dp(40))
+        Images.load(v.getChildAt(1) as ImageView, it.logo, a.dp(46))
         val col = v.getChildAt(2) as LinearLayout
         (col.getChildAt(0) as TextView).text = iso(it.title)
-        val now = epg[it.key]?.second?.firstOrNull { p -> p.stop > System.currentTimeMillis() / 1000 }
-        (col.getChildAt(1) as TextView).text =
-            listOf(iso(it.tag), if (it.variants.size > 1) "${it.variants.size} نسخ" else "",
-                iso(now?.title ?: if (it.variants.size > 1) "" else it.cat))
-                .filter { s -> s.isNotEmpty() }.joinToString("  ·  ")
+        val t = System.currentTimeMillis() / 1000
+        val now = epg[it.key]?.second?.firstOrNull { p -> p.start <= t && p.stop > t }
+        val tags = listOf(iso(it.tag), if (it.variants.size > 1) "${it.variants.size} نسخ" else "").filter { s -> s.isNotEmpty() }
+        (col.getChildAt(1) as TextView).text = if (now != null) (tags + now.title).joinToString("  ·  ")
+            else (tags + iso(it.cat)).joinToString("  ·  ")
         v.getChildAt(3).visibility = if (a.store.isFav(it)) View.VISIBLE else View.GONE
-        v.isActivated = a.current?.key == it.key
-        v.setOnClickListener { _ -> click(it) }
+        (v.getChildAt(4) as TextView).text = if (now != null) "باقي ${minutes(((now.stop - t) / 60).toInt().coerceAtLeast(1))}" else ""
+        v.isActivated = lastWatched == it.key
+        v.setOnClickListener { _ -> watch(it) }
         v.setOnLongClickListener { _ -> fav(it); true }
         v.setOnFocusChangeListener { _, has -> if (has) channelFocus(it) }
     }
 
-    private fun click(it: Item) {
-        if (a.current?.key == it.key && a.playError == null) {
-            a.push(PlayerScreen(a, it, shown))
-        } else {
-            a.play(it)
-            placeVideo()
-            chRows.refresh()
-            showInfo(it)
-        }
+    private fun watch(it: Item) {
+        lastWatched = it.key
+        a.play(it)
+        a.push(PlayerScreen(a, it, shown))
     }
 
     private fun fav(it: Item) {
         val on = a.store.toggleFav(it)
         a.toast(if (on) "انضافت ${it.title} للمفضلة" else "انشالت ${it.title} من المفضلة")
-        val keep = a.focused()
-        bindShelf()
-        if (keep != null && keep.isAttachedToWindow && keep.parent != null) keep.requestFocus()
         if (cat == FAV) {
-            val f = a.focused()
             selectCat(FAV)
-            if (f != null && shown.isNotEmpty()) chList.post { focusChannel(0) }
+            if (shown.isNotEmpty()) chList.post { focusChannel(0) } else catList.requestFocus()
         } else chRows.refresh()
     }
 
-    private val focusRun = Runnable { focused?.let { showInfo(it); fetchEpg(it) } }
+    // what is on: asked for the channel you stop on (one request at a time, kept 10 minutes)
+    private var focusedItem: Item? = null
+    private val focusRun = Runnable { focusedItem?.let { fetchEpg(it) } }
     private fun channelFocus(it: Item) {
-        focused = it
+        focusedItem = it
         a.ui.removeCallbacks(focusRun)
-        a.ui.postDelayed(focusRun, 280)
+        a.ui.postDelayed(focusRun, 300)
     }
 
     private fun fetchEpg(it: Item) {
@@ -412,127 +359,44 @@ class LivePage(home: HomeScreen) : Page(home) {
         val now = System.currentTimeMillis() / 1000
         if (c != null && now - c.first < 600) return
         val src = a.source ?: return
-        epg[it.key] = now to (c?.second ?: emptyList())   // one request at a time per channel
+        epg[it.key] = now to (c?.second ?: emptyList())
         a.io({ src.shortEpg(it) }) { r ->
             if (r == null) return@io
             epg[it.key] = now to r
-            if (focused === it || a.current === it) showInfo(it)
             val i = shown.indexOf(it)
             if (i >= 0) chRows.notifyItemChanged(i)
         }
     }
 
-    private fun bindShelf() {
-        val favs = a.store.favs.mapNotNull { byKey[it] }
-        val list = favs.ifEmpty { a.store.recent.mapNotNull { byKey[it] } }.take(12)
-        shelfHead.text = if (favs.isNotEmpty()) "قنواتك المفضلة" else if (list.isNotEmpty()) "شاهدتها مؤخراً" else ""
-        shelfHead.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
-        shelfScroll.visibility = shelfHead.visibility
-        shelfRow.removeAllViews()
-        for (it in list.asReversed()) {          // reversed in an LTR row: the first sits on the right
-            val tile = FrameLayout(a).apply {
-                isFocusable = true; isClickable = true
-                background = a.glassState(18, rest = Glass.RAISED)
-                setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8))
-                addView(ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER; Images.load(this, it.logo, a.dp(56)) },
-                    flp(a.dp(44), a.dp(40), Gravity.CENTER_HORIZONTAL or Gravity.TOP))
-                addView(a.text(it.num.toString(), 13f, C.MUTED, Fonts.numSemi, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow(),
-                    flp(WRAP, WRAP, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
-                setOnClickListener { _ -> click(it) }
-                setOnFocusChangeListener { _, has -> if (has) { showInfo(it); fetchEpg(it) } }
-                scaleOnFocus(1.06f)
-            }
-            shelfRow.addView(tile, lp(a.dp(76), a.dp(76)))
-        }
-        shelfScroll.post { shelfScroll.scrollTo(shelfRow.width, 0) }   // fullScroll would also move the focus
-    }
-
-    private fun showInfo(it: Item?) {
-        if (it == null) {
-            iName.text = ""; nowRow.visibility = View.GONE; iNow.text = ""; iBar.visibility = View.GONE
-            iNext.text = ""; iDesc.text = ""
-            updateOverlay(); return
-        }
-        iName.text = iso(it.title)
-        a.ambient.show(it.logo)
-        val now = System.currentTimeMillis() / 1000
-        val ps = epg[it.key]?.second.orEmpty().filter { p -> p.stop > now }
-        val cur = ps.firstOrNull { p -> p.start <= now }
-        val next = ps.firstOrNull { p -> p.start > now }
-        nowRow.visibility = if (cur != null) View.VISIBLE else View.GONE
-        if (cur != null) {
-            iTime.text = iso("${hhmm(cur.start)} – ${hhmm(cur.stop)}")
-            iNow.text = cur.title
-            iBar.visibility = View.VISIBLE
-            iBar.fraction = (now - cur.start).toFloat() / (cur.stop - cur.start)
-            iDesc.text = cur.desc
-        } else {
-            iNow.text = ""
-            iBar.visibility = View.GONE
-            iDesc.text = if (epg.containsKey(it.key)) "ما فيه دليل برامج لهذي القناة" else ""
-        }
-        iNext.text = if (next != null) "بعدها ${iso(hhmm(next.start))}  ${next.title}" else ""
-        updateOverlay()
-    }
-
-    private fun updateOverlay(state: Int = a.player.playbackState) {
-        val err = a.playError
-        val t = when {
-            a.current == null -> "وقف على قناة واضغط OK عشان تشتغل هنا"
-            err != null -> err
-            state == Player.STATE_BUFFERING -> "جاري التحميل…"
-            else -> ""
-        }
-        hint.text = t
-        hint.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE
-    }
-
-    override fun onPlayer(state: Int, error: String?) = updateOverlay(state)
-
-    fun placeVideo() {
-        preview.post {
-            if (a.top === home && home.page === this && a.current != null) a.showVideo(preview) else a.hideVideo()
-        }
-    }
-
     private fun focusChannel(i: Int) {
-        if (shown.isEmpty()) {
-            catList.requestFocus(); return
-        }
+        if (shown.isEmpty()) { catList.requestFocus(); return }
         val idx = i.coerceIn(0, shown.size - 1)
         val lm = chList.layoutManager as LinearLayoutManager
         val v = lm.findViewByPosition(idx)
         if (v != null) v.requestFocus() else {
-            lm.scrollToPositionWithOffset(idx, a.dp(120))
+            lm.scrollToPositionWithOffset(idx, a.dp(140))
             chList.post { lm.findViewByPosition(idx)?.requestFocus() }
         }
     }
 
     override fun focusIn() {
-        val i = a.current?.let { c -> shown.indexOfFirst { it.key == c.key } } ?: -1
+        val i = lastWatched?.let { k -> shown.indexOfFirst { it.key == k } } ?: -1
         if (shown.isNotEmpty()) focusChannel(if (i >= 0) i else 0) else catList.requestFocus()
     }
 
     override fun onShow() {
+        a.hideVideo()
+        a.ambient.show(null)
+        // back from full screen: the stream stops, the list shows what was watched
+        if (a.top === home && a.current != null) { lastWatched = a.current?.key ?: lastWatched; a.stop() }
         if (items.isNotEmpty()) {
             if (cat == FAV || cat == RECENT) selectCat(cat) else chRows.refresh()
-            bindShelf()
         }
-        val c = a.current
-        if (c != null && c.kind != "live") a.stop()
-        if (a.current == null && lastLive != null) a.play(lastLive!!)
-        placeVideo()
-        a.current?.let { showInfo(it) }
     }
 
-    private var lastLive: Item? = null
     override fun onHide() {
         a.ui.removeCallbacks(focusRun)
         numEntry.visibility = View.GONE
-        if (a.top !is PlayerScreen) {             // leaving for another page: stop the stream
-            lastLive = a.current?.takeIf { it.kind == "live" }
-            a.stop()
-        }
     }
 
     // channel number typed on the remote
@@ -542,8 +406,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         val it = items.firstOrNull { x -> x.num == n }
         if (it == null) a.toast("ما فيه قناة برقم $n") else {
             if (!shown.contains(it)) selectCat(ALL)
-            a.play(it); placeVideo(); showInfo(it); chRows.refresh()
-            chList.post { focusChannel(shown.indexOf(it)) }
+            watch(it)
         }
     }
 
@@ -564,21 +427,12 @@ class LivePage(home: HomeScreen) : Page(home) {
                 return true
             }
         }
-        if (k == KeyEvent.KEYCODE_CHANNEL_UP || k == KeyEvent.KEYCODE_CHANNEL_DOWN) {
-            val c = a.current ?: return false
-            val i = shown.indexOfFirst { it.key == c.key }
-            if (i < 0 || shown.isEmpty()) return false
-            val n = shown[(i + (if (k == KeyEvent.KEYCODE_CHANNEL_UP) -1 else 1) + shown.size) % shown.size]
-            a.play(n); showInfo(n); chRows.refresh()
-            return true
-        }
         return false
     }
 
     override fun onBack(): Boolean {
         val f = a.focused()
         if (f != null && f.parent === chList) {
-            // back from the channels goes to the categories first
             val i = cats.indexOf(cat)
             (catList.layoutManager as LinearLayoutManager).findViewByPosition(i)?.requestFocus() ?: catList.requestFocus()
             return true

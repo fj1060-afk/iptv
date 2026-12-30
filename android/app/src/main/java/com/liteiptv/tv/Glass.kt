@@ -91,6 +91,7 @@ class Ambient(ctx: Context) : FrameLayout(ctx) {
     private val b = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0f }
     private var front = a
     private var url: String? = null
+    private val PICTURES = false
     private val light = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scrim = Paint()
 
@@ -117,7 +118,10 @@ class Ambient(ctx: Context) : FrameLayout(ctx) {
         c.drawRect(0f, 0f, w, h, light)
     }
 
-    fun show(u: String?) {
+    fun show(u0: String?) {
+        // a still backdrop: a picture that changed with every move was busy to look at and cost a
+        // decode on each focus change on slow TV boxes
+        val u: String? = if (PICTURES) u0 else null
         if (u == url) return
         url = u
         if (u.isNullOrBlank()) {

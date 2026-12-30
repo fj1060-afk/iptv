@@ -83,8 +83,8 @@ class FollowPage(home: HomeScreen) : Page(home) {
     // one row view for the three kinds: a league heading, a match, «اعرض الكل»
     private val rows = Rows<Upcoming>({
         FrameLayout(a).apply {
-            layoutParams = RecyclerView.LayoutParams(MATCH, a.dp(88))
-            addView(matchRow(), flp(MATCH, a.dp(80)))
+            layoutParams = RecyclerView.LayoutParams(MATCH, a.dp(100))
+            addView(matchRow(), flp(MATCH, a.dp(92)))
             addView(a.hbox(12).apply {
                 setPadding(a.dp(6), a.dp(14), a.dp(6), a.dp(4))
                 addView(LeagueBadge(a), lp(a.dp(34), a.dp(34)))
@@ -100,7 +100,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
         match.visibility = if (u.kind == Upcoming.MATCH) View.VISIBLE else View.GONE
         head.visibility = if (u.kind == Upcoming.HEAD) View.VISIBLE else View.GONE
         more.visibility = if (u.kind == Upcoming.MORE) View.VISIBLE else View.GONE
-        v.layoutParams.height = a.dp(when (u.kind) { Upcoming.MATCH -> 88; Upcoming.HEAD -> 56; else -> 56 })
+        v.layoutParams.height = a.dp(when (u.kind) { Upcoming.MATCH -> 100; Upcoming.HEAD -> 58; else -> 56 })
         when (u.kind) {
             Upcoming.MATCH -> bind(match, u)
             Upcoming.HEAD -> {
@@ -110,7 +110,13 @@ class FollowPage(home: HomeScreen) : Page(home) {
             }
             else -> {
                 more.text = "اعرض الكل  ·  ${u.count} ثانية"
-                more.setOnClickListener { u.league?.let { expanded.add(it.key) }; run() }
+                more.setOnClickListener {
+                    val lg = u.league ?: return@setOnClickListener
+                    expanded.add(lg.key)
+                    // stay where you were: on the first match after the ones already shown
+                    val at = shown.indexOf(u)
+                    run(focusAt = at)
+                }
             }
         }
     }
@@ -142,7 +148,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
     }
 
     override val view: View = a.vbox(10).apply {
-        setPadding(a.dp(60), a.dp(4), a.dp(60), a.dp(16))
+        setPadding(0, 0, 0, 0)
         val top = a.hbox(12)
         top.addView(field, lp(0, WRAP, 1f))
         save = action().apply { text = "احفظها"; setOnClickListener { saveFollow() } }
@@ -276,7 +282,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
     }
     private var total = 0
 
-    private fun run() {
+    private fun run(focusAt: Int = -1) {
         drawnAt = System.currentTimeMillis()
         val q = field.text.toString().trim()
         lastQuery = q
@@ -299,9 +305,22 @@ class FollowPage(home: HomeScreen) : Page(home) {
         } else shown = Guide.search(live, Guide.terms(q)).map { (it, p) ->
             Upcoming(p.title, iso(it.title), p.start, p.stop, listOf(it))
         }
+        // new rows: the list holds the focus meanwhile, or it falls to the tabs and the page changes
         val inList = list.hasFocus()
+        if (inList) {
+            list.isFocusable = true
+            list.descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
+            list.requestFocus()
+        }
         rows.items = shown
-        if (inList) list.post { focusIn() }        // the old rows are gone: keep the focus on the page
+        if (inList) {
+            if (focusAt >= 0) list.scrollToPosition(focusAt)
+            list.post {
+                list.descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+                list.isFocusable = false
+                if (focusAt >= 0) focusRow(focusAt) else focusIn()
+            }
+        }
         head.text = headText()
         msg.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         msg.text = when {
@@ -309,6 +328,17 @@ class FollowPage(home: HomeScreen) : Page(home) {
             q.isEmpty() -> "ما لقينا مباريات اليوم وبكرة في جداول قنواتك الرياضية.\nاكتب اسم فريق أو برنامج تبي تتابعه"
             else -> "ما لقينا «$q» في جداول القنوات الرياضية لليومين الجايين"
         }
+    }
+
+    private fun focusRow(pos: Int) {
+        val lm = list.layoutManager as LinearLayoutManager
+        for (p in pos until minOf(pos + 4, shown.size)) {
+            val v = lm.findViewByPosition(p) ?: continue
+            fun ff(x: View): View? = if (x.isFocusable && x.isShown) x
+                else (x as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { ff(g.getChildAt(it)) } }
+            ff(v)?.let { it.requestFocus(); return }
+        }
+        focusIn()
     }
 
     override fun focusIn() {

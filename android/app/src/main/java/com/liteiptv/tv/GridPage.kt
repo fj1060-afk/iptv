@@ -93,13 +93,13 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
     }
 
     override val view: View = a.hbox().apply {
-        setPadding(a.dp(28), a.dp(6), a.dp(28), a.dp(20))
+        setPadding(0, 0, 0, 0)
         val catPanel = FrameLayout(a).apply { panel(24); setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12)) }
         catList.layoutManager = LinearLayoutManager(a)
         catList.adapter = catRows
         catList.itemAnimator = null
         catPanel.addView(catList, flp(MATCH, MATCH))
-        addView(catPanel, lp(a.dp(210), MATCH).apply { marginEnd = a.dp(14) })
+        addView(catPanel, lp(0, MATCH, 0.27f).apply { marginEnd = a.dp(16) })   // same as «مباشر»
         val right = a.vbox(6)
         right.addView(head, lp(MATCH, WRAP).apply { setMargins(a.dp(12), a.dp(6), a.dp(12), 0) })
         val box = FrameLayout(a)
@@ -112,7 +112,7 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         box.addView(grid, flp(MATCH, MATCH))
         box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
         right.addView(box, lp(MATCH, 0, 1f))
-        addView(right, lp(0, MATCH, 1f))
+        addView(right, lp(0, MATCH, 0.73f))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
@@ -272,7 +272,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
 
     override val view: View = FrameLayout(a).apply {
         setBackgroundColor(0)
-        val row = a.hbox(36).apply { setPadding(a.dp(48), a.dp(40), a.dp(48), a.dp(32)); gravity = Gravity.TOP }
+        val row = a.hbox(36).apply { setPadding(a.dp(56), a.dp(40), a.dp(56), a.dp(32)); gravity = Gravity.TOP }
         val pframe = FrameLayout(a).apply { background = rr(C.SURF2, a.dpf(20f)); clipToOutline = true }
         pframe.addView(poster, flp(MATCH, MATCH))
         row.addView(pframe, lp(a.dp(if (item.kind == "series") 190 else 250), a.dp(if (item.kind == "series") 285 else 375)))

@@ -88,5 +88,16 @@ class BigTest {
         val tf = waitFor(600_000) { Guide.loadedAt > 0 }
         pump(2000)
         report("«تابِع» (guide after $tf ms)")
+        // a second start: the lists come from the device, not the network
+        a.finish(); pump(500)
+        val t0 = System.currentTimeMillis()
+        a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val t2 = waitFor(120_000) { a.sections["live"] != null && a.top is HomeScreen }
+        pump(1000)
+        println("BIG second start: live ready after $t2 ms (from the saved lists)")
+        (a.top as HomeScreen).show("vod", focus = true)
+        val t3 = waitFor(120_000) { a.sections["vod"] != null }
+        println("BIG second start: films ready after $t3 ms")
+        report("second start")
     }
 }

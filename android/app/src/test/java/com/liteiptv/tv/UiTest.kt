@@ -244,6 +244,13 @@ class UiTest {
         key(KeyEvent.KEYCODE_DPAD_DOWN)
         pump(1000)
         println("movies focus: " + focusedText())
+        run {
+            // the posters must show their pictures (a change to the image queue once left them all empty)
+            var shown = 0
+            fun walk(v: View) { if (v is android.widget.ImageView && v.isShown && v.drawable != null && v.width > 100) shown++; if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i)) }
+            waitFor(10000, "posters") { shown = 0; walk(a.top!!.view); shown >= 3 }
+            println("posters with a picture: $shown")
+        }
         shot("08_movies")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         pump(2500)

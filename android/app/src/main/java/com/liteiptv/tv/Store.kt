@@ -156,7 +156,13 @@ class Store(ctx: Context) {
 
 /** Posters and logos: small thread pool, memory cache sized to the device, downsampled on decode. */
 object Images {
-    private val pool by lazy { Executors.newFixedThreadPool(Perf.imageThreads) }
+    /** Newest request first: while scrolling, what is on screen now loads before what was passed. */
+    private val pool by lazy {
+        val lifo = object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+            override fun offer(e: Runnable) = offerFirst(e)
+        }
+        java.util.concurrent.ThreadPoolExecutor(Perf.imageThreads, Perf.imageThreads, 30, java.util.concurrent.TimeUnit.SECONDS, lifo)
+    }
     private val main = Handler(Looper.getMainLooper())
     private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt().coerceAtMost(48 shl 20)) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -166,6 +172,7 @@ object Images {
     /** The app went behind or Android is short of memory: drop the pictures (they load again when seen). */
     fun trim() { cache.evictAll() }
     fun resize(bytes: Int) { cache.resize(bytes) }
+    fun cachedBytes(): Int = cache.size()
 
     fun load(view: ImageView, url: String?, maxPx: Int, placeholder: Int = 0) {
         view.tag = url
@@ -175,7 +182,13 @@ object Images {
         }
         cache.get("${url!!.trim()}@$maxPx")?.let { view.setImageBitmap(it); return }
         view.setImageDrawable(null)
-        get(url, maxPx) { bmp -> if (view.tag == url && bmp != null) view.setImageBitmap(bmp) }
+        // the request does not hold the poster (a page that was closed can go), and is dropped if,
+        // by its turn, the poster was reused for another film or is gone
+        val ref = java.lang.ref.WeakReference(view)
+        // (not "on screen": a list asks while it binds, before the poster is attached)
+        fetch(url, maxPx, wanted = { ref.get()?.tag == url }) { bmp ->
+            val v = ref.get(); if (v != null && v.tag == url && bmp != null) v.setImageBitmap(bmp)
+        }
     }
 
     private fun usable(url: String?): Boolean {
@@ -184,11 +197,14 @@ object Images {
     }
 
     /** The bitmap on the main thread (null if it can't be had); from memory right away when cached. */
-    fun get(url: String?, maxPx: Int, cb: (Bitmap?) -> Unit) {
+    fun get(url: String?, maxPx: Int, cb: (Bitmap?) -> Unit) = fetch(url, maxPx, { true }, cb)
+
+    private fun fetch(url: String?, maxPx: Int, wanted: () -> Boolean, cb: (Bitmap?) -> Unit) {
         if (!usable(url)) { cb(null); return }
         val u = url!!.trim(); val k = "$u@$maxPx"
         cache.get(k)?.let { cb(it); return }
         pool.execute {
+            if (!wanted()) return@execute                  // scrolled past: not worth the download
             val bmp = try {
                 decode(Net.bytes(u, 15, 6L shl 20), maxPx)
             } catch (e: Throwable) {

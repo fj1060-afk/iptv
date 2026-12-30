@@ -33,17 +33,25 @@ class Item(
     val rating: String = "",
     val year: String = "",
     val epg: String = "",
-    val ext: MutableMap<String, String> = HashMap(),
+    /** Extra details (archive days, a short plot, season…); most items have none and share one empty map. */
+    val ext: Map<String, String> = emptyMap(),
 ) {
     val name: String = name.trim().ifEmpty { "بدون اسم" }.take(300)
     /** Copies of this channel (SD/HD/FHD/4K, other sources), best first; empty for a single stream. */
     var variants: List<Item> = emptyList()
-    val title: String by lazy { if (kind == "live") Merge.clean(this.name) else this.name.trim() }
-    val norm: String by lazy { Names.norm(this.name) }
+
+    // Made the first time they are asked and kept. Plain fields, not `by lazy`: a lazy property costs
+    // two small objects per item, and with 135k items that was ~16 MB. A race only computes the same
+    // value twice.
+    private var _title: String? = null
+    private var _norm: String? = null
+    private var _key: String? = null
+    val title: String get() = _title ?: (if (kind == "live") Merge.clean(this.name) else this.name.trim()).also { _title = it }
+    val norm: String get() = _norm ?: Names.norm(this.name).also { _norm = it }
     /** Quality the name promises: "FHD", "4K"… (for a merged channel: its best copy). */
     val tag: String get() = Merge.label(Merge.claimedOf(variants.firstOrNull() ?: this))
     /** Stable id that does not carry the account's password (stream links do). */
-    val key: String by lazy { if (url.isEmpty()) "$kind:$id" else "u:" + sha(url).take(24) }
+    val key: String get() = _key ?: (if (url.isEmpty()) "$kind:$id" else "u:" + sha(url).take(24)).also { _key = it }
 }
 
 fun sha(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
@@ -238,6 +246,9 @@ class Xtream(server: String, private val user: String, private val pass: String)
             if (r.peek() != JsonToken.BEGIN_ARRAY) return Section(cats.map { it.second }, items)
             r.beginArray()
             var i = 0
+            // the same few ratings, years and container names over and over: one copy each
+            val shared = HashMap<String, String>()
+            fun pool(x: String?): String = if (x.isNullOrEmpty()) "" else shared.getOrPut(x) { x }
             while (r.hasNext()) {
                 i++
                 if (i and 255 == 0) Net.counted = i
@@ -248,20 +259,20 @@ class Xtream(server: String, private val user: String, private val pass: String)
                         val sid = o["stream_id"]?.takeIf { it.isNotEmpty() } ?: continue
                         items.add(Item("live", sid, o["name"] ?: "", "$server/live/$u/$p/$sid.ts", cat,
                             o["stream_icon"] ?: "", num(o["num"]).takeIf { it > 0 } ?: i,
-                            epg = (o["epg_channel_id"] ?: "").take(120),
-                            ext = if (o["tv_archive"] == "1") hashMapOf("archive" to (o["tv_archive_duration"] ?: "1")) else HashMap()))
+                            epg = pool((o["epg_channel_id"] ?: "").take(120)),
+                            ext = if (o["tv_archive"] == "1") mapOf("archive" to (o["tv_archive_duration"] ?: "1")) else emptyMap()))
                     }
                     "vod" -> {
                         val sid = o["stream_id"]?.takeIf { it.isNotEmpty() } ?: continue
                         val ext = ext(o["container_extension"], "mp4")
                         items.add(Item("vod", sid, o["name"] ?: "", "$server/movie/$u/$p/$sid.$ext", cat,
-                            o["stream_icon"] ?: "", i, rating(o["rating"]), (o["year"] ?: "").take(4)))
+                            o["stream_icon"] ?: "", i, pool(rating(o["rating"])), pool((o["year"] ?: "").take(4))))
                     }
                     else -> {
                         val sid = o["series_id"]?.takeIf { it.isNotEmpty() } ?: continue
                         items.add(Item("series", sid, o["name"] ?: "", "", cat, o["cover"] ?: "", i,
-                            rating(o["rating"]), (o["releaseDate"] ?: o["release_date"] ?: "").take(4),
-                            ext = hashMapOf("plot" to (o["plot"] ?: "").take(2000))))
+                            pool(rating(o["rating"])), pool((o["releaseDate"] ?: o["release_date"] ?: "").take(4)),
+                            ext = (o["plot"] ?: "").take(280).let { pl -> if (pl.isEmpty()) emptyMap() else mapOf("plot" to pl) }))
                     }
                 }
             }

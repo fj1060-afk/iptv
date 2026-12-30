@@ -32,6 +32,31 @@ object Crash {
             prev?.uncaughtException(t, e)
         }
         if (Build.FINGERPRINT != "robolectric") Watchdog(app).start()   // tests pause the main thread on purpose
+        runCatching { lastExit(app) }
+    }
+
+    /**
+     * Ends the app cannot report itself (Android 11+ keeps them): a crash inside the video decoder,
+     * Android stopping the app for memory while it was on screen, or a freeze Android gave up on.
+     * Kills behind the screen are normal and not reported.
+     */
+    private fun lastExit(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val am = ctx.getSystemService(android.app.ActivityManager::class.java) ?: return
+        val e = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 1).firstOrNull() ?: return
+        val prefs = ctx.getSharedPreferences("liteiptv", Context.MODE_PRIVATE)
+        if (prefs.getLong("exit_seen", 0) >= e.timestamp) return
+        prefs.edit().putLong("exit_seen", e.timestamp).apply()
+        val onScreen = e.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        val what = when (e.reason) {
+            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "انقفل (مشغّل الفيديو)"
+            android.app.ApplicationExitInfo.REASON_ANR -> "تعليق (أندرويد أوقفه)"
+            android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> if (onScreen) "انقفل (الذاكرة امتلأت)" else return
+            android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "انقفل (استهلاك زائد)"
+            else -> return
+        }
+        if (File(ctx.filesDir, FILE).exists()) return       // its own report says more
+        write(ctx, what, "exit ${e.reason}/${e.status} imp ${e.importance} pss ${e.pss shr 10}MB rss ${e.rss shr 10}MB\n${e.description ?: ""}")
     }
 
     /** A failure that was caught (the app goes on): kept unless a worse report is waiting. */

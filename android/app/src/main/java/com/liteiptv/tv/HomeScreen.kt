@@ -137,6 +137,14 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         else -> SettingsPage(this)
     }
 
+    val pageKeyNow: String get() = pageKey
+
+    /** A page that is not on screen goes (its list is being freed); it is built again when opened. */
+    fun dropPage(k: String) {
+        if (k == pageKey) return
+        pages.remove(k)?.let { it.onHide(); body.removeView(it.view) }
+    }
+
     /** A list was refreshed behind the app: pages built on the old one and not on screen go now (freeing it). */
     fun dropStale() {
         for (k in pages.keys.toList()) {

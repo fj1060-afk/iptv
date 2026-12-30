@@ -98,7 +98,8 @@ class BigTest {
         println("BIG sync took ${System.currentTimeMillis() - ts} ms; percent seen: ${seen.joinToString(" ")}")
         report("first-time library")
         val t = waitFor(120_000) { a.sections["live"] != null && a.top is HomeScreen }
-        assertTrue("all three lists ready", a.sections.keys.containsAll(listOf("live", "vod", "series")))
+        assertTrue("channels in memory, films and series on the device",
+            a.sections.containsKey("live") && a.filesDir.listFiles()!!.count { it.name.startsWith("catalog-") } == 3)
         println("BIG live ready after $t ms, ${a.sections["live"]?.items?.size} rows")
         pump(1500)
         report("live list")
@@ -142,5 +143,18 @@ class BigTest {
         report("films page rebuilt on the new list")
         (a.top as HomeScreen).show("series", focus = true); pump(1000); (a.top as HomeScreen).show("live", focus = true); pump(1000)
         println("BIG kept once every page is on the new lists (after GC): ${kept()} MB")
+        // leaving the app gives memory back; the films come back from the device when opened
+        (a.top as HomeScreen).show("live", focus = true); pump(300)
+        a.releaseHidden()
+        println("BIG after leaving the app (after GC): ${kept()} MB; lists in memory ${a.sections.keys}")
+        assertTrue("films and series freed", !a.sections.containsKey("vod") && !a.sections.containsKey("series"))
+        // the screen is destroyed while the process lives (Back, or Android): nothing loads again
+        val c = Robolectric.buildActivity(MainActivity::class.java).setup()
+        a = c.get(); waitFor(60_000) { a.sections["live"] != null && a.top is HomeScreen }; pump(300)
+        c.pause().stop().destroy()
+        val t5 = System.currentTimeMillis()
+        a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        println("BIG back after the screen was destroyed: home ${a.top?.javaClass?.simpleName}, channels in memory ${a.sections["live"] != null} after ${System.currentTimeMillis() - t5} ms")
+        assertTrue("reopened on what was in memory", a.top is HomeScreen && a.sections["live"] != null)
     }
 }

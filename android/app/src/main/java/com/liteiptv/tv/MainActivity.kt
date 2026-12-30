@@ -107,7 +107,8 @@ class MainActivity : Activity() {
             .setEnableDecoderFallback(true)
         player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(http))
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 1500, 3000).build())
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 30000, 1500, 3000)
+                .setTargetBufferBytes(24 shl 20).setPrioritizeTimeOverSizeThresholds(false).build())
             .build()
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { Net.streaming = isPlaying }
@@ -179,7 +180,20 @@ class MainActivity : Activity() {
         setContentView(root)
 
         val acc = store.account
-        if (acc == null) { push(LoginScreen(this)); showProblem() } else connect(acc, auto = true)
+        val k = Kept
+        if (acc != null && k.source != null && k.acct == acctKey(acc)) {
+            // the process outlived the screen: everything is still in memory, nothing to load
+            source = k.source; accountInfo = k.info; sections.putAll(k.sections); liveIndex = k.liveIndex
+            listGen.putAll(k.listGen); epg.putAll(k.epg)
+            resetTo(HomeScreen(this)); showProblem(); startRefresh()
+        } else if (acc == null) { push(LoginScreen(this)); showProblem() } else connect(acc, auto = true)
+    }
+
+    /** What outlives the activity while the process lives. */
+    private object Kept {
+        var acct = ""; var source: Source? = null; var info: Map<String, String> = emptyMap()
+        var sections: Map<String, Section> = emptyMap(); var liveIndex: Map<String, Item> = emptyMap()
+        var listGen: Map<String, Int> = emptyMap(); var epg: Map<String, Pair<Long, List<Prog>>> = emptyMap()
     }
 
     /** Last time's crash or freeze, once, over whatever screen came up. */
@@ -189,6 +203,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (source != null) Kept.apply {
+            acct = acctKey(); source = this@MainActivity.source; info = accountInfo; sections = HashMap(this@MainActivity.sections)
+            liveIndex = this@MainActivity.liveIndex; listGen = HashMap(this@MainActivity.listGen); epg = HashMap(this@MainActivity.epg)
+        } else Kept.source = null
         scope.cancel()
         player.release()
         super.onDestroy()
@@ -198,6 +216,27 @@ class MainActivity : Activity() {
         super.onStop()
         (top as? PlayerScreen)?.savePosition()
         player.pause()
+        releaseHidden()
+    }
+
+    /** Android asks for memory back: the same, sooner. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) releaseHidden()
+    }
+
+    /**
+     * Pictures in memory, and the films and series lists when their page is not the one on screen:
+     * a smaller app is the one Android keeps alive in the background, and they come back from the
+     * device in a second when opened.
+     */
+    fun releaseHidden() {
+        Images.trim()
+        val home = stack.filterIsInstance<HomeScreen>().firstOrNull()
+        for (kind in listOf("vod", "series")) {
+            if (home?.pageKeyNow == kind || stack.any { it is DetailScreen }) continue
+            if (sections.remove(kind) != null) home?.dropPage(kind)
+        }
     }
 
     override fun onStart() {
@@ -247,7 +286,7 @@ class MainActivity : Activity() {
             if (e.action == KeyEvent.ACTION_UP) {
                 if (t.onBack()) return true
                 if (stack.size > 1) pop()
-                else if (System.currentTimeMillis() - backAt < 2500) finish()
+                else if (System.currentTimeMillis() - backAt < 2500) moveTaskToBack(true)
                 else {
                     backAt = System.currentTimeMillis(); toast("اضغط رجوع مرة ثانية للخروج")
                 }
@@ -361,6 +400,23 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * For «نجهّز مكتبتك»: the channels are loaded as usual; films and series are only downloaded
+     * to the device (their page reads them from there when opened). Gives the count, or an error.
+     */
+    fun fetch(kind: String, cb: (Int?, String?) -> Unit) {
+        if (kind == "live") { section(kind) { s, e -> cb(s?.items?.size, e) }; return }
+        val src = source ?: return
+        val acct = acctKey()
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching { if (Catalog.age(this@MainActivity, acct, kind) != null) -1 else download(src, acct, kind).items.size }
+            }
+            if (src !== source) return@launch
+            r.onSuccess { cb(it, null) }.onFailure { cb(null, Net.human(it)) }
+        }
+    }
+
     /** Downloaded and kept on the device (before merging changes it). */
     private fun download(src: Source, acct: String, kind: String): Section {
         Net.resetProgress()
@@ -401,17 +457,18 @@ class MainActivity : Activity() {
                 for (kind in kinds()) {
                     val age = Catalog.age(this@MainActivity, acct, kind) ?: Long.MAX_VALUE
                     if (age < Catalog.FRESH_MS) continue
+                    val inMemory = sections.containsKey(kind)
                     val r = withContext(quiet) {
                         runCatching {
                             src.forget()
                             val s0 = src.section(kind)
                             Catalog.save(this@MainActivity, acct, kind, s0)
-                            prepare(kind, s0, quiet)
+                            if (inMemory) prepare(kind, s0, quiet) else null
                         }
                     }
                     if (src !== source) return@launch
                     r.onSuccess { s ->
-                        sections[kind] = s
+                        if (s != null && sections.containsKey(kind)) sections[kind] = s
                         listGen[kind] = (listGen[kind] ?: 0) + 1
                         stack.filterIsInstance<HomeScreen>().forEach { it.dropStale() }
                     }
@@ -426,7 +483,9 @@ class MainActivity : Activity() {
         val (order, cmap) = Merge.categories(s.cats)
         for (it in merged) cmap[it.cat]?.let { c -> it.cat = c }
         merged.forEachIndexed { i, it -> if (it.num <= 0) it.num = i + 1 }
-        return Section(order, merged)
+        // Arabic sports first: beIN, then Thmanyah, then the others (channels and their categories)
+        val items = Sports.sortItems(merged)
+        return Section(Sports.sortCats(order, items), items)
     }
 
     /** Background work whose failure the user should read: done(null) on success, else the reason. */

@@ -159,6 +159,9 @@ object Images {
     }
     private val failed = HashSet<String>()
 
+    /** The app went behind or Android is short of memory: drop the pictures (they load again when seen). */
+    fun trim() { cache.evictAll() }
+
     fun load(view: ImageView, url: String?, maxPx: Int, placeholder: Int = 0) {
         view.tag = url
         if (!usable(url)) {

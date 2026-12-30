@@ -74,10 +74,10 @@ class SyncScreen(a: MainActivity, private val then: () -> Unit) : Screen(a) {
         Net.resetProgress()
         a.ui.removeCallbacks(tick); a.ui.post(tick)
         val mine = step
-        a.section(k) { s, e ->
-            if (a.top !== this || mine != step) return@section
-            if (s == null) { fail(e ?: ""); return@section }
-            state(step, "✓  " + String.format(java.util.Locale.US, "%,d", s.items.size), C.MUTED)
+        a.fetch(k) { n, e ->
+            if (a.top !== this || mine != step) return@fetch
+            if (n == null) { fail(e ?: ""); return@fetch }
+            state(step, if (n >= 0) "✓  " + String.format(java.util.Locale.US, "%,d", n) else "✓", C.MUTED)
             step++
             next()
         }

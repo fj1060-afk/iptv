@@ -150,6 +150,9 @@ class MainActivity : Activity() {
                     }
                 }
                 playError = playMessage(error)
+                // what failed and how, without the link (it carries the account)
+                Crash.event(this@MainActivity, "تشغيل", "${it?.kind ?: "?"} «${it?.title ?: ""}» ${s?.let { v -> Merge.variantLabel(v) } ?: ""}\n" +
+                    "${error.errorCodeName} (${error.errorCode})\n$playError\n" + (error.cause?.let { c -> "${c.javaClass.simpleName}: ${c.message?.replace(Regex("https?://\\S+"), "<link>")?.take(300)}" } ?: ""))
                 top?.onPlayer(Player.STATE_IDLE, playError)
             }
         })
@@ -326,6 +329,7 @@ class MainActivity : Activity() {
                 if (src !== source) return@launch
                 r.onSuccess { accountInfo = it; startRefresh() }
                     .onFailure { e ->
+                        Crash.event(this@MainActivity, "الاتصال", "عند الفتح\n${Net.human(e)}\n${e.javaClass.simpleName}")
                         ask("", "تعذّر الاتصال بالمزوّد", Net.human(e) + "\nتقدر تتصفح القوائم المحفوظة، والتشغيل يحتاج اتصال.",
                             "حاول مرة ثانية" to { connect(acc, auto = true) },
                             "بيانات الاشتراك" to { stop(); resetTo(LoginScreen(this@MainActivity, acc, Net.human(e))) })
@@ -350,6 +354,7 @@ class MainActivity : Activity() {
                 showProblem()
             }.onFailure {
                 val msg = Net.human(it)
+                Crash.event(this@MainActivity, "الاتصال", "تسجيل الدخول\n$msg\n${it.javaClass.simpleName}")
                 if (auto) {
                     resetTo(LoginScreen(this@MainActivity, acc, msg))
                     showProblem()
@@ -396,7 +401,7 @@ class MainActivity : Activity() {
                 val s = prepare(kind, s0)
                 sections[kind] = s; cbs.forEach { it(s, null) }
             }
-                .onFailure { e -> val m = Net.human(e); cbs.forEach { it(null, m) } }
+                .onFailure { e -> val m = Net.human(e); Crash.event(this@MainActivity, "تحميل القوائم", "$kind\n$m\n${e.javaClass.simpleName}"); cbs.forEach { it(null, m) } }
         }
     }
 
@@ -413,7 +418,9 @@ class MainActivity : Activity() {
                 runCatching { if (Catalog.age(this@MainActivity, acct, kind) != null) -1 else download(src, acct, kind).items.size }
             }
             if (src !== source) return@launch
-            r.onSuccess { cb(it, null) }.onFailure { cb(null, Net.human(it)) }
+            r.onSuccess { cb(it, null) }.onFailure { e ->
+                Crash.event(this@MainActivity, "تحميل القوائم", "$kind (أول مرة)\n${Net.human(e)}\n${e.javaClass.simpleName}"); cb(null, Net.human(e))
+            }
         }
     }
 
@@ -467,6 +474,7 @@ class MainActivity : Activity() {
                         }
                     }
                     if (src !== source) return@launch
+                    r.onFailure { e -> Crash.event(this@MainActivity, "تحديث القوائم", "$kind (في الخلفية)\n${Net.human(e)}\n${e.javaClass.simpleName}") }
                     r.onSuccess { s ->
                         if (s != null && sections.containsKey(kind)) sections[kind] = s
                         listGen[kind] = (listGen[kind] ?: 0) + 1

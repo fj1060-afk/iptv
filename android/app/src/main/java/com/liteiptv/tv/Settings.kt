@@ -52,7 +52,7 @@ fun MainActivity.ask(icon: String, title: String, body: String, vararg actions: 
 class SettingsPage(home: HomeScreen) : Page(home) {
     private class Row(val label: String, val value: String, val run: () -> Unit)
 
-    private val sections = listOf("المظهر", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب")
+    private val sections = listOf("المظهر", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب", "سجل المشاكل")
     private var section = 0
     private val side = a.vbox(4)
     private val headT = a.text("", 20f, C.TXT, Fonts.uiBold)
@@ -77,10 +77,13 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         row.addView(side, lp(a.dp(270), WRAP))
         val content = a.vbox(8).apply { panel(22); setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16)) }
         content.addView(headT)
-        content.addView(rowsBox, lp(MATCH, WRAP))
+        content.addView(android.widget.ScrollView(a).apply {
+            isVerticalScrollBarEnabled = false; clipToPadding = false; isFocusable = false
+            addView(rowsBox, FrameLayout.LayoutParams(MATCH, WRAP))
+        }, lp(MATCH, 0, 1f))
         content.addView(View(a).apply { setBackgroundColor(0x1FFFFFFF) }, lp(MATCH, a.dp(1)).apply { topMargin = a.dp(6) })
         content.addView(note, lp(MATCH, WRAP))
-        row.addView(content, lp(0, WRAP, 1f))
+        row.addView(content, lp(0, MATCH, 1f))
         addView(row, lp(MATCH, 0, 1f))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
@@ -131,7 +134,8 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                     a.resetTo(SyncScreen(a) { a.resetTo(HomeScreen(a)); a.startRefresh() })
                 },
             ) to "القوائم تتحدّث لحالها في الخلفية كل 12 ساعة، وبهدوء وأنت تشاهد."
-            else -> accountRows()
+            5 -> accountRows()
+            else -> logRows()
         }
         for (r in rows) rowsBox.addView(rowView(r), lp(MATCH, WRAP))
         note.text = n
@@ -158,6 +162,22 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                 "سجّل خروج" to { a.logout() }, "رجوع" to {})
         })
         return l to "يمكنك تغيير قائمة القنوات أو إضافة اشتراك آخر. ${if (st.accounts().size > 1) "زر القائمة ☰ يشيل الاشتراك من القائمة." else ""}"
+    }
+
+    /** «سجل المشاكل»: each problem with its time; OK shows it with a QR code to send. */
+    private fun logRows(): Pair<List<Row>, String> {
+        val h = Crash.history(a)
+        val l = ArrayList<Row>()
+        for (e in h) {
+            val time = e.take(16)
+            val kind = e.substringAfter(" · ").substringBefore(" ·")
+            val detail = e.lines().getOrNull(1)?.take(60) ?: ""
+            l.add(Row("$kind  ·  ${time.drop(5)}", detail) { a.push(CrashScreen(a, e, fromLog = true)) })
+        }
+        if (h.isNotEmpty()) l.add(Row("مسح السجل", "${h.size}") {
+            a.ask("", "تمسح السجل؟", "تنشال كل المشاكل المحفوظة من هذا الجهاز.", "مسح" to { Crash.clearHistory(a); draw() }, "رجوع" to {})
+        })
+        return l to if (h.isEmpty()) "ما فيه مشاكل محفوظة." else "يحفظ آخر 40 مشكلة: الإغلاق المفاجئ، التعليق، والقنوات والقوائم اللي ما اشتغلت. اضغط على أي وحدة وصوّر الرمز وأرسله."
     }
 
     private fun label(o: JSONObject): String =

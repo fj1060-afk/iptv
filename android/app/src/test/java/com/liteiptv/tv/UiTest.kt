@@ -369,6 +369,33 @@ class UiTest {
         if (a.moment.open) { key(KeyEvent.KEYCODE_BACK); pump(300) }      // the saved match's card came up too
         key(KeyEvent.KEYCODE_BACK); pump(300)
         assertTrue("dialog closed, still signed in: top=${a.top?.javaClass?.simpleName} src=${a.source} stack=${texts(a.top!!.view).take(8)}", a.top is HomeScreen && a.source != null)
+        // «سجل المشاكل»: what failed during this run, with no link in it (links carry the account)
+        Crash.event(a, "تشغيل", "live «تجربة»\nERROR_CODE_IO_BAD_HTTP_STATUS (2004)")
+        run {
+            fun side(v: View): View? {
+                if (v is android.widget.LinearLayout && v.isFocusable && texts(v) == listOf("سجل المشاكل")) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) side(v.getChildAt(i))?.let { return it }
+                return null
+            }
+            side(a.top!!.view)!!.requestFocus(); pump(300)
+        }
+        val log = Crash.history(a)
+        println("log: ${log.size} entries; first: ${log.firstOrNull()?.take(160)}")
+        assertTrue("log kept", log.isNotEmpty())
+        assertTrue("no links or passwords in the log", log.none { "/live/" in it || "password" in it || "demo/demo" in it })
+        shot("15e_log")
+        run {
+            fun entry(v: View): View? {
+                if (v.isFocusable && v.isClickable && v is ViewGroup && texts(v).firstOrNull()?.startsWith("تشغيل") == true) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) entry(v.getChildAt(i))?.let { return it }
+                return null
+            }
+            entry(a.top!!.view)!!.apply { requestFocus(); performClick() }; pump(400)
+        }
+        println("log entry: " + a.top?.javaClass?.simpleName)
+        assertTrue("an entry opens with its QR", a.top is CrashScreen)
+        shot("15f_log_entry")
+        key(KeyEvent.KEYCODE_BACK); pump(300)
         val now = System.currentTimeMillis() / 1000
         val ch = a.sections["live"]!!.items.first { it.epg.isNotEmpty() }
         a.store.setReminders(a.store.reminders() + Store.Reminder(ch.key, now + 120, now + 3720, "الهلال × النصر", ch.title, false))

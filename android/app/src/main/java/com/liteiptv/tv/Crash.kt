@@ -21,6 +21,10 @@ import java.io.StringWriter
  */
 object Crash {
     private const val FILE = "last-problem.txt"
+    /** Every problem, newest last, kept between runs: «سجل المشاكل» in the settings. */
+    private const val LOG = "problems-log.txt"
+    private const val SEP = "\n\u001E\n"
+    private const val KEEP = 40
     private var appVersion = ""
 
     fun install(ctx: Context) {
@@ -69,11 +73,43 @@ object Crash {
     fun pending(ctx: Context): String? = File(ctx.filesDir, FILE).takeIf { it.exists() }?.readText()
     fun clear(ctx: Context) { File(ctx.filesDir, FILE).delete() }
 
+    private fun head(kind: String) = "$kind · LiteIPTV $appVersion · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}" +
+        " · heap ${Runtime.getRuntime().maxMemory() shr 20}MB"
+
     private fun write(ctx: Context, kind: String, body: String) {
-        val head = "$kind · LiteIPTV $appVersion · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}" +
-            " · heap ${Runtime.getRuntime().maxMemory() shr 20}MB"
-        File(ctx.filesDir, FILE).writeText("$head\n$body".take(6000))
+        val text = "${head(kind)}\n$body".take(6000)
+        File(ctx.filesDir, FILE).writeText(text)
+        append(ctx, text)
     }
+
+    /**
+     * A problem the app got over (a channel that would not play, a list that would not load):
+     * into the log only, no screen at the next start. The same problem twice within a minute is kept once.
+     */
+    fun event(ctx: Context, kind: String, detail: String) {
+        runCatching {
+            val text = "${head(kind)}\n${detail.take(1500)}"
+            val last = history(ctx).firstOrNull()
+            if (last != null && last.substringAfter(" · ") == text && System.currentTimeMillis() - lastAt < 60_000) return
+            append(ctx, text)
+        }
+    }
+
+    @Volatile private var lastAt = 0L
+
+    @Synchronized private fun append(ctx: Context, text: String) {
+        val f = File(ctx.filesDir, LOG)
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())
+        val all = (if (f.exists()) f.readText().split(SEP).filter { it.isNotBlank() } else emptyList()) + "$stamp · $text"
+        f.writeText(all.takeLast(KEEP).joinToString(SEP))
+        lastAt = System.currentTimeMillis()
+    }
+
+    /** The log, newest first: each entry starts with its time. */
+    fun history(ctx: Context): List<String> =
+        File(ctx.filesDir, LOG).takeIf { it.exists() }?.readText()?.split(SEP)?.filter { it.isNotBlank() }?.reversed() ?: emptyList()
+
+    fun clearHistory(ctx: Context) { File(ctx.filesDir, LOG).delete() }
 
     fun trace(e: Throwable): String {
         val sw = StringWriter(); e.printStackTrace(PrintWriter(sw))
@@ -111,15 +147,17 @@ object Crash {
 }
 
 /** Shown once after a problem: what happened, and a QR code with the details to send. */
-class CrashScreen(a: MainActivity, private val report: String) : Screen(a) {
+class CrashScreen(a: MainActivity, private val report: String, private val fromLog: Boolean = false) : Screen(a) {
     override val view: View = FrameLayout(a).apply {
         val card = a.vbox(12).apply {
             panel(28, dark = true)
             setPadding(a.dp(32), a.dp(26), a.dp(32), a.dp(26))
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        val kind = report.substringBefore(" ·")
-        card.addView(a.text(if (kind.startsWith("تعليق")) "البرنامج علّق آخر مرة" else if (kind.startsWith("خطأ")) "صار خطأ آخر مرة"
+        // an entry from the log starts with its time: "2026-12-30 21:40 · خطأ · …"
+        val kind = (if (fromLog) report.substringAfter(" · ") else report).substringBefore(" ·")
+        card.addView(a.text(if (fromLog) "$kind · ${report.take(16)}"
+            else if (kind.startsWith("تعليق")) "البرنامج علّق آخر مرة" else if (kind.startsWith("خطأ")) "صار خطأ آخر مرة"
             else "البرنامج انقفل آخر مرة", 22f, C.TXT, Fonts.uiBold).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(MATCH, WRAP))
         card.addView(a.text("صوّر الرمز بجوالك وأرسله، فيه سبب المشكلة بالضبط. ما فيه أي معلومات عن اشتراكك.", 15f, C.MUTED, lines = 2).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -131,7 +169,7 @@ class CrashScreen(a: MainActivity, private val report: String) : Screen(a) {
         }, flp(MATCH, MATCH))
         card.addView(box, lp(a.dp(270), a.dp(270)))
         card.addView(a.text(report.lines().getOrNull(1)?.take(90) ?: "", 13f, C.DIM, Fonts.num).apply { gravity = Gravity.CENTER }, lp(MATCH, WRAP))
-        val ok = a.button("تم، كمّل", primary = true) { Crash.clear(a); a.pop() }
+        val ok = a.button(if (fromLog) "رجوع" else "تم، كمّل", primary = true) { if (!fromLog) Crash.clear(a); a.pop() }
         card.addView(ok, lp(WRAP, WRAP))
         addView(card, flp(a.dp(560), WRAP, Gravity.CENTER))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -145,6 +183,6 @@ class CrashScreen(a: MainActivity, private val report: String) : Screen(a) {
         view.post { first(view)?.requestFocus() }
     }
 
-    override fun onBack(): Boolean { Crash.clear(a); return false }
+    override fun onBack(): Boolean { if (!fromLog) Crash.clear(a); return false }
     override fun onKey(e: KeyEvent) = false
 }

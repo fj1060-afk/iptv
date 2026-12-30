@@ -51,6 +51,7 @@ android {
             it.systemProperty("robolectric.offline", "true")
             it.systemProperty("robolectric.dependency.dir", System.getenv("ROBOLECTRIC_DIR") ?: "/opt/robolectric")
             it.systemProperty("shots", rootProject.file("build/shots").path)
+            it.systemProperty("tier", (project.findProperty("tier") as String?) ?: "-1")
             it.maxHeapSize = (project.findProperty("testheap") as String?) ?: "3g"
         }
     }

@@ -74,7 +74,7 @@ object Crash {
     fun clear(ctx: Context) { File(ctx.filesDir, FILE).delete() }
 
     private fun head(kind: String) = "$kind · LiteIPTV $appVersion · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}" +
-        " · heap ${Runtime.getRuntime().maxMemory() shr 20}MB"
+        " · heap ${Runtime.getRuntime().maxMemory() shr 20}MB · ${Perf.names.getOrElse(Perf.tier) { "?" }} (${Perf.summary})"
 
     private fun write(ctx: Context, kind: String, body: String) {
         val text = "${head(kind)}\n$body".take(6000)

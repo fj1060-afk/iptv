@@ -93,6 +93,10 @@ class Store(ctx: Context) {
         set(v) = putList("follows", v.take(30))
 
     // ------------------------------------------------------------------ settings (V3)
+    /** -1 automatic, else Perf.LIGHT/MEDIUM/FULL. */
+    var perfChoice: Int
+        get() = p.getInt("perf", -1)
+        set(v) = p.edit().putInt("perf", v).apply()
     var reduceMotion: Boolean
         get() = p.getBoolean("reduce_motion", false)
         set(v) = p.edit().putBoolean("reduce_motion", v).apply()
@@ -152,7 +156,7 @@ class Store(ctx: Context) {
 
 /** Posters and logos: small thread pool, memory cache sized to the device, downsampled on decode. */
 object Images {
-    private val pool = Executors.newFixedThreadPool(4)
+    private val pool by lazy { Executors.newFixedThreadPool(Perf.imageThreads) }
     private val main = Handler(Looper.getMainLooper())
     private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt().coerceAtMost(48 shl 20)) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -161,6 +165,7 @@ object Images {
 
     /** The app went behind or Android is short of memory: drop the pictures (they load again when seen). */
     fun trim() { cache.evictAll() }
+    fun resize(bytes: Int) { cache.resize(bytes) }
 
     fun load(view: ImageView, url: String?, maxPx: Int, placeholder: Int = 0) {
         view.tag = url

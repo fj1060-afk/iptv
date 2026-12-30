@@ -106,8 +106,10 @@ class NavTest {
         val ctx: Context = RuntimeEnvironment.getApplication()
         ctx.getSharedPreferences("liteiptv", Context.MODE_PRIVATE).edit()
             .putString("account", JSONObject().put("mode", "xtream").put("server", "127.0.0.1:8766").put("user", "u").put("pass", "p").toString())
+            .putInt("perf", (System.getProperty("tier") ?: "-1").toInt())
             .commit()
         a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        println("NAV device level ${Perf.name} (detected ${Perf.names[Perf.detected]}: ${Perf.summary}), heap limit ${Runtime.getRuntime().maxMemory() shr 20} MB")
         waitFor(300_000) { a.top is HomeScreen && a.sections["live"] != null }
         pump(1500)
         val v = a.window.decorView
@@ -159,6 +161,8 @@ class NavTest {
         val all = samples.map { it.work + it.draw }.sorted()
         fun pct(p: Double) = all[((all.size - 1) * p).toInt()]
         println("NAV presses ${samples.size}: median ${pct(0.5)} ms, 95% ${pct(0.95)} ms, worst ${all.last()} ms; over 16 ms: ${all.count { it > 16 }}, over 50 ms: ${all.count { it > 50 }}, over 100 ms: ${all.count { it > 100 }}")
+        repeat(3) { System.gc(); Thread.sleep(200) }
+        println("NAV memory in use at the end (after GC): ${Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } shr 20} MB")
         val work = samples.map { it.work }.sorted()
         println("NAV work only (the app's code, what a TV's CPU pays): median ${work[work.size / 2]} ms, 95% ${work[((work.size - 1) * 0.95).toInt()]} ms, worst ${work.last()} ms; over 50 ms: ${work.count { it > 50 }}")
         for ((step, ss) in samples.groupBy { it.step }) {

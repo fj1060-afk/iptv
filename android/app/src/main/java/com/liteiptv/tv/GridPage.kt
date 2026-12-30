@@ -113,7 +113,7 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         grid.setPadding(0, a.dp(6), 0, a.dp(30))
         grid.setItemViewCacheSize(18)
         // enough cards kept for reuse that scrolling never builds new ones (it cost 20% of each step)
-        grid.recycledViewPool.setMaxRecycledViews(0, 60)
+        grid.recycledViewPool.setMaxRecycledViews(0, Perf.gridPool)
         box.addView(grid, flp(MATCH, MATCH))
         box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
         addView(box, lp(MATCH, 0, 1f))
@@ -318,7 +318,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
     }
 
     init {
-        Images.load(poster, item.logo, a.dp(480))
+        Perf.backdropPx(a).takeIf { it > 0 }?.let { Images.load(poster, item.logo, it / 2) }
         meta.text = metaLine(item.year, item.rating, "", "")
         val src = a.source
         if (src != null) {
@@ -341,7 +341,8 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
         meta.text = metaLine(r.year, r.rating, r.duration, r.genre)
         if (r.plot.isNotEmpty()) plot.text = r.plot
         cast.text = if (r.cast.isNotEmpty()) "بطولة: ${r.cast}" else ""
-        (r.backdrop.ifEmpty { r.poster }).let { u -> if (u.isNotEmpty() && u != item.logo) Images.load(poster, u, a.dp(480)) }
+        val px = Perf.backdropPx(a)
+        (r.backdrop.ifEmpty { r.poster }).let { u -> if (px > 0 && u.isNotEmpty() && u != item.logo) Images.load(poster, u, px / 2) }
         if (item.kind == "series") {
             if (r.seasons.isEmpty()) {
                 status.text = "ما فيه حلقات لهذا المسلسل عند المزوّد"; return

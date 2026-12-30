@@ -111,9 +111,16 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         val st = a.store
         val (rows, n) = when (section) {
             0 -> listOf(
-                Row("تقليل الحركة", if (st.reduceMotion) "مفعّل" else "مطفّى") { st.reduceMotion = !st.reduceMotion; Motion.reduced = st.reduceMotion },
+                Row("وضع الأداء", (if (st.perfChoice < 0) "تلقائي · " else "") + Perf.name) {
+                    // automatic → light → medium → full → automatic
+                    st.perfChoice = when (st.perfChoice) { -1 -> Perf.LIGHT; Perf.LIGHT -> Perf.MEDIUM; Perf.MEDIUM -> Perf.FULL; else -> -1 }
+                    Perf.set(st.perfChoice)
+                },
+                Row("تقليل الحركة", if (Motion.reduced) (if (Motion.chosen) "مفعّل" else "مفعّل (وضع خفيف)") else "مطفّى") {
+                    st.reduceMotion = !st.reduceMotion; Motion.chosen = st.reduceMotion
+                },
                 Row("اللغة", "العربية") { a.toast("الواجهة بالعربي") },
-            ) to "عند تقليل الحركة، يوضّح الإطار مكان التحديد وتبقى البطاقات بحجمها."
+            ) to "جهازك: ${Perf.summary.ifEmpty { "—" }} (التلقائي: ${Perf.names[Perf.detected]}). الوضع الخفيف يطفي المعاينة خلف القائمة والصور الكبيرة والحركة، للأجهزة الضعيفة."
             1 -> listOf(
                 Row("نسبة الأبعاد", a.ASPECT_NAMES[st.aspect.coerceIn(0, 2)]) { a.setAspect((st.aspect + 1) % 3) },
                 Row("يفتح التطبيق على", if (st.startPage == "live") "مباشر" else "الرئيسية") { st.startPage = if (st.startPage == "live") "home" else "live" },

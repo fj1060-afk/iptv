@@ -50,8 +50,9 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     fun backdrop(url: String?) {
         if (url == backUrl) return
         backUrl = url
-        if (url.isNullOrBlank()) { fadeOut(backFront); return }
-        Images.get(url, a.dp(960)) { bmp ->
+        val px = Perf.backdropPx(a)
+        if (url.isNullOrBlank() || px == 0) { fadeOut(backFront); return }   // light devices: no full-screen pictures
+        Images.get(url, px) { bmp ->
             if (backUrl != url) return@get
             val next = if (backFront === backA) backB else backA
             if (bmp == null) { fadeOut(backFront); return@get }
@@ -148,6 +149,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     }
 
     val pageKeyNow: String get() = pageKey
+    /** On a light device: the big list of the page being left, let go once another page shows. */
+    private var pendingDrop: String? = null
 
     /** A page that is not on screen goes (its list is being freed); it is built again when opened. */
     fun dropPage(k: String) {
@@ -168,11 +171,18 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     fun show(k: String, focus: Boolean) {
         if (k != pageKey) {
             page?.let { it.onHide(); it.view.visibility = View.GONE }
+            // light devices hold one big list besides the channels: opening films lets the series go, and back
+            if (Perf.tier == Perf.LIGHT && (k == "vod" || k == "series")) {
+                val other = if (k == "vod") "series" else "vod"
+                if (pageKey != other) { dropPage(other); a.sections.remove(other) }
+                else pendingDrop = other
+            }
             // a list was refreshed behind the app since this page was built: build it again
             val kind = when (k) { "live" -> "live"; "vod" -> "vod"; "series" -> "series"; else -> null }
             pages[k]?.let { old -> if (kind != null && old.builtOn[kind] != a.listGen[kind]) { body.removeView(old.view); pages.remove(k) } }
             val p = pages.getOrPut(k) { make(k).also { body.addView(it.view, flp(MATCH, MATCH)) } }
             pageKey = k; page = p
+            pendingDrop?.let { d -> pendingDrop = null; if (d != k) { dropPage(d); a.sections.remove(d) } }
             p.view.visibility = View.VISIBLE
             tabs.forEach { (kk, t) -> t.isActivated = kk == k }
             p.onShow()
@@ -426,7 +436,8 @@ class LivePage(home: HomeScreen) : Page(home) {
     private val epgRun = Runnable { focusedItem?.let { fetchEpg(it) } }
     private fun channelFocus(it: Item) {
         focusedItem = it
-        a.ui.removeCallbacks(previewRun); a.ui.postDelayed(previewRun, 900)
+        a.ui.removeCallbacks(previewRun)
+        if (Perf.previewMs > 0) a.ui.postDelayed(previewRun, Perf.previewMs) else showInfo(it)
         a.ui.removeCallbacks(epgRun); a.ui.postDelayed(epgRun, 300)
     }
 

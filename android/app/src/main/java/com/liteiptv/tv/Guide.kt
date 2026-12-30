@@ -59,7 +59,7 @@ object Guide {
         val myGen = gen
         sportsMap = todo.associate { it.eid to it.chan }
         val main = android.os.Handler(android.os.Looper.getMainLooper())
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(Perf.guideThreads)
         val part = HashMap<String, List<Prog>>()
         val lock = Any()
         val done = java.util.concurrent.atomic.AtomicInteger()

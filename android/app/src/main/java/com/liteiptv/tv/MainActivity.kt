@@ -91,7 +91,8 @@ class MainActivity : Activity() {
         Crash.install(this)
         Fonts.load(this)
         store = Store(this)
-        Motion.reduced = store.reduceMotion
+        Perf.init(this, store.perfChoice)
+        Motion.chosen = store.reduceMotion
         root = FrameLayout(this).apply {
             setBackgroundColor(C.BG)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -107,8 +108,8 @@ class MainActivity : Activity() {
             .setEnableDecoderFallback(true)
         player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(http))
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 30000, 1500, 3000)
-                .setTargetBufferBytes(24 shl 20).setPrioritizeTimeOverSizeThresholds(false).build())
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(minOf(15000, Perf.playerBufferMs), Perf.playerBufferMs, 1500, 3000)
+                .setTargetBufferBytes(Perf.playerBufferMb shl 20).setPrioritizeTimeOverSizeThresholds(false).build())
             .build()
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { Net.streaming = isPlaying }
@@ -464,6 +465,8 @@ class MainActivity : Activity() {
                 for (kind in kinds()) {
                     val age = Catalog.age(this@MainActivity, acct, kind) ?: Long.MAX_VALUE
                     if (age < Catalog.FRESH_MS) continue
+                    // a light device downloads only while nothing plays
+                    while (!Perf.refreshWhilePlaying && Net.streaming && src === source) delay(60_000)
                     val inMemory = sections.containsKey(kind)
                     val r = withContext(quiet) {
                         runCatching {

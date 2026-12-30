@@ -152,7 +152,13 @@ fun Context.button(label: String, primary: Boolean = false, onClick: () -> Unit)
     }
 
 /** «تقليل الحركة» in the settings: focus shows without things growing. */
-object Motion { @JvmStatic var reduced = false }
+object Motion {
+    /** The user's switch in the settings. */
+    @JvmStatic var chosen = false
+    /** Set on light devices (see Perf). */
+    @JvmStatic var auto = false
+    val reduced: Boolean get() = chosen || auto
+}
 
 fun View.scaleOnFocus(scale: Float = 1.05f) {
     val prev = onFocusChangeListener

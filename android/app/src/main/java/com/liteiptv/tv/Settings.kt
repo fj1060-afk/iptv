@@ -70,7 +70,8 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                 background = a.focusBg(14)
                 setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
                 addView(a.text(s, 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
-                setOnFocusChangeListener { _, has -> if (has && section != i) { section = i; draw() } }
+                // built when the focus stops on a section, not on every section it passes
+                setOnFocusChangeListener { _, has -> if (has && section != i) { section = i; a.ui.removeCallbacks(redraw); a.ui.postDelayed(redraw, 140) } }
                 setOnClickListener { rowsBox.getChildAt(0)?.requestFocus() }
             }, lp(MATCH, WRAP))
         }
@@ -87,6 +88,8 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         addView(row, lp(MATCH, 0, 1f))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
+
+    private val redraw = Runnable { draw() }
 
     private fun rowView(r: Row): View = a.hbox(10).apply {
         isFocusable = true; isClickable = true
@@ -184,7 +187,13 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         if (o.optString("mode") == "m3u") Regex("^https?://([^/?#:]+).*").replace(o.optString("m3u"), "$1")
         else "${o.optString("user")} @ ${Regex("^https?://").replace(o.optString("server"), "").substringBefore('/')}"
 
-    private fun online(): Boolean = runCatching {
+    private var onlineAt = 0L; private var onlineWas = true
+    private fun online(): Boolean {
+        if (System.currentTimeMillis() - onlineAt < 5000) return onlineWas
+        onlineAt = System.currentTimeMillis(); onlineWas = onlineNow(); return onlineWas
+    }
+
+    private fun onlineNow(): Boolean = runCatching {
         val cm = a.getSystemService(android.net.ConnectivityManager::class.java)
         cm.activeNetwork != null
     }.getOrDefault(true)

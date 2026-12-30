@@ -50,23 +50,33 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     fun backdrop(url: String?) {
         if (url == backUrl) return
         backUrl = url
-        if (url.isNullOrBlank()) { backFront.animate().alpha(0f).setDuration(300).start(); return }
+        if (url.isNullOrBlank()) { fadeOut(backFront); return }
         Images.get(url, a.dp(960)) { bmp ->
             if (backUrl != url) return@get
             val next = if (backFront === backA) backB else backA
-            if (bmp == null) { backFront.animate().alpha(0f).setDuration(300).start(); return@get }
-            next.setImageBitmap(bmp)
+            if (bmp == null) { fadeOut(backFront); return@get }
+            next.animate().cancel()
+            next.setImageBitmap(bmp); next.visibility = View.VISIBLE; shade.visibility = View.VISIBLE
             next.animate().alpha(1f).setDuration(400).start()
-            backFront.animate().alpha(0f).setDuration(400).start()
+            fadeOut(backFront.takeIf { it !== next } ?: return@get)
             backFront = next
         }
     }
 
-    private val shade = object : View(a) {
-        private val p = android.graphics.Paint()
-        override fun onDraw(c: Canvas) {
-            val w = width.toFloat(); val h = height.toFloat()
-            // dark at the bottom (rows) and on the start side (titles), the picture open elsewhere
+    /** A picture that has faded out is let go: nothing left to draw, nothing kept in memory. */
+    private fun fadeOut(v: android.widget.ImageView) {
+        v.animate().alpha(0f).setDuration(300).withEndAction {
+            v.setImageDrawable(null); v.visibility = View.INVISIBLE
+            if (backA.visibility != View.VISIBLE && backB.visibility != View.VISIBLE) shade.visibility = View.GONE
+        }.start()
+    }
+
+    // dark at the bottom (rows) and on the start side (titles), the picture open elsewhere; painted
+    // once, and only there while a picture is behind
+    private val shade = View(a).apply {
+        visibility = View.GONE
+        background = Baked { c, w, h ->
+            val p = android.graphics.Paint()
             p.shader = android.graphics.LinearGradient(0f, h, 0f, h * 0.35f, C.BG, 0x0009090B, android.graphics.Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, p)
             p.shader = android.graphics.LinearGradient(w, 0f, w * 0.35f, 0f, 0xCC09090B.toInt(), 0x0009090B, android.graphics.Shader.TileMode.CLAMP)

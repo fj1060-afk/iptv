@@ -83,6 +83,31 @@ fun Context.glassState(radius: Int = 16, rest: Int = -1, focusWhite: Boolean = t
 }
 
 /**
+ * Smooth full-screen gradients painted once into a bitmap a quarter of the size and stretched:
+ * one textured quad per frame instead of several full-screen gradient fills (which weak TV GPUs
+ * pay for on every frame, even when nothing behind them changed).
+ */
+class Baked(private val paint: (Canvas, Float, Float) -> Unit) : android.graphics.drawable.Drawable() {
+    private var bmp: android.graphics.Bitmap? = null
+    private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val dst = android.graphics.RectF()
+
+    override fun onBoundsChange(b: android.graphics.Rect) {
+        bmp?.recycle(); bmp = null
+        if (b.width() <= 0 || b.height() <= 0) return
+        val w = (b.width() / 4).coerceAtLeast(1); val h = (b.height() / 4).coerceAtLeast(1)
+        bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+            paint(Canvas(it), w.toFloat(), h.toFloat())
+        }
+    }
+
+    override fun draw(c: Canvas) { bmp?.let { dst.set(bounds); c.drawBitmap(it, null, dst, p) } }
+    override fun setAlpha(alpha: Int) { p.alpha = alpha }
+    override fun setColorFilter(cf: android.graphics.ColorFilter?) { p.colorFilter = cf }
+    @Deprecated("Deprecated in Java") override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+}
+
+/**
  * The colour behind the glass: two soft lights on near-black, plus a blurred picture of what you
  * are looking at (a poster, a channel logo) that cross-fades as the focus moves.
  */
@@ -96,26 +121,26 @@ class Ambient(ctx: Context) : FrameLayout(ctx) {
     private val scrim = Paint()
 
     init {
-        setWillNotDraw(false)
+        // the near-black, the two soft glows and the scrim, painted once (see Baked)
+        background = Baked { c, w, h ->
+            c.drawColor(C.BG)
+            light.shader = RadialGradient(w * 0.08f, h * 0.0f, w * 0.6f, 0x3A3A4A66, 0, Shader.TileMode.CLAMP)   // V3: one soft glow, top corner
+            c.drawRect(0f, 0f, w, h, light)
+            light.shader = RadialGradient(w * 0.9f, h * 1.0f, w * 0.5f, 0x14223355, 0, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, light)
+            if (!PICTURES) {
+                scrim.shader = LinearGradient(0f, 0f, 0f, h, 0x6609090B, 0xB309090B.toInt(), Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, scrim)
+            }
+        }
         addView(a, flp(MATCH, MATCH)); addView(b, flp(MATCH, MATCH))
-        addView(object : View(ctx) {
+        // with pictures behind, the scrim must sit over them, so it stays a view of its own
+        if (PICTURES) addView(object : View(ctx) {
             override fun onDraw(c: Canvas) {
-                // keeps text on the glass readable whatever the picture is
                 scrim.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), 0x6609090B, 0xB309090B.toInt(), Shader.TileMode.CLAMP)
                 c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrim)
             }
         }, flp(MATCH, MATCH))
-    }
-
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        c.drawColor(C.BG)
-        light.shader = RadialGradient(w * 0.08f, h * 0.0f, w * 0.6f, 0x3A3A4A66, 0, Shader.TileMode.CLAMP)   // V3: one soft glow, top corner
-        c.drawRect(0f, 0f, w, h, light)
-        light.shader = RadialGradient(w * 0.9f, h * 1.0f, w * 0.5f, 0x14223355, 0, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, light)
-        light.shader = RadialGradient(w * 0.5f, h * 0.5f, w * 0.1f, 0x00000000, 0, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, light)
     }
 
     fun show(u0: String?) {

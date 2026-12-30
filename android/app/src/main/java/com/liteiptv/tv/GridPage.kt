@@ -112,6 +112,8 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         grid.clipToPadding = false
         grid.setPadding(0, a.dp(6), 0, a.dp(30))
         grid.setItemViewCacheSize(18)
+        // enough cards kept for reuse that scrolling never builds new ones (it cost 20% of each step)
+        grid.recycledViewPool.setMaxRecycledViews(0, 60)
         box.addView(grid, flp(MATCH, MATCH))
         box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
         addView(box, lp(MATCH, 0, 1f))
@@ -149,6 +151,7 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
 
     private fun refreshCats() {
         val pk = if (kind == "vod") a.store.positionKeys() else emptySet()
+        shownPositions = pk
         val cont = pk.isNotEmpty() && items.any { it.key in pk }
         cats = listOf(ALL) + (if (cont) listOf(CONT) else emptyList()) + byCat.keys
         catRows.items = cats
@@ -190,11 +193,15 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         if (shown.isNotEmpty()) focusGrid(lastFocus) else catList.requestFocus()
     }
 
+    private var shownPositions: Set<String>? = null
+
     override fun onShow() {
-        if (items.isNotEmpty()) {
-            refreshCats()
-            if (cat == CONT) select(CONT) else cards.refresh()
-        }
+        if (items.isEmpty()) return
+        // back from a film: only what you watched can have changed; the whole list (80k on a big
+        // provider) is looked at again only when the set of half-watched films changed
+        val pk = if (kind == "vod") a.store.positionKeys() else emptySet()
+        if (pk != shownPositions) { shownPositions = pk; refreshCats() }
+        if (cat == CONT) select(CONT) else if (lastFocus in shown.indices) cards.notifyItemChanged(lastFocus)
     }
 
     override fun onBack(): Boolean {

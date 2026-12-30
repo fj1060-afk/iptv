@@ -15,7 +15,7 @@ import androidx.recyclerview.widget.RecyclerView
 
 class SearchPage(home: HomeScreen) : Page(home) {
     private var results: List<Item> = emptyList()
-    private val list = RecyclerView(a)
+    private val list = TvList(a)
     private val msg = a.text("اكتب اسم قناة أو فيلم أو مسلسل", 18f, C.MUTED, lines = 3).apply {
         gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
     }

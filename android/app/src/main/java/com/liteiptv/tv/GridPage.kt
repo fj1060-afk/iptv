@@ -62,8 +62,8 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
     private var cats: List<String> = emptyList()
     private var cat = ALL
     private var shown: List<Item> = emptyList()
-    private val catList = RecyclerView(a)
-    private val grid = RecyclerView(a)
+    private val catList = TvList(a)
+    private val grid = TvList(a)
     private val msg = a.text("", 18f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
     private var lastFocus = 0
 
@@ -223,7 +223,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
     private val cast = a.text("", 14f, C.DIM, lines = 2)
     private val buttons = a.hbox(12).apply { setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4)); clipToPadding = false; clipChildren = false }
     private val poster = ImageView(a).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-    private val epList = RecyclerView(a)
+    private val epList = TvList(a)
     private val status = a.text("جاري التحميل…", 16f, C.DIM)
     private var season = ""
     private var episodes: List<Item> = emptyList()

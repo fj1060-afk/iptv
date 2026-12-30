@@ -64,7 +64,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
     private val title = a.text("دوريات اليوم", 32f, C.TXT, Fonts.uiBold)
     private val sub = a.text("اختر الدوري لعرض مبارياته المنقولة اليوم", 15f, C.MUTED)
     private val headBadge = LeagueBadge(a).apply { visibility = View.GONE }
-    private val list = RecyclerView(a)
+    private val list = TvList(a)
     private val msg = a.text("", 17f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
     private val btnSaved = pill("محفوظاتي") { show(Mode.SAVED) }
     private val btnSearch = pill("ابحث عن فريق") { show(Mode.SEARCH) }

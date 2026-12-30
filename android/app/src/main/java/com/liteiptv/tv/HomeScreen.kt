@@ -259,7 +259,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     private val epg get() = a.epg
     private var picking = false              // the list shows categories instead of channels
 
-    private val list = RecyclerView(a)
+    private val list = TvList(a)
     private val loadingText = a.text("جاري تحميل القنوات…", 17f, C.MUTED, lines = 4).apply {
         gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
     }

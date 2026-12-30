@@ -151,6 +151,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
     }
 
     override fun onHide() {
+        a.ui.removeCallbacks(zapRun)
         a.ui.removeCallbacks(tick)
         a.ui.removeCallbacks(hideBanner)
         a.ui.removeCallbacks(jump)
@@ -235,15 +236,17 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         }
         when {
             error != null -> {
-                status.visibility = View.GONE
                 showBanner(0)
-                // V3: say it in a dialog, with the two ways forward
-                if (a.top === this) {
-                    val net = "الإنترنت" in error || "نوصل" in error
-                    if (live) a.ask(if (net) "⌁" else "▭", if (net) "انقطع الاتصال" else "تعذّر تشغيل القناة",
-                        if (net) "تحقق من اتصال الجهاز بالإنترنت، ثم أعد المحاولة." else "«${item.title}»: $error",
-                        "اختيار قناة أخرى" to { openCarousel() }, "إعادة المحاولة" to { a.play(item) })
-                    else a.ask(if (net) "⌁" else "▭", if (net) "انقطع الاتصال" else "تعذّر التشغيل", error,
+                val net = "الإنترنت" in error || "نوصل" in error
+                if (live) {
+                    // on screen, not a dialog: while flipping channels a dead one must not stop the
+                    // remote; up/down go on to the next channel, OK tries this one again
+                    status.text = (if (net) "انقطع الاتصال. تحقق من اتصال الجهاز بالإنترنت" else "«${item.title}» ما اشتغلت: $error") +
+                        "\n\nأعلى / أسفل: قناة ثانية     ·     OK: حاول مرة ثانية     ·     ☰: القائمة"
+                    status.visibility = View.VISIBLE
+                } else if (a.top === this) {
+                    status.visibility = View.GONE
+                    a.ask(if (net) "⌁" else "▭", if (net) "انقطع الاتصال" else "تعذّر التشغيل", error,
                         "إعادة المحاولة" to { a.play(item, a.player.currentPosition) }, "رجوع" to { a.pop() })
                 }
             }
@@ -264,13 +267,20 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         if (!live) updateVod()
     }
 
+    /**
+     * Next/previous channel: the name shows at once, the stream starts when the key stops for a
+     * moment. Flipping through ten channels opens one stream, not ten (providers count connections).
+     */
     private fun zap(step: Int) {
         if (list.isEmpty()) return
         val i = list.indexOfFirst { it.key == item.key }
         item = list[((if (i < 0) 0 else i) + step + list.size) % list.size]
-        a.play(item)
+        status.visibility = View.GONE
         bindLive(); showBanner()
+        a.ui.removeCallbacks(zapRun); a.ui.postDelayed(zapRun, 350)
     }
+
+    private val zapRun = Runnable { if (a.top === this && a.current?.key != item.key) a.play(item) }
 
     private val closeCarousel = Runnable { if (carousel.open) carousel.close() }
 

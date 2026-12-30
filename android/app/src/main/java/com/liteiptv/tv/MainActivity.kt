@@ -558,7 +558,11 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ playback
+    /** How many streams were started (tests check fast zapping opens few). */
+    var plays = 0; private set
+
     fun play(item: Item, startMs: Long = 0, variant: Item? = null) {
+        plays++
         current = item
         retried = false
         playError = null

@@ -275,7 +275,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
 class ScheduleScreen(a: MainActivity, private val item: Item) : Screen(a) {
     private val stream = a.stream?.takeIf { s -> item.variants.any { it.key == s.key } || s.key == item.key } ?: a.pickVariant(item)
     private var progs: List<Prog> = emptyList()
-    private val list = RecyclerView(a)
+    private val list = TvList(a)
     private val msg = a.text("نجيب الجدول…", 17f, C.MUTED, lines = 3).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
     private val head = a.text("", 15f, C.MUTED)
 

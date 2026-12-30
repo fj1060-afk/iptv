@@ -191,3 +191,89 @@ fun minutes(n: Int) = when {
     n in 3..10 -> "$n دقائق"
     else -> "$n دقيقة"
 }
+
+
+/**
+ * A list for the remote. While there is more of the list in the direction pressed, the focus does
+ * not leave it: when keys come faster than a slow TV lays out the next rows, Android would otherwise
+ * find the nearest thing on screen (the tabs at the top) and the focus would jump out. It leaves
+ * only at the real start or end of the list. Left/right on a vertical list leave it only for
+ * something beside it.
+ */
+class TvList(ctx: android.content.Context) : androidx.recyclerview.widget.RecyclerView(ctx) {
+    private var lastPos = NO_POSITION
+    private var holding = false
+
+    override fun requestChildFocus(child: View, focused: View?) {
+        super.requestChildFocus(child, focused)
+        getChildAdapterPosition(child).takeIf { it != NO_POSITION }?.let { lastPos = it }
+    }
+
+    /**
+     * A layout can recycle the focused row itself (seen under a run of fast keys): its focus is then
+     * cleared and Android gives it to the first thing on screen, the tabs. The list takes the focus
+     * for that moment instead, and hands it back to the row at the same place once laid out.
+     */
+    override fun removeDetachedView(child: View, animate: Boolean) {
+        if (child.hasFocus() && !holding) {
+            holding = true
+            val d = descendantFocusability
+            isFocusable = true
+            descendantFocusability = FOCUS_BEFORE_DESCENDANTS
+            requestFocus()
+            descendantFocusability = d
+        }
+        super.removeDetachedView(child, animate)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        if (!holding) return
+        holding = false
+        if (isFocused) {
+            val lm = layoutManager
+            val n = adapter?.itemCount ?: 0
+            val v = lm?.findViewByPosition(lastPos.coerceIn(0, maxOf(0, n - 1)))
+                ?: (0 until childCount).map { getChildAt(it) }.firstOrNull { it.isFocusable }
+            v?.requestFocus()
+        }
+        isFocusable = false
+    }
+
+    override fun focusSearch(focused: View, direction: Int): View? {
+        val found = super.focusSearch(focused, direction)
+        if (found != null && generateSequence(found.parent) { it.parent }.any { it === this }) return found
+        val lm = layoutManager ?: return found
+        val vertical = lm.canScrollVertically()
+        val along = if (vertical) direction == View.FOCUS_DOWN || direction == View.FOCUS_UP
+            else direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT
+        if (!along) {
+            // across a vertical list (left/right): only to something beside it at the same height;
+            // with nothing there Android picks the tabs at the top, and a stray key loses your place
+            if (!vertical || found == null) return found ?: focused
+            val r1 = android.graphics.Rect(); val r2 = android.graphics.Rect()
+            focused.getGlobalVisibleRect(r1); found.getGlobalVisibleRect(r2)
+            return if (minOf(r1.bottom, r2.bottom) - maxOf(r1.top, r2.top) > 0) found else focused
+        }
+        val item = findContainingItemView(focused) ?: return found
+        val more = if (vertical) canScrollVertically(if (direction == View.FOCUS_DOWN) 1 else -1)
+            else canScrollHorizontally(if (direction == View.FOCUS_RIGHT) 1 else -1)
+        if (!more) return found
+        // more of the list that way: bring the next row in and move to it. (Scrolling while keeping
+        // the focus where it was let a run of fast keys scroll the focused card off the screen; the
+        // list recycled it and the focus fell to the tabs.)
+        val pos = getChildAdapterPosition(item)
+        val n = adapter?.itemCount ?: 0
+        if (pos == NO_POSITION || n == 0) return focused
+        val span = (lm as? androidx.recyclerview.widget.GridLayoutManager)?.spanCount ?: 1
+        val forward = if (vertical) direction == View.FOCUS_DOWN
+            else (direction == View.FOCUS_LEFT) == (layoutDirection == View.LAYOUT_DIRECTION_RTL)
+        val target = (pos + (if (vertical) span else 1) * (if (forward) 1 else -1)).coerceIn(0, n - 1)
+        if (target == pos) return focused
+        val step = if (vertical) item.height else item.width
+        lm.findViewByPosition(target)?.let { return it }
+        if (vertical) scrollBy(0, if (forward) step else -step)
+        else scrollBy(if (direction == View.FOCUS_RIGHT) step else -step, 0)
+        return lm.findViewByPosition(target) ?: focused
+    }
+}

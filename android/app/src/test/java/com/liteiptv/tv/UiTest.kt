@@ -285,47 +285,46 @@ class UiTest {
         shot("14b_home_rows")
         (a.top as HomeScreen).show("account", focus = true)
         pump(800)
-        shot("15_account")
+        shot("15_settings")
         a.push(PhoneScreen(a)); pump(600)
         shot("16_phone_screen")
         key(KeyEvent.KEYCODE_BACK); pump(300)
 
         // «تابِع»: matches from the guide, a reminder, a search, the moment card
         (a.top as HomeScreen).show("follow", focus = true)
-        waitFor(30000, "games") { texts(a.top!!.view).any { it.contains("×") } }
+        waitFor(30000, "league cards") { texts(a.top!!.view).any { it.contains("مباري") || it.contains("مباراة") } }
         pump(800)
         println("follow: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(16).joinToString(" | "))
         println("follow focus: " + focusedText())
         shot("17_follow")
+        key(KeyEvent.KEYCODE_DPAD_CENTER); pump(600)          // the first league
+        println("league: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(14).joinToString(" | "))
+        println("league focus: " + focusedText())
+        shot("17a_league")
         run {
             fun find(v: View, pred: (View) -> Boolean): View? {
                 if (pred(v)) return v
                 if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), pred)?.let { return it }
                 return null
             }
-            val rv = find(a.top!!.view) { it is androidx.recyclerview.widget.RecyclerView && it.isShown && (it as androidx.recyclerview.widget.RecyclerView).adapter?.itemCount ?: 0 > 3 } as androidx.recyclerview.widget.RecyclerView
-            find(a.top!!.view) { it is EditText && it.isShown }?.requestFocus(); pump(100)   // scrolling in code recycles a focused row
-            fun scrollUntil(pred: (View) -> Boolean): View? {
-                for (i in 0 until (rv.adapter?.itemCount ?: 0)) {
-                    find(rv, pred)?.let { return it }
-                    rv.scrollToPosition(i); pump(60)
-                }
-                return find(rv, pred)
+            val rv = find(a.top!!.view) { it is androidx.recyclerview.widget.RecyclerView && it.isShown } as androidx.recyclerview.widget.RecyclerView
+            var b: View? = null
+            for (i in 0 until (rv.adapter?.itemCount ?: 0)) {
+                b = btn(rv, "حفظ"); if (b != null) break
+                key(KeyEvent.KEYCODE_DPAD_DOWN); pump(80)
             }
-            if (find(rv) { it is TextView && it.isShown && it.text.toString() == "نبّهني" } == null) {
-                scrollUntil { it is TextView && it.isShown && it.isClickable && it.text.toString().startsWith("اعرض الكل") }?.performClick(); pump(600)
-            }
-            val r = scrollUntil { it is TextView && it.isShown && it.text.toString() == "نبّهني" }
-            println("remind button found: ${r != null}; items ${rv.adapter?.itemCount}; rv ${rv.width}x${rv.height} shown=${rv.isShown}; " + texts(rv).filter { it.isNotBlank() }.take(30).joinToString(" | "))
-            r?.requestFocus(); pump(200)
+            println("save found: ${b != null} focus " + focusedText())
+            b!!.requestFocus(); pump(100); b.performClick(); pump(400)
         }
-        println("remind focus: " + focusedText())
-        btn(a.window.decorView, "نبّهني")!!.performClick(); pump(300)
-        println("after remind focus: " + focusedText())
-        pump(400)
-        println("after remind focus 2: " + focusedText() + " page " + (a.top as HomeScreen).page?.javaClass?.simpleName)
         assertTrue("reminder saved", a.store.reminders().size == 1)
-        shot("17b_follow_reminded")
+        shot("17b_follow_saved")
+        key(KeyEvent.KEYCODE_BACK); pump(400)
+        btn(a.window.decorView, "محفوظاتي")!!.performClick(); pump(500)
+        println("saved: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(10).joinToString(" | "))
+        assertTrue("saved list shows it", btn(a.window.decorView, "✓ محفوظ") != null)
+        shot("17c_saved")
+        key(KeyEvent.KEYCODE_BACK); pump(400)
+        btn(a.window.decorView, "ابحث عن فريق")!!.performClick(); pump(400)
         run {
             val f = ArrayList<EditText>(); fun ff(v: View) { if (v is EditText && v.isShown) f.add(v); if (v is ViewGroup) for (i in 0 until v.childCount) ff(v.getChildAt(i)) }
             ff(a.top!!.view)
@@ -335,6 +334,32 @@ class UiTest {
         println("search: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(10).joinToString(" | "))
         assertTrue("search finds", texts(a.top!!.view).any { it.contains("العين") && it.contains("×") })
         shot("18_follow_search")
+        key(KeyEvent.KEYCODE_BACK); pump(300)
+
+        // settings: each section, then a dialog
+        (a.top as HomeScreen).show("account", focus = true)
+        pump(500)
+        for (i in 0 until 5) { key(KeyEvent.KEYCODE_DPAD_DOWN); pump(200) }
+        println("settings focus: " + focusedText())
+        shot("15b_settings_account")
+        key(KeyEvent.KEYCODE_DPAD_UP, 4); pump(300)
+        shot("15c_settings_play")
+        btn(a.window.decorView, "تسجيل الخروج") ?: run {
+            for (i in 0 until 4) { key(KeyEvent.KEYCODE_DPAD_DOWN); pump(150) }
+        }
+        run {
+            fun row(v: View, label: String): View? {
+                if (v.isFocusable && v.isClickable && v is ViewGroup && texts(v).any { it == label }) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) row(v.getChildAt(i), label)?.let { return it }
+                return null
+            }
+            row(a.window.decorView, "تسجيل الخروج")!!.performClick(); pump(500)
+        }
+        println("dialog: " + a.top?.javaClass?.simpleName + " focus " + focusedText())
+        assertTrue("a dialog asks first", a.top is DialogScreen)
+        shot("15d_dialog")
+        key(KeyEvent.KEYCODE_BACK); pump(300)
+        assertTrue("dialog closed, still signed in", a.top is HomeScreen && a.source != null)
         val now = System.currentTimeMillis() / 1000
         val ch = a.sections["live"]!!.items.first { it.epg.isNotEmpty() }
         a.store.setReminders(a.store.reminders() + Store.Reminder(ch.key, now + 120, now + 3720, "الهلال × النصر", ch.title, false))

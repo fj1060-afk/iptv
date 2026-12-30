@@ -59,6 +59,10 @@ object Catalog {
         }.onFailure { tmp.delete() }
     }
 
+    /** When the lists on the device were downloaded (ms), or null. */
+    fun updatedAt(ctx: Context): Long? = ctx.filesDir.listFiles()?.filter { it.name.startsWith("catalog-") && it.name.endsWith("-live.bin") }
+        ?.maxOfOrNull { it.lastModified() }
+
     fun clear(ctx: Context) {
         ctx.filesDir.listFiles()?.filter { it.name.startsWith("catalog-") }?.forEach { it.delete() }
     }

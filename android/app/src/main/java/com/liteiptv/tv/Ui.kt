@@ -151,10 +151,14 @@ fun Context.button(label: String, primary: Boolean = false, onClick: () -> Unit)
         scaleOnFocus(1.04f)
     }
 
+/** «تقليل الحركة» in the settings: focus shows without things growing. */
+object Motion { @JvmStatic var reduced = false }
+
 fun View.scaleOnFocus(scale: Float = 1.05f) {
     val prev = onFocusChangeListener
     setOnFocusChangeListener { v, has ->
         prev?.onFocusChange(v, has)
+        if (Motion.reduced) return@setOnFocusChangeListener
         v.animate().scaleX(if (has) scale else 1f).scaleY(if (has) scale else 1f).setDuration(140).start()
     }
 }

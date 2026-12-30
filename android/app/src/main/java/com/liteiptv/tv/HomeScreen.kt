@@ -121,7 +121,7 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     }
 
     init {
-        show("home", focus = true)
+        show(a.store.startPage, focus = true)
         tick.run()
     }
 
@@ -132,7 +132,7 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         "series" -> GridPage(this, "series")
         "search" -> SearchPage(this)
         "follow" -> FollowPage(this)
-        else -> AccountPage(this)
+        else -> SettingsPage(this)
     }
 
     fun show(k: String, focus: Boolean) {
@@ -367,6 +367,13 @@ class LivePage(home: HomeScreen) : Page(home) {
     }
 
     private fun fav(it: Item) {
+        if (a.store.isFav(it)) {               // removing asks first (V3)
+            a.ask("☆", "تشيل القناة من المفضلة؟", "«${it.title}» تنشال من «قنواتك المفضلة». تقدر ترجعها بزر ☰.",
+                "إزالة" to { doFav(it) }, "رجوع" to {})
+        } else doFav(it)
+    }
+
+    private fun doFav(it: Item) {
         val on = a.store.toggleFav(it)
         a.toast(if (on) "انضافت ${it.title} للمفضلة" else "انشالت ${it.title} من المفضلة")
         if (cat == FAV) {

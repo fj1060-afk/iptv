@@ -92,6 +92,41 @@ class Store(ctx: Context) {
         get() = list("follows")
         set(v) = putList("follows", v.take(30))
 
+    // ------------------------------------------------------------------ settings (V3)
+    var reduceMotion: Boolean
+        get() = p.getBoolean("reduce_motion", false)
+        set(v) = p.edit().putBoolean("reduce_motion", v).apply()
+    /** "home" or "live": where the app opens. */
+    var startPage: String
+        get() = p.getString("start_page", "home") ?: "home"
+        set(v) = p.edit().putString("start_page", v).apply()
+    /** Preferred audio language: "ar", "en" or "" (the stream's own). */
+    var audioLang: String
+        get() = p.getString("audio_lang", "ar") ?: "ar"
+        set(v) = p.edit().putString("audio_lang", v).apply()
+    var subsOn: Boolean
+        get() = p.getBoolean("subs_on", false)
+        set(v) = p.edit().putBoolean("subs_on", v).apply()
+    var subsLang: String
+        get() = p.getString("subs_lang", "ar") ?: "ar"
+        set(v) = p.edit().putString("subs_lang", v).apply()
+
+    /** Every subscription that has signed in here, newest first (the current one included). */
+    fun accounts(): List<JSONObject> = try {
+        val arr = JSONArray(p.getString("accounts", "[]")); (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+    } catch (e: Exception) { emptyList() }
+
+    fun accountId(o: JSONObject) = "${o.optString("mode")}|${o.optString("server")}|${o.optString("user")}|${o.optString("m3u")}"
+
+    fun rememberAccount(o: JSONObject) {
+        val l = listOf(o) + accounts().filter { accountId(it) != accountId(o) }
+        p.edit().putString("accounts", JSONArray(l.take(8)).toString()).apply()
+    }
+
+    fun forgetAccount(o: JSONObject) {
+        p.edit().putString("accounts", JSONArray(accounts().filter { accountId(it) != accountId(o) }).toString()).apply()
+    }
+
     var aspect: Int
         get() = p.getInt("aspect", 0)
         set(v) = p.edit().putInt("aspect", v).apply()

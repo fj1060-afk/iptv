@@ -36,6 +36,9 @@ import org.json.JSONObject
 
 abstract class Screen(val a: MainActivity) {
     abstract val view: View
+    /** Shown over the screen below without hiding or pausing it (dialogs). */
+    open val overlay = false
+    var under: View? = null
     open fun onShow() {}
     open fun onHide() {}
     /** true when the key was used. Back arrives here first too. */
@@ -86,6 +89,7 @@ class MainActivity : Activity() {
         Crash.install(this)
         Fonts.load(this)
         store = Store(this)
+        Motion.reduced = store.reduceMotion
         root = FrameLayout(this).apply {
             setBackgroundColor(C.BG)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -203,7 +207,7 @@ class MainActivity : Activity() {
     fun push(s: Screen) {
         val prev = top
         stack.add(s)                    // first, so the screen being covered knows what covers it
-        prev?.let { it.onHide(); it.view.visibility = View.GONE }
+        if (s.overlay) s.under = focused() else prev?.let { it.onHide(); it.view.visibility = View.GONE }
         if (s.view.parent == null) content.addView(s.view, flp(MATCH, MATCH))
         s.view.visibility = View.VISIBLE
         s.onShow()
@@ -213,6 +217,7 @@ class MainActivity : Activity() {
         val s = stack.removeLastOrNull() ?: return
         s.onHide()
         content.removeView(s.view)
+        if (s.overlay) { s.under?.takeIf { it.isAttachedToWindow }?.requestFocus(); return }
         top?.let { it.view.visibility = View.VISIBLE; it.onShow() }
     }
 
@@ -276,6 +281,7 @@ class MainActivity : Activity() {
                 source = src; accountInfo = it
                 sections.clear()
                 store.account = acc
+                store.rememberAccount(acc)
                 Guide.clear()
                 onOk?.invoke()
                 stop()
@@ -422,7 +428,17 @@ class MainActivity : Activity() {
         return item.variants.firstOrNull { it.key == pref } ?: item.variants[0]
     }
 
+    /** The settings' audio and subtitle choices, for every stream. */
+    fun applyTrackPrefs() {
+        val b = player.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguage(store.audioLang.ifEmpty { null })
+            .setPreferredTextLanguage(store.subsLang)
+            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, !store.subsOn)
+        player.trackSelectionParameters = b.build()
+    }
+
     private fun startMedia(item: Item, startMs: Long) {
+        applyTrackPrefs()
         player.setMediaItem(MediaItem.fromUri(item.url), startMs)
         player.prepare()
         player.playWhenReady = true

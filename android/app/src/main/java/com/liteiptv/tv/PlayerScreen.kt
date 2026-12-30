@@ -235,9 +235,17 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         }
         when {
             error != null -> {
-                status.text = "$error\n\nOK: حاول مرة ثانية" + if (live) "   ·   أعلى/أسفل: قناة ثانية" else ""
-                status.visibility = View.VISIBLE
+                status.visibility = View.GONE
                 showBanner(0)
+                // V3: say it in a dialog, with the two ways forward
+                if (a.top === this) {
+                    val net = "الإنترنت" in error || "نوصل" in error
+                    if (live) a.ask(if (net) "⌁" else "▭", if (net) "انقطع الاتصال" else "تعذّر تشغيل القناة",
+                        if (net) "تحقق من اتصال الجهاز بالإنترنت، ثم أعد المحاولة." else "«${item.title}»: $error",
+                        "اختيار قناة أخرى" to { openCarousel() }, "إعادة المحاولة" to { a.play(item) })
+                    else a.ask(if (net) "⌁" else "▭", if (net) "انقطع الاتصال" else "تعذّر التشغيل", error,
+                        "إعادة المحاولة" to { a.play(item, a.player.currentPosition) }, "رجوع" to { a.pop() })
+                }
             }
             state == Player.STATE_BUFFERING -> {
                 status.text = "جاري التحميل…"; status.visibility = View.VISIBLE

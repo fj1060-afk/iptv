@@ -18,6 +18,8 @@ import androidx.recyclerview.widget.RecyclerView
 
 abstract class Page(val home: HomeScreen) {
     val a: MainActivity get() = home.a
+    /** The lists this page was built on (see MainActivity.listGen). */
+    val builtOn: Map<String, Int> = HashMap(home.a.listGen)
     abstract val view: View
     open fun onShow() {}
     open fun onHide() {}
@@ -135,9 +137,22 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         else -> SettingsPage(this)
     }
 
+    /** A list was refreshed behind the app: pages built on the old one and not on screen go now (freeing it). */
+    fun dropStale() {
+        for (k in pages.keys.toList()) {
+            if (k == pageKey) continue
+            val kind = when (k) { "live", "vod", "series" -> k; else -> continue }
+            val p = pages[k] ?: continue
+            if (p.builtOn[kind] != a.listGen[kind]) { p.onHide(); body.removeView(p.view); pages.remove(k) }
+        }
+    }
+
     fun show(k: String, focus: Boolean) {
         if (k != pageKey) {
             page?.let { it.onHide(); it.view.visibility = View.GONE }
+            // a list was refreshed behind the app since this page was built: build it again
+            val kind = when (k) { "live" -> "live"; "vod" -> "vod"; "series" -> "series"; else -> null }
+            pages[k]?.let { old -> if (kind != null && old.builtOn[kind] != a.listGen[kind]) { body.removeView(old.view); pages.remove(k) } }
             val p = pages.getOrPut(k) { make(k).also { body.addView(it.view, flp(MATCH, MATCH)) } }
             pageKey = k; page = p
             p.view.visibility = View.VISIBLE

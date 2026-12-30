@@ -32,6 +32,7 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -109,6 +110,8 @@ class MainActivity : Activity() {
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 1500, 3000).build())
             .build()
         player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { Net.streaming = isPlaying }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) {
                     retried = false; playError = null
@@ -275,6 +278,22 @@ class MainActivity : Activity() {
 
     fun connect(acc: JSONObject, auto: Boolean = false, onOk: (() -> Unit)? = null, onError: ((String) -> Unit)? = null) {
         val src = makeSource(acc)
+        // the lists are on the device: open on them at once and sign in behind
+        if (auto && hasLibrary(acc)) {
+            source = src; sections.clear(); Guide.clear()
+            resetTo(HomeScreen(this)); showProblem()
+            scope.launch {
+                val r = withContext(Dispatchers.IO) { runCatching { src.auth() } }
+                if (src !== source) return@launch
+                r.onSuccess { accountInfo = it; startRefresh() }
+                    .onFailure { e ->
+                        ask("", "تعذّر الاتصال بالمزوّد", Net.human(e) + "\nتقدر تتصفح القوائم المحفوظة، والتشغيل يحتاج اتصال.",
+                            "حاول مرة ثانية" to { connect(acc, auto = true) },
+                            "بيانات الاشتراك" to { stop(); resetTo(LoginScreen(this@MainActivity, acc, Net.human(e))) })
+                    }
+            }
+            return
+        }
         if (auto) push(SplashScreen(this))
         scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { src.auth() } }
@@ -286,7 +305,9 @@ class MainActivity : Activity() {
                 Guide.clear()
                 onOk?.invoke()
                 stop()
-                resetTo(HomeScreen(this@MainActivity))
+                // the first time: the whole library, with how far it has got; after that it opens at once
+                if (hasLibrary(acc)) { resetTo(HomeScreen(this@MainActivity)); startRefresh() }
+                else resetTo(SyncScreen(this@MainActivity) { resetTo(HomeScreen(this@MainActivity)); startRefresh() })
                 showProblem()
             }.onFailure {
                 val msg = Net.human(it)
@@ -298,7 +319,15 @@ class MainActivity : Activity() {
         }
     }
 
+    fun acctKey(acc: JSONObject? = store.account) = acc?.let { "${it.optString("server")}|${it.optString("user")}|${it.optString("m3u")}" } ?: ""
+
+    /** What a subscription has: films and series come with Xtream only. */
+    fun kinds(acc: JSONObject? = store.account) = if (acc?.optString("mode") == "m3u") listOf("live") else listOf("live", "vod", "series")
+
+    fun hasLibrary(acc: JSONObject) = kinds(acc).all { Catalog.age(this, acctKey(acc), it) != null }
+
     fun logout() {
+        refreshJob?.cancel()
         stop()
         Catalog.clear(this)
         Guide.clear()
@@ -317,23 +346,16 @@ class MainActivity : Activity() {
         loading[kind] = mutableListOf(cb)
         val src = source ?: return
         scope.launch {
-            val acct = store.account?.let { "${it.optString("server")}|${it.optString("user")}|${it.optString("m3u")}" } ?: ""
-            // the copy on the device shows at once, even a few days old; an old one is
-            // refreshed behind it, so only the very first opening waits for the download
-            var stale = false
+            val acct = acctKey()
+            // the copy on the device, however old: the refresh behind the app keeps it current
             val r = withContext(Dispatchers.IO) {
-                runCatching {
-                    Catalog.load(this@MainActivity, acct, kind, Catalog.KEEP_MS)?.also {
-                        stale = (Catalog.age(this@MainActivity, acct, kind) ?: 0) > Catalog.FRESH_MS
-                    } ?: download(src, acct, kind)
-                }
+                runCatching { Catalog.load(this@MainActivity, acct, kind, Long.MAX_VALUE) ?: download(src, acct, kind) }
             }
             if (src !== source) return@launch
             val cbs = loading.remove(kind) ?: return@launch
             r.onSuccess { s0 ->
                 val s = prepare(kind, s0)
                 sections[kind] = s; cbs.forEach { it(s, null) }
-                if (stale) refreshLater(src, acct, kind)
             }
                 .onFailure { e -> val m = Net.human(e); cbs.forEach { it(null, m) } }
         }
@@ -341,11 +363,11 @@ class MainActivity : Activity() {
 
     /** Downloaded and kept on the device (before merging changes it). */
     private fun download(src: Source, acct: String, kind: String): Section {
-        Net.counted = 0
+        Net.resetProgress()
         return src.section(kind).also { Catalog.save(this, acct, kind, it) }
     }
 
-    private suspend fun prepare(kind: String, s0: Section): Section = withContext(Dispatchers.Default) {
+    private suspend fun prepare(kind: String, s0: Section, on: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default): Section = withContext(on) {
         val x = if (kind == "live") mergeLive(s0) else s0
         // ids are a hash of the link, made the first time they are asked: make them here,
         // not on the main thread (80k of them froze the films page for seconds on a TV)
@@ -354,16 +376,50 @@ class MainActivity : Activity() {
         x
     }
 
-    /** A list older than 12 hours: download it quietly; the new one is used from the next visit. */
-    private fun refreshLater(src: Source, acct: String, kind: String) {
-        scope.launch {
-            delay(if (kind == "live") 8000 else 20000)          // after the screen has settled
-            val r = withContext(Dispatchers.IO) { runCatching { download(src, acct, kind) } }
-            if (src !== source) return@launch
-            r.onSuccess { sections[kind] = prepare(kind, it) }
+    // ------------------------------------------------------------------ the lists, kept current behind the app
+    /** One low-priority thread: reads gently and never competes with the screen or the picture. */
+    private val quiet by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread({
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                Net.quiet.set(true); r.run()
+            }, "lists-refresh")
+        }.asCoroutineDispatcher()
+    }
+    /** Bumped when a list is replaced; a page built on an older one is rebuilt the next time it shows. */
+    val listGen = HashMap<String, Int>()
+    private var refreshJob: kotlinx.coroutines.Job? = null
+
+    /** Every 30 minutes, each list older than [Catalog.FRESH_MS] is downloaded again behind the app. */
+    fun startRefresh() {
+        refreshJob?.cancel()
+        val src = source ?: return
+        refreshJob = scope.launch {
+            delay(20_000)                                    // after the first screen has settled
+            while (src === source) {
+                val acct = acctKey()
+                for (kind in kinds()) {
+                    val age = Catalog.age(this@MainActivity, acct, kind) ?: Long.MAX_VALUE
+                    if (age < Catalog.FRESH_MS) continue
+                    val r = withContext(quiet) {
+                        runCatching {
+                            src.forget()
+                            val s0 = src.section(kind)
+                            Catalog.save(this@MainActivity, acct, kind, s0)
+                            prepare(kind, s0, quiet)
+                        }
+                    }
+                    if (src !== source) return@launch
+                    r.onSuccess { s ->
+                        sections[kind] = s
+                        listGen[kind] = (listGen[kind] ?: 0) + 1
+                        stack.filterIsInstance<HomeScreen>().forEach { it.dropStale() }
+                    }
+                }
+                delay(30 * 60_000L)
+            }
         }
     }
-
     /** Copies of a channel become one row; categories that differ only by tags become one. */
     private fun mergeLive(s: Section): Section {
         val merged = Merge.variants(s.items, store.measured())

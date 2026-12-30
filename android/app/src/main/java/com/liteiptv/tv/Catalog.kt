@@ -17,9 +17,6 @@ object Catalog {
 
     private fun file(ctx: Context, acct: String, kind: String) = File(ctx.filesDir, "catalog-${sha(acct).take(16)}-$kind.bin")
 
-    /** Kept this long at most: older lists are downloaded before anything shows. */
-    const val KEEP_MS = 7 * 24 * 3600_000L
-
     /** How old the kept lists are (ms), or null when there are none. */
     fun age(ctx: Context, acct: String, kind: String): Long? =
         file(ctx, acct, kind).takeIf { it.exists() }?.let { System.currentTimeMillis() - it.lastModified() }

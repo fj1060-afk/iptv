@@ -7,6 +7,7 @@ import android.view.View
 import org.robolectric.RuntimeEnvironment
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -50,6 +51,20 @@ class BigTest {
         return -1
     }
 
+    private fun texts(v: View, acc: MutableList<String> = ArrayList()): List<String> {
+        if (v.visibility != View.VISIBLE) return acc
+        if (v is android.widget.TextView) acc.add(v.text.toString())
+        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) texts(v.getChildAt(i), acc)
+        return acc
+    }
+
+    private fun shot(name: String) {
+        val v = a.window.decorView
+        val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+        v.draw(android.graphics.Canvas(b))
+        java.io.File("build/shots").apply { mkdirs() }.let { java.io.File(it, "$name.png") }.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     private fun report(step: String) {
         System.gc(); Thread.sleep(200); System.gc()
         val rt = Runtime.getRuntime()
@@ -70,7 +85,20 @@ class BigTest {
         val base = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } shr 20
         println("BIG heap before app: $base MB")
         a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        // the first time: the whole library behind «نجهّز مكتبتك», with its percentage
+        waitFor(30_000) { a.top is SyncScreen }
+        val seen = ArrayList<String>()
+        val ts = System.currentTimeMillis()
+        while (a.top is SyncScreen && System.currentTimeMillis() - ts < 300_000) {
+            pump(500)
+            val pc = texts(a.top!!.view).firstOrNull { it.endsWith("%") } ?: ""
+            if (seen.lastOrNull() != pc) seen.add(pc)
+            if (System.currentTimeMillis() - ts in 1500..2100) shot("big_sync")
+        }
+        println("BIG sync took ${System.currentTimeMillis() - ts} ms; percent seen: ${seen.joinToString(" ")}")
+        report("first-time library")
         val t = waitFor(120_000) { a.sections["live"] != null && a.top is HomeScreen }
+        assertTrue("all three lists ready", a.sections.keys.containsAll(listOf("live", "vod", "series")))
         println("BIG live ready after $t ms, ${a.sections["live"]?.items?.size} rows")
         pump(1500)
         report("live list")
@@ -98,6 +126,21 @@ class BigTest {
         (a.top as HomeScreen).show("vod", focus = true)
         val t3 = waitFor(120_000) { a.sections["vod"] != null }
         println("BIG second start: films ready after $t3 ms")
+        run { repeat(3) { System.gc(); Thread.sleep(200) }; println("BIG kept before refresh (after GC): ${Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } shr 20} MB") }
         report("second start")
+        // the lists grow old: refreshed behind the app, the screen never waits
+        a.filesDir.listFiles()!!.filter { it.name.startsWith("catalog-") }.forEach { it.setLastModified(System.currentTimeMillis() - 13 * 3600_000L) }
+        (a.top as HomeScreen).show("live", focus = true); pump(500)
+        worst = 0; blocked = 0
+        a.startRefresh()
+        val tr = waitFor(300_000) { (a.listGen["series"] ?: 0) >= 1 }
+        report("refresh behind the app (done after $tr ms, gens ${a.listGen})")
+        assertTrue("refreshed", a.listGen["live"] == 1 && a.listGen["vod"] == 1)
+        fun kept(): Long { repeat(3) { System.gc(); Thread.sleep(200) }; return Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } shr 20 }
+        println("BIG kept after refresh (after GC): ${kept()} MB")
+        (a.top as HomeScreen).show("vod", focus = true); pump(1500)
+        report("films page rebuilt on the new list")
+        (a.top as HomeScreen).show("series", focus = true); pump(1000); (a.top as HomeScreen).show("live", focus = true); pump(1000)
+        println("BIG kept once every page is on the new lists (after GC): ${kept()} MB")
     }
 }

@@ -131,7 +131,10 @@ class UiTest {
         assertTrue("accepted: $good", good.second.contains("\"ok\":true"))
         pump(300)
         shot("01c_login_phone_checking")
-        waitFor(20000, "home") { a.top is HomeScreen }
+        waitFor(20000, "library") { a.top is SyncScreen || a.top is HomeScreen }
+        pump(150)
+        if (a.top is SyncScreen) shot("01d_sync")
+        waitFor(30000, "home") { a.top is HomeScreen }
         val st = http("$url/status")
         println("phone status after sign-in: $st")
         assertTrue("phone told: $st", st.second.contains("\"ok\""))
@@ -344,8 +347,13 @@ class UiTest {
         shot("15b_settings_account")
         key(KeyEvent.KEYCODE_DPAD_UP, 4); pump(300)
         shot("15c_settings_play")
-        btn(a.window.decorView, "تسجيل الخروج") ?: run {
-            for (i in 0 until 4) { key(KeyEvent.KEYCODE_DPAD_DOWN); pump(150) }
+        run {
+            fun side(v: View): View? {
+                if (v is android.widget.LinearLayout && v.isFocusable && texts(v) == listOf("الحساب")) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) side(v.getChildAt(i))?.let { return it }
+                return null
+            }
+            side(a.top!!.view)!!.requestFocus(); pump(300)
         }
         run {
             fun row(v: View, label: String): View? {
@@ -358,8 +366,9 @@ class UiTest {
         println("dialog: " + a.top?.javaClass?.simpleName + " focus " + focusedText())
         assertTrue("a dialog asks first", a.top is DialogScreen)
         shot("15d_dialog")
+        if (a.moment.open) { key(KeyEvent.KEYCODE_BACK); pump(300) }      // the saved match's card came up too
         key(KeyEvent.KEYCODE_BACK); pump(300)
-        assertTrue("dialog closed, still signed in", a.top is HomeScreen && a.source != null)
+        assertTrue("dialog closed, still signed in: top=${a.top?.javaClass?.simpleName} src=${a.source} stack=${texts(a.top!!.view).take(8)}", a.top is HomeScreen && a.source != null)
         val now = System.currentTimeMillis() / 1000
         val ch = a.sections["live"]!!.items.first { it.epg.isNotEmpty() }
         a.store.setReminders(a.store.reminders() + Store.Reminder(ch.key, now + 120, now + 3720, "الهلال × النصر", ch.title, false))

@@ -128,9 +128,9 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                 Row("فحص الاتصال", probe.ifEmpty { "اضغط للفحص" }) { check() },
                 Row("حدّث القوائم الحين", "") {
                     a.stop(); a.sections.clear(); Catalog.clear(a)
-                    a.toast("تنحدّث القوائم أول ما تفتحها"); a.resetTo(HomeScreen(a))
+                    a.resetTo(SyncScreen(a) { a.resetTo(HomeScreen(a)); a.startRefresh() })
                 },
-            ) to "يفحص التطبيق الاتصال بمزوّد البث بدون تغيير بيانات الاشتراك."
+            ) to "القوائم تتحدّث لحالها في الخلفية كل 12 ساعة، وبهدوء وأنت تشاهد."
             else -> accountRows()
         }
         for (r in rows) rowsBox.addView(rowView(r), lp(MATCH, WRAP))

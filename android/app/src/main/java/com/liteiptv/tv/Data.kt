@@ -67,6 +67,16 @@ class Info(
 object Net {
     /** Items read so far by the list being downloaded (shown while it loads). */
     @Volatile @JvmStatic var counted = 0
+    /** Bytes read so far, and the size the server announced (-1 when it did not). */
+    @Volatile @JvmStatic var bytesRead = 0L
+    @Volatile @JvmStatic var total = -1L
+    /** Set on the thread that refreshes the lists behind the app: it reads gently. */
+    @JvmField val quiet = ThreadLocal<Boolean>()
+    /** Something is playing: a quiet download then keeps to [QUIET_BPS] so the picture has the line. */
+    @Volatile @JvmStatic var streaming = false
+    const val QUIET_BPS = 512 * 1024L
+
+    fun resetProgress() { counted = 0; bytesRead = 0; total = -1 }
 
     fun open(url: String, timeoutS: Int): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -92,7 +102,8 @@ object Net {
     fun bytes(url: String, timeoutS: Int = 60, limit: Long = MAX_DOWNLOAD): ByteArray {
         val c = open(url, timeoutS)
         try {
-            return c.inputStream.use { readCapped(it, limit) }
+            if (c.contentLengthLong > 0) total = c.contentLengthLong
+            return CappedStream(c.inputStream, Long.MAX_VALUE).use { readCapped(it, limit) }
         } finally {
             c.disconnect()
         }
@@ -144,6 +155,8 @@ interface Source {
     val kind: String
     fun auth(): Map<String, String>
     fun section(kind: String): Section
+    /** Drop anything held from the last download (the M3U file), so the next one is fresh. */
+    fun forget() {}
     fun shortEpg(item: Item, limit: Int = 4): List<Prog> = emptyList()
     fun vodInfo(item: Item): Info? = null
     fun seriesInfo(item: Item): Info? = null
@@ -219,6 +232,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
         val names = cats.toMap()
         val items = ArrayList<Item>()
         val c = Net.open(api(120, "action" to listA), 120)
+        Net.total = c.contentLengthLong
         try {
             val r = JsonReader(InputStreamReader(CappedStream(c.inputStream, MAX_DOWNLOAD), Charsets.UTF_8))
             if (r.peek() != JsonToken.BEGIN_ARRAY) return Section(cats.map { it.second }, items)
@@ -410,6 +424,8 @@ class M3u(private val link: String) : Source {
         return parse(text).also { all = it }
     }
 
+    override fun forget() { all = null }
+
     override fun auth(): Map<String, String> {
         if (load().isEmpty()) throw UserError("القائمة فاضية أو الرابط غير صحيح")
         return emptyMap()
@@ -458,18 +474,31 @@ class M3u(private val link: String) : Source {
 
 class CappedStream(private val inp: InputStream, private val limit: Long) : InputStream() {
     private var n = 0L
+    private val quiet = Net.quiet.get() == true
+    private var t0 = System.nanoTime()
+    private var since = 0L
+
+    private fun counted(r: Int) {
+        n += r
+        if (n > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
+        Net.bytesRead += r
+        if (!quiet) return
+        if (!Net.streaming) { t0 = System.nanoTime(); since = 0; return }
+        // behind the picture: no faster than QUIET_BPS
+        since += r
+        val ahead = since * 1_000_000_000L / Net.QUIET_BPS - (System.nanoTime() - t0)
+        if (ahead > 2_000_000L) Thread.sleep(ahead / 1_000_000L)
+    }
+
     override fun read(): Int {
         val b = inp.read()
-        if (b >= 0 && ++n > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
+        if (b >= 0) counted(1)
         return b
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
         val r = inp.read(b, off, len)
-        if (r > 0) {
-            n += r
-            if (n > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
-        }
+        if (r > 0) counted(r)
         return r
     }
 

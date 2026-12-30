@@ -179,13 +179,13 @@ class UiTest {
         }
         val cur = a.current!!
         if (cur.variants.size > 1) {
-            val r = row(a.window.decorView, "النسخة")!!
+            val r = row(a.window.decorView, "الجودة")!!
             println("copy row: ${r.javaClass.simpleName} parent ${(r.parent as View).javaClass.simpleName} clickable ${r.isClickable} hasL ${r.hasOnClickListeners()}")
             println("click -> " + r.performClick()); pump(400)
             println("after click: " + texts((a.top as PlayerScreen).view).filter { it.isNotBlank() }.joinToString(" | "))
             shot("06c_copies")
             val second = cur.variants[1]
-            row(a.window.decorView, Merge.variantLabel(second))!!.performClick(); pump(500)
+            row(a.window.decorView, "نسخة " + Merge.variantLabel(second))!!.performClick(); pump(500)
             assertTrue("copy chosen", a.stream?.key == second.key && a.store.preferred(cur.key) == second.key)
             key(KeyEvent.KEYCODE_MENU); pump(500)
         }
@@ -206,9 +206,25 @@ class UiTest {
         key(KeyEvent.KEYCODE_BACK); pump(400)
         key(KeyEvent.KEYCODE_BACK); pump(600)
         println("after schedule: " + a.top?.javaClass?.simpleName + " playing " + a.current?.name)
-        // the carousel: OK in full screen, left is the next channel, OK plays it
+        // OK in full screen: the buttons (quality, audio, subtitles…); «القنوات» opens the carousel
         val before = a.current!!.key
         key(KeyEvent.KEYCODE_DPAD_CENTER); pump(500)
+        println("controls: " + focusedText())
+        shot("06e2_controls")
+        assertTrue("buttons with quality and audio", texts(a.top!!.view).any { it.startsWith("الجودة") } && texts(a.top!!.view).contains("الصوت"))
+        run {
+            fun ctl(v: View, label: String): View? {
+                if (v is TextView && v.isClickable && v.text.toString().startsWith(label)) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) ctl(v.getChildAt(i), label)?.let { return it }
+                return null
+            }
+            ctl(a.top!!.view, "الصوت")!!.performClick(); pump(500)
+            println("audio list: " + texts(a.top!!.view).filter { it.isNotBlank() }.takeLast(4).joinToString(" | "))
+            shot("06e3_audio")
+            key(KeyEvent.KEYCODE_BACK); pump(400)
+            key(KeyEvent.KEYCODE_DPAD_CENTER); pump(500)
+            ctl(a.top!!.view, "القنوات")!!.performClick(); pump(500)
+        }
         shot("06f_carousel")
         key(KeyEvent.KEYCODE_DPAD_LEFT, 2); pump(800)
         shot("06g_carousel_moved")

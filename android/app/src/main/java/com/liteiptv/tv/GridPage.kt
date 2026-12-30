@@ -130,18 +130,23 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
                 msg.setOnClickListener { msg.isFocusable = false; load() }
                 return@section
             }
-            items = s.items
-            val m = LinkedHashMap<String, MutableList<Item>>()
-            for (c in s.cats) m[c] = ArrayList()
-            for (it in items) m.getOrPut(it.cat) { ArrayList() }.add(it)
-            byCat = m.filterValues { it.isNotEmpty() }
-            refreshCats()
-            select(if (cats.contains(CONT)) CONT else ALL)
+            a.bg({
+                val m = LinkedHashMap<String, MutableList<Item>>()
+                for (c in s.cats) m[c] = ArrayList()
+                for (it in s.items) m.getOrPut(it.cat) { ArrayList() }.add(it)
+                m.filterValues { it.isNotEmpty() }
+            }) { g ->
+                items = s.items
+                byCat = g
+                refreshCats()
+                select(if (cats.contains(CONT)) CONT else ALL)
+            }
         }
     }
 
     private fun refreshCats() {
-        val cont = kind == "vod" && items.any { a.store.position(it.key) > 0 }
+        val pk = if (kind == "vod") a.store.positionKeys() else emptySet()
+        val cont = pk.isNotEmpty() && items.any { it.key in pk }
         cats = listOf(ALL) + (if (cont) listOf(CONT) else emptyList()) + byCat.keys
         catRows.items = cats
     }

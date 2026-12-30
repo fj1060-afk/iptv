@@ -141,7 +141,7 @@ interface Source {
     val kind: String
     fun auth(): Map<String, String>
     fun section(kind: String): Section
-    fun shortEpg(item: Item): List<Prog> = emptyList()
+    fun shortEpg(item: Item, limit: Int = 4): List<Prog> = emptyList()
     fun vodInfo(item: Item): Info? = null
     fun seriesInfo(item: Item): Info? = null
     /** Two days or so of programmes, the past ones marked when they can be watched again. */
@@ -253,8 +253,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
         return Section(cats.map { it.second }, items)
     }
 
-    override fun shortEpg(item: Item): List<Prog> {
-        val d = json(api(15, "action" to "get_short_epg", "stream_id" to item.id, "limit" to "4"), 15) as? JSONObject
+    override fun shortEpg(item: Item, limit: Int): List<Prog> {
+        val d = json(api(15, "action" to "get_short_epg", "stream_id" to item.id, "limit" to limit.toString()), 15) as? JSONObject
             ?: return emptyList()
         return progs(d.optJSONArray("epg_listings"))
     }

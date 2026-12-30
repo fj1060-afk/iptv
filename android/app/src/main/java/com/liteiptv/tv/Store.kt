@@ -101,6 +101,8 @@ class Store(ctx: Context) {
         set(v) = p.edit().putString("last_channel", v).apply()
 
     fun position(key: String): Long = p.getLong("pos:$key", 0)
+    /** Every item with a saved position (to ask "is anything half watched?" without asking each one). */
+    fun positionKeys(): Set<String> = p.all.keys.filter { it.startsWith("pos:") }.map { it.substring(4) }.toSet()
     fun setPosition(key: String, ms: Long, duration: Long) {
         val e = p.edit()
         // almost finished counts as watched: start from the top next time

@@ -9,9 +9,10 @@ import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 
 /** A match found in the guide: one entry however many channels carry it. */
-class Game(val a: String, val b: String, var comp: String, val start: Long, val stop: Long) {
+class Game(val a: String, val b: String, var comp: String, val start: Long, val stop: Long, val raw: String = "") {
     val rows = ArrayList<Pair<Item, Prog>>()
     val title get() = "$a × $b"
+    val league: League by lazy { Leagues.of(a, b, comp, raw) }
 }
 
 /**
@@ -28,7 +29,83 @@ object Guide {
     private var titles: Map<String, String> = emptyMap()      // title -> its search form
     private var games: Map<String, Parts> = emptyMap()
 
-    fun clear() { progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0 }
+    fun clear() { progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap() }
+
+    // ------------------------------------------------------------------ sports channels, one by one
+    /** Which channel each schedule belongs to. */
+    @Volatile var sportsMap: Map<String, Item> = emptyMap(); private set
+    const val MATCH_LEN = 150 * 60L        // a football match is over two and a half hours after kick-off
+
+    /**
+     * Today's and tomorrow's matches without the provider's full guide (hundreds of MB, too much for
+     * a TV): the schedule of each sports channel, one small request each, four at a time, favourites
+     * and Arabic channels first. [onPart] runs on the main thread as schedules arrive.
+     */
+    fun loadSports(src: Source, live: List<Item>, favs: Set<String>, recent: Set<String>,
+                   onPart: (done: Int, total: Int) -> Unit, onDone: () -> Unit) {
+        class Pick(val rank: Int, val num: Int, val eid: String, val stream: Item, val chan: Item)
+        val picks = ArrayList<Pick>(); val seen = HashSet<String>()
+        for (it in live) {
+            if (!SPORT.containsMatchIn("${it.cat} ${it.name}")) continue
+            val arabic = Regex("[\\u0600-\\u06FF]|\\b(?:AR|SA|KSA|ARAB)\\b", RegexOption.IGNORE_CASE).containsMatchIn("${it.cat} ${it.name}")
+            val rank = if (it.key in favs) 0 else if (it.key in recent) 1 else if (arabic) 2 else 3
+            for (v in it.variants.ifEmpty { listOf(it) }) if (v.epg.isNotEmpty() && seen.add(v.epg)) picks.add(Pick(rank, it.num, v.epg, v, it))
+        }
+        picks.sortWith(compareBy({ it.rank }, { it.num }))
+        val todo = picks.take(400)
+        sportsMap = todo.associate { it.eid to it.chan }
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val part = HashMap<String, List<Prog>>()
+        val lock = Any()
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        var last = 0L
+        fun flush(final: Boolean) {
+            val p: Map<String, List<Prog>>
+            synchronized(lock) { p = HashMap(part); part.clear() }
+            main.post {
+                merge(p)
+                onPart(done.get(), todo.size)
+                if (final) onDone()
+            }
+        }
+        if (todo.isEmpty()) { main.post { loadedAt = System.currentTimeMillis(); onDone() }; return }
+        for (pk in todo) pool.execute {
+            val l = runCatching { src.shortEpg(pk.stream, 48) }.getOrDefault(emptyList())
+                .map { p -> matchInDesc(p.title, p.desc)?.let { t -> Prog(t, "", p.start, p.stop) } ?: p }
+            val n = done.incrementAndGet()
+            synchronized(lock) { if (l.isNotEmpty()) part[pk.eid] = l }
+            val now = System.currentTimeMillis()
+            if (n == todo.size) { flush(true); pool.shutdown() }
+            else if (now - last > 1500) { last = now; flush(false) }
+        }
+    }
+
+    /** New schedules in (main thread): matches are recognised once per title. */
+    private fun merge(p: Map<String, List<Prog>>) {
+        if (p.isEmpty()) { loadedAt = System.currentTimeMillis(); return }
+        val all = HashMap(progs); all.putAll(p)
+        val t = HashMap(titles); val g = HashMap(games)
+        for (lst in p.values) for (e in lst) if (e.title !in t) {
+            t[e.title] = Names.norm(e.title)
+            match(e.title)?.let { g[e.title] = it }
+        }
+        titles = t; games = g; progs = all
+        loadedAt = System.currentTimeMillis()
+    }
+
+    private val COMPETITION = Regex("(دوري|كأس|بطولة|نهائي|مباراة|league|liga|cup|serie a|bundesliga|ligue|champions|premier|copa|derby|ديربي|match|football|soccer|كرة)", RegexOption.IGNORE_CASE)
+    private val SENTENCE = Regex("(?:^|\\s)(?:of|the|from|at|in|on|live|coverage|between|في|من|على|بين|مباشرة)(?:\\s|$)", RegexOption.IGNORE_CASE)
+
+    /** "الدوري السعودي" + "الهلال × النصر …" in the description -> "الهلال × النصر — الدوري السعودي". */
+    fun matchInDesc(title: String, desc: String): String? {
+        if (desc.isEmpty() || match(title) != null || !COMPETITION.containsMatchIn(title)) return null
+        for (line in desc.take(400).split(Regex("[\\n.!؟?]+")).take(3)) {
+            val m = match(line.trim()) ?: continue
+            if (m.strong && listOf(m.a, m.b).all { it.split(" ").size <= 3 && !SENTENCE.containsMatchIn(it) }) return "${m.a} × ${m.b} — $title"
+        }
+        return null
+    }
 
     fun load(url: String, ids: Set<String>) {
         val c = Net.open(url, 120)
@@ -177,7 +254,7 @@ object Guide {
 
     /** Matches from now to the end of tomorrow, one per pairing and kick-off. */
     fun games(live: List<Item>, now: Long = System.currentTimeMillis() / 1000): List<Game> {
-        val chans = channels(live)
+        val chans = HashMap(channels(live)); chans.putAll(sportsMap)
         val end = Calendar.getInstance().apply {
             add(Calendar.DAY_OF_YEAR, 2); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
         }.timeInMillis / 1000
@@ -188,7 +265,7 @@ object Guide {
             for (e in lst) {
                 if (e.start >= end) break
                 val m = games[e.title] ?: continue
-                if (e.stop <= now || e.stop - e.start > 5 * 3600) continue
+                if (e.stop - e.start > 5 * 3600 || now >= minOf(e.stop, e.start + MATCH_LEN)) continue   // over
                 if (!m.strong && !sport.getOrPut(it.key) { SPORT.containsMatchIn("${it.cat} ${it.name}") }) continue
                 found.add(Triple(it, e, m))
             }
@@ -200,7 +277,7 @@ object Guide {
             val k = listOf(Names.norm(m.a), Names.norm(m.b)).sorted().joinToString("|")
             var g = open[k]
             if (g == null || e.start - g.start > 1800) {         // the same pairing hours later is another match
-                g = Game(m.a, m.b, m.comp, e.start, e.stop); open[k] = g; out.add(g)
+                g = Game(m.a, m.b, m.comp, e.start, e.stop, e.title); open[k] = g; out.add(g)
             }
             if (g.rows.none { r -> r.first.key == it.key }) g.rows.add(it to e)
             if (g.comp.isEmpty()) g.comp = m.comp
@@ -214,7 +291,7 @@ object Guide {
         if (qs.isEmpty()) return emptyList()
         val ok = titles.filter { (_, n) -> qs.any { q -> q in n } }.keys
         if (ok.isEmpty()) return emptyList()
-        val chans = channels(live)
+        val chans = HashMap(channels(live)); chans.putAll(sportsMap)
         val hits = ArrayList<Pair<Item, Prog>>()
         for ((id, lst) in progs) {
             val it = chans[id] ?: continue

@@ -169,9 +169,10 @@ class PhoneLink(private val onAccount: (JSONObject) -> Unit) {
             null
         }
 
-        fun qr(text: String, px: Int): Bitmap {
+        fun qr(text: String, px: Int, low: Boolean = false): Bitmap {
             val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(
-                EncodeHintType.MARGIN to 2, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
+                EncodeHintType.MARGIN to 2, EncodeHintType.CHARACTER_SET to "UTF-8",
+                EncodeHintType.ERROR_CORRECTION to if (low) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M
             ))
             val scale = (px / m.width).coerceAtLeast(1)
             val size = m.width * scale

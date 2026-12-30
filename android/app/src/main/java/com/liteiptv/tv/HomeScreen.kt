@@ -271,12 +271,15 @@ class LivePage(home: HomeScreen) : Page(home) {
                 loadingText.requestFocus()
                 return@section
             }
+            a.bg({ groupByCat(s) to s.items.associateBy { it.key } }) { (g, k) -> byKey = k; ready(s, g) }
+        }
+    }
+
+    private fun ready(s: Section, g: Map<String, List<Item>>) {
+        run {
             loadingText.visibility = View.GONE
             items = s.items
-            val m = LinkedHashMap<String, MutableList<Item>>()
-            for (c in s.cats) m[c] = ArrayList()
-            for (it in items) m.getOrPut(it.cat) { ArrayList() }.add(it)
-            byCat = m.filterValues { it.isNotEmpty() }
+            byCat = g
             cats = listOf(ALL, FAV, RECENT) + byCat.keys
             catRows.items = cats
             selectCat(if (a.store.favs.isNotEmpty()) FAV else ALL)
@@ -297,10 +300,19 @@ class LivePage(home: HomeScreen) : Page(home) {
         }
     }
 
+    private var byKey: Map<String, Item> = emptyMap()
+
+    private fun groupByCat(s: Section): Map<String, List<Item>> {
+        val m = LinkedHashMap<String, MutableList<Item>>()
+        for (c in s.cats) m[c] = ArrayList()
+        for (it in s.items) m.getOrPut(it.cat) { ArrayList() }.add(it)
+        return m.filterValues { it.isNotEmpty() }
+    }
+
     private fun listFor(c: String): List<Item> = when (c) {
         ALL -> items
-        FAV -> { val m = items.associateBy { it.key }; a.store.favs.mapNotNull { m[it] } }
-        RECENT -> { val m = items.associateBy { it.key }; a.store.recent.mapNotNull { m[it] } }
+        FAV -> a.store.favs.mapNotNull { byKey[it] }
+        RECENT -> a.store.recent.mapNotNull { byKey[it] }
         else -> byCat[c] ?: emptyList()
     }
 
@@ -411,7 +423,6 @@ class LivePage(home: HomeScreen) : Page(home) {
     }
 
     private fun bindShelf() {
-        val byKey = items.associateBy { it.key }
         val favs = a.store.favs.mapNotNull { byKey[it] }
         val list = favs.ifEmpty { a.store.recent.mapNotNull { byKey[it] } }.take(12)
         shelfHead.text = if (favs.isNotEmpty()) "قنواتك المفضلة" else if (list.isNotEmpty()) "شاهدتها مؤخراً" else ""

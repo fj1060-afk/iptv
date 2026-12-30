@@ -14,8 +14,37 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 
 /** One row of «تابِع»: a match (several channels) or one programme found by a search. */
-class Upcoming(val title: String, val sub: String, val start: Long, val stop: Long, val channels: List<Item>) {
+class Upcoming(val title: String, val sub: String, val start: Long, val stop: Long, val channels: List<Item>,
+               val kind: Int = MATCH, val league: League? = null, val count: Int = 0) {
     val channel get() = channels.first()
+    companion object { const val MATCH = 1; const val HEAD = 0; const val MORE = 2 }
+}
+
+/** A competition's badge, drawn: its colour and a short name (no logos are shipped). */
+class LeagueBadge(ctx: android.content.Context) : View(ctx) {
+    var league: League? = null
+        set(v) { field = v; invalidate() }
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val txt = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE; textAlign = android.graphics.Paint.Align.CENTER; typeface = Fonts.uiBold
+    }
+    override fun onDraw(c: android.graphics.Canvas) {
+        val lg = league ?: return
+        val w = width.toFloat(); val h = height.toFloat(); val r = w * 0.28f
+        fill.shader = android.graphics.LinearGradient(0f, 0f, 0f, h, blend(lg.color, 0.22f), lg.color, android.graphics.Shader.TileMode.CLAMP)
+        c.drawRoundRect(0f, 0f, w, h, r, r, fill)
+        if (lg.badge.isEmpty()) {
+            txt.style = android.graphics.Paint.Style.STROKE; txt.strokeWidth = w * 0.06f
+            c.drawCircle(w / 2, h / 2, w * 0.26f, txt); txt.style = android.graphics.Paint.Style.FILL
+            return
+        }
+        txt.textSize = h * (if (lg.badge.length <= 3) 0.40f else if (lg.badge.length <= 5) 0.28f else 0.21f)
+        c.drawText(lg.badge, w / 2, h / 2 - (txt.descent() + txt.ascent()) / 2, txt)
+    }
+    private fun blend(c: Int, k: Float): Int {
+        fun ch(x: Int) = (x + (255 - x) * k).toInt().coerceIn(0, 255)
+        return android.graphics.Color.rgb(ch(android.graphics.Color.red(c)), ch(android.graphics.Color.green(c)), ch(android.graphics.Color.blue(c)))
+    }
 }
 
 /**
@@ -49,11 +78,47 @@ class FollowPage(home: HomeScreen) : Page(home) {
         addView(chipRow, FrameLayout.LayoutParams(WRAP, MATCH))
     }
 
+    private val expanded = HashSet<String>()
+
+    // one row view for the three kinds: a league heading, a match, «اعرض الكل»
     private val rows = Rows<Upcoming>({
+        FrameLayout(a).apply {
+            layoutParams = RecyclerView.LayoutParams(MATCH, a.dp(88))
+            addView(matchRow(), flp(MATCH, a.dp(80)))
+            addView(a.hbox(12).apply {
+                setPadding(a.dp(6), a.dp(14), a.dp(6), a.dp(4))
+                addView(LeagueBadge(a), lp(a.dp(34), a.dp(34)))
+                addView(a.text("", 19f, C.TXT, Fonts.uiBold))
+                addView(a.text("", 15f, C.MUTED))
+            }, flp(MATCH, MATCH))
+            addView(action(), flp(WRAP, a.dp(44), Gravity.START or Gravity.CENTER_VERTICAL))
+        }
+    }) { v, u, _ -> bindAny(v as FrameLayout, u) }
+
+    private fun bindAny(v: FrameLayout, u: Upcoming) {
+        val match = v.getChildAt(0) as LinearLayout; val head = v.getChildAt(1) as LinearLayout; val more = v.getChildAt(2) as TextView
+        match.visibility = if (u.kind == Upcoming.MATCH) View.VISIBLE else View.GONE
+        head.visibility = if (u.kind == Upcoming.HEAD) View.VISIBLE else View.GONE
+        more.visibility = if (u.kind == Upcoming.MORE) View.VISIBLE else View.GONE
+        v.layoutParams.height = a.dp(when (u.kind) { Upcoming.MATCH -> 88; Upcoming.HEAD -> 56; else -> 56 })
+        when (u.kind) {
+            Upcoming.MATCH -> bind(match, u)
+            Upcoming.HEAD -> {
+                (head.getChildAt(0) as LeagueBadge).league = u.league
+                (head.getChildAt(1) as TextView).text = u.league?.name ?: ""
+                (head.getChildAt(2) as TextView).text = "${u.count} ${if (u.count == 1 || u.count > 10) "مباراة" else "مباريات"}"
+            }
+            else -> {
+                more.text = "اعرض الكل  ·  ${u.count} ثانية"
+                more.setOnClickListener { u.league?.let { expanded.add(it.key) }; run() }
+            }
+        }
+    }
+
+    private fun matchRow(): LinearLayout =
         a.hbox(14).apply {
             background = a.glass(18)
             setPadding(a.dp(18), a.dp(10), a.dp(14), a.dp(10))
-            layoutParams = RecyclerView.LayoutParams(MATCH, a.dp(88)).apply { bottomMargin = a.dp(8) }
             val time = a.vbox(2)
             time.addView(a.text("", 13f, C.MUTED))
             time.addView(a.text("", 19f, C.TXT, Fonts.numSemi))
@@ -67,7 +132,6 @@ class FollowPage(home: HomeScreen) : Page(home) {
             repeat(2) { acts.addView(action()) }
             addView(acts)
         }
-    }) { v, u, _ -> bind(v as LinearLayout, u) }
 
     private fun action() = a.text("", 15f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
         isFocusable = true; isClickable = true
@@ -178,50 +242,79 @@ class FollowPage(home: HomeScreen) : Page(home) {
         }
     }
 
+    private var progress = ""
+
+    /** The sports channels' schedules (not the provider's full guide: too big for a TV). */
     private fun ensureGuide() {
         val src = a.source ?: return
-        val url = src.guideUrl()
-        if (url == null) {
-            msg.text = "«تابِع» يحتاج دليل البرامج الكامل (XMLTV)، وهذا متوفر لاشتراكات Xtream"
+        if (src !is Xtream) {
+            msg.text = "«تابِع» يحتاج اشتراك Xtream: روابط M3U ما فيها جداول نقدر نقرأها"
             return
         }
-        if (Guide.loadedAt > 0 && System.currentTimeMillis() - Guide.loadedAt < 6 * 3600_000L) { run(); return }
+        if (Guide.loadedAt > 0 && System.currentTimeMillis() - Guide.loadedAt < 3600_000L && !loading) { run(); return }
         if (loading) return
         loading = true
         msg.visibility = View.VISIBLE
-        msg.text = "نحمّل دليل البرامج…\nأول مرة ممكن ياخذ دقيقة مع المزوّدين الكبار"
-        val ids = HashSet<String>()
-        for (it in live) { if (it.epg.isNotEmpty()) ids.add(it.epg); it.variants.forEach { v -> if (v.epg.isNotEmpty()) ids.add(v.epg) } }
-        a.ioResult({ Guide.load(url, ids) }) { err ->
-            loading = false
-            if (err != null) { msg.text = "ما قدرنا نحمّل دليل البرامج.\n$err"; return@ioResult }
-            run()
-        }
+        msg.text = "نجيب جداول القنوات الرياضية…"
+        Guide.loadSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(),
+            onPart = { d, t -> progress = "$d من $t"; if (a.top === home && home.page === this) runThrottled() },
+            onDone = { loading = false; progress = ""; run() })
     }
 
+    private var drawnAt = 0L
+    private fun runThrottled() {
+        val now = System.currentTimeMillis()
+        // the first matches at once, then every 6 s while the rest arrive (redrawing moves the focus)
+        if (shown.isEmpty() || now - drawnAt > 6000) run() else head.text = headText()
+    }
+
+    private var lastQuery = ""
+    private fun headText(): String {
+        val n = shown.count { it.kind == Upcoming.MATCH }
+        val base = if (lastQuery.isEmpty()) "مباريات اليوم وبكرة  ·  $total" else "«$lastQuery» في جداول القنوات الرياضية  ·  $n"
+        return if (loading && progress.isNotEmpty()) "$base  ·  نجيب الجداول $progress" else base
+    }
+    private var total = 0
+
     private fun run() {
+        drawnAt = System.currentTimeMillis()
         val q = field.text.toString().trim()
+        lastQuery = q
         if (Guide.loadedAt == 0L) return
-        shown = if (q.isEmpty()) Guide.games(live).map { g ->
-            val names = g.rows.map { it.first.title }
-            Upcoming(g.title, listOf(g.comp, if (names.size > 1) "على ${names.size} قنوات" else iso(names[0]))
-                .filter { it.isNotEmpty() }.joinToString("  ·  "), g.start, g.stop, g.rows.map { it.first })
-        } else Guide.search(live, Guide.terms(q)).map { (it, p) ->
+        if (q.isEmpty()) {
+            val games = Guide.games(live)
+            total = games.size
+            val out = ArrayList<Upcoming>()
+            for ((lg, lst) in games.groupBy { it.league }.toSortedMap(compareBy { it.order })) {
+                out.add(Upcoming("", "", 0, 0, emptyList(), Upcoming.HEAD, lg, lst.size))
+                val show = if (lg.key in expanded) lst else lst.take(8)
+                for (g in show) {
+                    val names = g.rows.map { it.first.title }
+                    out.add(Upcoming(g.title, listOf(g.comp, if (names.size > 1) "على ${names.size} قنوات" else iso(names[0]))
+                        .filter { it.isNotEmpty() }.joinToString("  ·  "), g.start, g.stop, g.rows.map { it.first }, league = lg))
+                }
+                if (lst.size > show.size) out.add(Upcoming("", "", 0, 0, emptyList(), Upcoming.MORE, lg, lst.size - show.size))
+            }
+            shown = out
+        } else shown = Guide.search(live, Guide.terms(q)).map { (it, p) ->
             Upcoming(p.title, iso(it.title), p.start, p.stop, listOf(it))
         }
         val inList = list.hasFocus()
         rows.items = shown
-        list.scrollToPosition(0)
         if (inList) list.post { focusIn() }        // the old rows are gone: keep the focus on the page
-        head.text = if (q.isEmpty()) "مباريات اليوم وبكرة  ·  ${shown.size}" else "«$q» في الدليل  ·  ${shown.size}"
+        head.text = headText()
         msg.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
-        msg.text = if (q.isEmpty()) "ما لقينا مباريات في دليل البرامج لليوم وبكرة.\nاكتب اسم فريق أو برنامج تبي تتابعه"
-        else "ما لقينا «$q» في دليل اليومين الجايين"
+        msg.text = when {
+            loading -> "نجيب جداول القنوات الرياضية… المباريات تطلع هنا أول ما توصل"
+            q.isEmpty() -> "ما لقينا مباريات اليوم وبكرة في جداول قنواتك الرياضية.\nاكتب اسم فريق أو برنامج تبي تتابعه"
+            else -> "ما لقينا «$q» في جداول القنوات الرياضية لليومين الجايين"
+        }
     }
 
     override fun focusIn() {
-        val first = list.layoutManager?.findViewByPosition(0) as? LinearLayout
-        val b = (first?.getChildAt(3) as? LinearLayout)?.getChildAt(0)
+        fun firstFocusable(v: View): View? = if (v.isFocusable && v.visibility == View.VISIBLE && v.isShown) v
+            else (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { firstFocusable(g.getChildAt(it)) } }
+        val b = (0 until list.childCount).firstNotNullOfOrNull { firstFocusable(list.getChildAt(it)) }
         if (b != null) b.requestFocus() else field.requestFocus()
     }
 }

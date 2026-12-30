@@ -12,11 +12,12 @@ val keys = Properties().apply {
 
 android {
     namespace = "com.liteiptv.tv"
-    compileSdk = 34
+    compileSdk = 35
     defaultConfig {
         applicationId = "com.liteiptv.tv"
         minSdk = 21
         targetSdk = 34
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }   // Fire TV / Android TV boxes are ARM
         versionCode = 1
         versionName = "1.0"
     }
@@ -56,10 +57,12 @@ android {
 }
 
 dependencies {
-    val media3 = "1.4.1"
+    val media3 = "1.5.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    // FFmpeg audio decoding (AC3, E-AC3, DTS, MP2…) for streams the TV's own decoders refuse
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

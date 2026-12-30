@@ -28,6 +28,7 @@ import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,11 +50,17 @@ class MainActivity : Activity() {
     lateinit var playerView: PlayerView
     lateinit var ambient: Ambient
     lateinit var moment: Moment
+    /** Live channels by key, made once in the background (looked up by favourites, recents, the carousel). */
+    @Volatile var liveIndex: Map<String, Item> = emptyMap()
     lateinit var player: ExoPlayer
     lateinit var store: Store
     private lateinit var toastView: TextView
     val ui = Handler(Looper.getMainLooper())
-    val scope: CoroutineScope = MainScope()
+    /** A failure inside a background job is reported, never allowed to close the app. */
+    val scope: CoroutineScope = MainScope() + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        Crash.note(this, e)
+        toast("صار خطأ: ${e.javaClass.simpleName}. سجّلناه، وتقدر تكمل")
+    }
     private val stack = ArrayList<Screen>()
     val top: Screen? get() = stack.lastOrNull()
 
@@ -76,6 +83,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Crash.install(this)
         Fonts.load(this)
         store = Store(this)
         root = FrameLayout(this).apply {
@@ -87,7 +95,11 @@ class MainActivity : Activity() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(20000)
-        player = ExoPlayer.Builder(this)
+        // the TV's own decoders first; FFmpeg for audio they refuse (AC3, E-AC3, DTS, MP2 on many boxes)
+        val renderers = androidx.media3.exoplayer.DefaultRenderersFactory(this)
+            .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(http))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 1500, 3000).build())
             .build()
@@ -159,7 +171,13 @@ class MainActivity : Activity() {
         setContentView(root)
 
         val acc = store.account
-        if (acc == null) push(LoginScreen(this)) else connect(acc, auto = true)
+        if (acc == null) { push(LoginScreen(this)); showProblem() } else connect(acc, auto = true)
+    }
+
+    /** Last time's crash or freeze, once, over whatever screen came up. */
+    fun showProblem() {
+        val r = Crash.pending(this) ?: return
+        if (top !is CrashScreen) push(CrashScreen(this, r))
     }
 
     override fun onDestroy() {
@@ -258,10 +276,12 @@ class MainActivity : Activity() {
                 onOk?.invoke()
                 stop()
                 resetTo(HomeScreen(this@MainActivity))
+                showProblem()
             }.onFailure {
                 val msg = Net.human(it)
                 if (auto) {
                     resetTo(LoginScreen(this@MainActivity, acc, msg))
+                    showProblem()
                 } else onError?.invoke(msg)
             }
         }
@@ -289,7 +309,14 @@ class MainActivity : Activity() {
             if (src !== source) return@launch
             val cbs = loading.remove(kind) ?: return@launch
             r.onSuccess { s0 ->
-                val s = if (kind == "live") withContext(Dispatchers.Default) { mergeLive(s0) } else s0
+                val s = withContext(Dispatchers.Default) {
+                    val x = if (kind == "live") mergeLive(s0) else s0
+                    // ids are a hash of the link, made the first time they are asked: make them here,
+                    // not on the main thread (80k of them froze the films page for seconds on a TV)
+                    for (it in x.items) { it.key; it.title; for (v in it.variants) v.key }
+                    if (kind == "live") liveIndex = x.items.associateBy { it.key }
+                    x
+                }
                 sections[kind] = s; cbs.forEach { it(s, null) }
             }
                 .onFailure { e -> val m = Net.human(e); cbs.forEach { it(null, m) } }
@@ -356,6 +383,11 @@ class MainActivity : Activity() {
             val r = withContext(Dispatchers.IO) { runCatching(work).getOrNull() }
             done(r)
         }
+    }
+
+    /** Heavy work on a background thread, the result back on the main thread. */
+    fun <T> bg(work: () -> T, done: (T) -> Unit) {
+        scope.launch { done(withContext(Dispatchers.Default) { work() }) }
     }
 
     // ------------------------------------------------------------------ playback

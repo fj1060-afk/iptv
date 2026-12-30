@@ -9,7 +9,7 @@ import android.widget.ImageView
 import androidx.media3.common.C as MC
 import androidx.media3.common.Player
 
-/** Full screen. Live: up/down changes channel, OK shows what is on. Films: OK pauses, left/right seek. */
+/** Full screen. Live: up/down changes channel. OK brings up the buttons (channels, quality, audio, subtitles…). Films: left/right seek. */
 class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, private val startMs: Long = 0) : Screen(a) {
     var item: Item = first; private set
     private val live = first.kind == "live"
@@ -40,6 +40,8 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
     private val vBar = ProgressLine(a).apply { color = C.ACC }
     private val vTime = a.text("", 16f, C.MUTED, Fonts.num)
     private val vState = a.text("", 16f, C.MUTED, Fonts.uiMed)
+    /** The buttons OK brings up: quality, audio, subtitles… where they can be seen. */
+    private val controls = a.hbox(10).apply { visibility = View.GONE; clipChildren = false; clipToPadding = false; setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(10)) }
 
     override val view: View = FrameLayout(a).apply {
         // live banner
@@ -66,17 +68,66 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
             row.addView(vTime, lp(0, WRAP, 1f))
             row.addView(vState)
             banner.addView(row)
-            banner.addView(a.text("${iso("OK")} إيقاف وتشغيل   ·   يسار: تقديم 10 ثواني   ·   يمين: ترجيع   ·   ☰ الخيارات", 14f, C.DIM).apply {
+            banner.addView(a.text("يسار: تقديم 10 ثواني   ·   يمين: ترجيع   ·   ${iso("OK")} الأزرار", 14f, C.DIM).apply {
                 setPadding(0, a.dp(8), 0, 0)
             })
         }
-        addView(banner, flp(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(a.dp(40), 0, a.dp(40), a.dp(30)) })
+        val bottom = a.vbox(0).apply { clipChildren = false; clipToPadding = false }
+        bottom.addView(controls, lp(WRAP, WRAP))
+        bottom.addView(banner, lp(MATCH, WRAP))
+        addView(bottom, flp(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(a.dp(48), 0, a.dp(48), a.dp(30)) })
         addView(status, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(a.dp(80), 0, a.dp(80), 0) })
         addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.LEFT).apply { setMargins(a.dp(48), a.dp(40), 0, 0) })
         addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))
         addView(carousel, flp(MATCH, MATCH))
         addView(menu, flp(MATCH, MATCH))
         layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    private fun ctl(label: String, run: () -> Unit) = a.text(label, 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
+        isFocusable = true; isClickable = true
+        gravity = Gravity.CENTER
+        background = a.focusBg(20, rest = C.SURF2)
+        setPadding(a.dp(20), a.dp(10), a.dp(20), a.dp(10))
+        setOnClickListener { run() }
+        scaleOnFocus(1.06f)
+    }
+
+    private fun buildControls() {
+        controls.removeAllViews()
+        val p = a.player
+        if (!live) controls.addView(ctl(if (p.playWhenReady) "إيقاف مؤقت" else "تشغيل") {
+            p.playWhenReady = !p.playWhenReady; buildControls(); controls.getChildAt(0)?.requestFocus()
+        })
+        if (live) controls.addView(ctl("القنوات") { hideControls(); openCarousel() })
+        controls.addView(ctl("الجودة" + menu.qualityNow().let { if (it.isNotEmpty()) "  ·  ${iso(it)}" else "" }) { hideControls(); menu.openAt("quality") })
+        controls.addView(ctl("الصوت") { hideControls(); menu.openAt("audio") })
+        controls.addView(ctl("الترجمة") { hideControls(); menu.openAt("subs") })
+        controls.addView(ctl("الأبعاد") { hideControls(); menu.openAt("aspect") })
+        if (live) {
+            controls.addView(ctl(if (a.store.isFav(item)) "★ مفضلة" else "☆ للمفضلة") {
+                val on = a.store.toggleFav(item)
+                a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
+                val i = controls.indexOfChild(a.focused()); buildControls(); controls.getChildAt(i)?.requestFocus()
+            })
+            if (a.source is Xtream) controls.addView(ctl("الجدول") { hideControls(); a.push(ScheduleScreen(a, item)) })
+        }
+        controls.addView(ctl("النوم") { hideControls(); menu.openAt("sleep") })
+    }
+
+    private val hideControlsRun = Runnable { hideControls() }
+    private fun showControls() {
+        buildControls()
+        controls.visibility = View.VISIBLE
+        showBanner(0)
+        controls.post { controls.getChildAt(0)?.requestFocus() }
+        a.ui.removeCallbacks(hideControlsRun); a.ui.postDelayed(hideControlsRun, 9000)
+    }
+    private fun hideControls() {
+        a.ui.removeCallbacks(hideControlsRun)
+        if (controls.visibility != View.VISIBLE) return
+        controls.visibility = View.GONE
+        showBanner(2500)
     }
 
     private val hideBanner = Runnable { banner.animate().alpha(0f).setDuration(250).withEndAction { banner.visibility = View.GONE }.start() }
@@ -103,6 +154,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         a.ui.removeCallbacks(hideBanner)
         a.ui.removeCallbacks(jump)
         a.ui.removeCallbacks(closeCarousel)
+        a.ui.removeCallbacks(hideControlsRun)
         savePosition()
         if (!live) a.stop()
     }
@@ -206,7 +258,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
 
     private fun openCarousel() {
         val all = a.sections["live"]?.items.orEmpty()
-        val byKey = all.associateBy { it.key }
+        val byKey = a.liveIndex
         val srcs = listOf(
             Carousel.Source("هذي القائمة", list.ifEmpty { all }),
             Carousel.Source("المفضلة", a.store.favs.mapNotNull { byKey[it] }),
@@ -271,8 +323,16 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
             }
             return true
         }
+        if (controls.visibility == View.VISIBLE) {
+            a.ui.removeCallbacks(hideControlsRun); a.ui.postDelayed(hideControlsRun, 9000)
+            when (k) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { if (e.action == KeyEvent.ACTION_UP) hideControls(); return true }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> { if (e.action == KeyEvent.ACTION_DOWN) hideControls(); return true }
+            }
+            if (!menuKey) return false              // left/right and OK work the buttons
+        }
         if (menuKey) {
-            if (e.action == KeyEvent.ACTION_UP) { a.ui.removeCallbacks(hideBanner); hideBanner.run(); menu.show() }
+            if (e.action == KeyEvent.ACTION_UP) { hideControls(); a.ui.removeCallbacks(hideBanner); hideBanner.run(); menu.show() }
             return true
         }
         if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) return false
@@ -290,7 +350,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
                     numEntry.text = typed; numEntry.visibility = View.VISIBLE
                     a.ui.removeCallbacks(jump); a.ui.postDelayed(jump, 1500)
                 }
-                else -> if (ok) openCarousel() else showBanner()
+                else -> if (ok) showControls() else showBanner()
             }
             return true
         }
@@ -303,9 +363,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
             KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
             KeyEvent.KEYCODE_MEDIA_PAUSE -> p.pause()
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { p.playWhenReady = !p.playWhenReady; showBanner(if (p.playWhenReady) 3000 else 0) }
-            else -> if (ok) {
-                p.playWhenReady = !p.playWhenReady; showBanner(if (p.playWhenReady) 3000 else 0)
-            } else showBanner()
+            else -> if (ok) showControls() else showBanner()
         }
         return true
     }

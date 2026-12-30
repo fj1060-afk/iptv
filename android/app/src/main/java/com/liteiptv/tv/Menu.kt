@@ -43,6 +43,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
     val open get() = visibility == View.VISIBLE
 
     fun show() {
+        direct = false
         visibility = View.VISIBLE
         alpha = 0f; translationX = a.dpf(40f)
         animate().alpha(1f).translationX(0f).setDuration(180).start()
@@ -54,8 +55,19 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         animate().alpha(0f).setDuration(140).withEndAction { visibility = View.GONE }.start()
     }
 
+    private var direct = false
+
     /** Back inside the menu: from choices to the list, from the list to the picture. */
-    fun back() = if (level != null) top(lastTop) else close()
+    fun back() = if (level != null && !direct) top(lastTop) else close()
+
+    /** Straight to one list, from the player's buttons. */
+    fun openAt(which: String) {
+        show(); direct = true
+        when (which) {
+            "quality" -> quality(); "audio" -> audio(); "subs" -> subs(); "aspect" -> aspect(); "sleep" -> sleep()
+            else -> { direct = false }
+        }
+    }
 
     private fun fill(head: String, entries: List<Entry>, focus: Int) {
         title.text = head
@@ -82,14 +94,11 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         val item = host.item
         val live = item.kind == "live"
         val e = ArrayList<Entry>()
-        if (live && item.variants.size > 1) {
-            val s = a.stream
-            e.add(Entry("النسخة", s?.let { Merge.variantLabel(it) } ?: "") { copies() })
-        }
+        e.add(Entry("الجودة", qualityNow()) { quality() })
         val audio = tracks(MC.TRACK_TYPE_AUDIO)
-        if (audio.size > 1) e.add(Entry("الصوت", audio.firstOrNull { it.third }?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "") { audio() })
+        e.add(Entry("الصوت", audio.firstOrNull { it.third }?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "") { audio() })
         val text = tracks(MC.TRACK_TYPE_TEXT)
-        if (text.isNotEmpty()) e.add(Entry("الترجمة", text.firstOrNull { it.third }?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "بدون") { subs() })
+        e.add(Entry("الترجمة", text.firstOrNull { it.third }?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "بدون") { subs() })
         e.add(Entry("أبعاد الصورة", a.ASPECT_NAMES[a.store.aspect.coerceIn(0, 2)]) { aspect() })
         e.add(Entry("مؤقت النوم", sleepText()) { sleep() })
         if (live) {
@@ -113,6 +122,51 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
     }
 
     // ------------------------------------------------------------------ choices
+    fun qualityNow(): String {
+        val h = a.player.videoSize.height
+        val auto = !a.player.trackSelectionParameters.overrides.keys.any { it.type == MC.TRACK_TYPE_VIDEO }
+        return (if (h > 0) "${h}p" else "") + if (auto && tracks(MC.TRACK_TYPE_VIDEO).size > 1) " · تلقائي" else ""
+    }
+
+    /** The resolutions the stream offers (adaptive streams), then the channel's other copies. */
+    private fun quality() {
+        level = "quality"
+        val e = ArrayList<Entry>()
+        val video = tracks(MC.TRACK_TYPE_VIDEO)
+        val overridden = a.player.trackSelectionParameters.overrides.keys.any { it.type == MC.TRACK_TYPE_VIDEO }
+        if (video.size > 1) {
+            e.add(Entry("تلقائي", "حسب سرعة الإنترنت", !overridden) {
+                a.player.trackSelectionParameters = a.player.trackSelectionParameters.buildUpon().clearOverridesOfType(MC.TRACK_TYPE_VIDEO).build()
+                close()
+            })
+            for (t in video.sortedByDescending { it.first.getTrackFormat(it.second).height }.distinctBy { it.first.getTrackFormat(it.second).height }) {
+                val f = t.first.getTrackFormat(t.second)
+                val rate = if (f.bitrate > 0) String.format(java.util.Locale.US, "%.1f Mb", f.bitrate / 1e6) else ""
+                e.add(Entry(if (f.height > 0) "${f.height}p" else "مسار", rate, overridden && t.third) {
+                    a.player.trackSelectionParameters = a.player.trackSelectionParameters.buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(t.first.mediaTrackGroup, t.second)).build()
+                    close()
+                })
+            }
+        }
+        val item = host.item
+        if (item.variants.size > 1) {
+            val cur = a.stream?.key
+            val m = a.store.measured()
+            for (v in item.variants) {
+                val seen = m[v.key]?.let { (h, fps) -> "شغّلناها ${h}p" + if (fps > 0) " · $fps" else "" } ?: "نسخة ثانية من القناة"
+                e.add(Entry("نسخة ${Merge.variantLabel(v)}", seen, v.key == cur) {
+                    a.store.setPreferred(item.key, v.key)
+                    a.play(item, 0, v)
+                    a.toast("نشغّل نسخة ${Merge.variantLabel(v)}، وبنتذكرها لهذي القناة")
+                    close()
+                })
+            }
+        }
+        if (e.isEmpty()) e.add(Entry("هذا البث بجودة وحدة", qualityNow().ifEmpty { "ما يعرض المزوّد غيرها" }, true) { close() })
+        fill("الجودة", e, e.indexOfFirst { it.chosen }.coerceAtLeast(0))
+    }
+
     private fun copies() {
         level = "copies"
         val item = host.item
@@ -158,6 +212,10 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
     private fun audio() {
         level = "audio"
         val ts = tracks(MC.TRACK_TYPE_AUDIO)
+        if (ts.size <= 1) {
+            fill("الصوت", listOf(Entry("هذا البث فيه صوت واحد", ts.firstOrNull()?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "", true) { close() }), 0)
+            return
+        }
         fill("الصوت", ts.mapIndexed { i, t ->
             Entry(name(t.first.getTrackFormat(t.second), i), "", t.third) { select(MC.TRACK_TYPE_AUDIO, t); close() }
         }, ts.indexOfFirst { it.third }.coerceAtLeast(0))
@@ -166,6 +224,10 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
     private fun subs() {
         level = "subs"
         val ts = tracks(MC.TRACK_TYPE_TEXT)
+        if (ts.isEmpty()) {
+            fill("الترجمة", listOf(Entry("ما فيه ترجمة في هذا البث", "", true) { close() }), 0)
+            return
+        }
         val off = a.player.trackSelectionParameters.disabledTrackTypes.contains(MC.TRACK_TYPE_TEXT) || ts.none { it.third }
         val e = arrayListOf(Entry("بدون ترجمة", "", off) { select(MC.TRACK_TYPE_TEXT, null); close() })
         ts.forEachIndexed { i, t ->

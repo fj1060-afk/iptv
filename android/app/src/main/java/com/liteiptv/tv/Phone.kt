@@ -235,7 +235,10 @@ if(j.ok)poll();else{say(j.message,"err");$("go").disabled=false}}).catch(functio
 }
 
 /** The glass card with the code: shown beside the sign-in form and from the account page. */
-class QrCard(private val a: MainActivity, private val compact: Boolean = false) : LinearLayout(a) {
+class QrCard(private val a: MainActivity, private val compact: Boolean = false, private val bare: Boolean = false) : LinearLayout(a) {
+    /** Called when the code has been shown this long without an answer (V3 «انتهت صلاحية الرمز»). */
+    var onExpired: (() -> Unit)? = null
+    private val expire = Runnable { if (link != null) { stop(); img.alpha = 0.25f; status.text = "انتهت صلاحية الرمز"; status.visibility = View.VISIBLE; onExpired?.invoke() } }
     private var link: PhoneLink? = null
     private val img = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val imgBox = FrameLayout(a).apply {
@@ -248,6 +251,16 @@ class QrCard(private val a: MainActivity, private val compact: Boolean = false) 
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
+        if (bare) {
+            // V3 sign-in: only the code, its address and its state; the words are beside it
+            val sz = 236
+            addView(imgBox, LayoutParams(a.dp(sz), a.dp(sz)))
+            addView(addr, lp(MATCH, WRAP).apply { topMargin = a.dp(10) })
+            addView(status, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
+            status.visibility = View.GONE
+        }
+    }
+    private fun full() {
         panel(28)
         setPadding(a.dp(24), a.dp(22), a.dp(24), a.dp(22))
         addView(a.text("أضفه من جوالك", 20f, C.TXT, Fonts.uiBold).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(MATCH, WRAP))
@@ -262,6 +275,7 @@ class QrCard(private val a: MainActivity, private val compact: Boolean = false) 
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER; setPadding(0, a.dp(8), 0, 0)
         })
     }
+    init { if (!bare) full() }
 
     val token get() = link?.token
 
@@ -272,16 +286,19 @@ class QrCard(private val a: MainActivity, private val compact: Boolean = false) 
         if (u == null) {
             imgBox.visibility = View.GONE
             status.text = "التلفزيون مو متصل بشبكة البيت. وصّله بالواي فاي وارجع لهذي الصفحة"
+            status.visibility = View.VISIBLE
             return
         }
         link = l
-        imgBox.visibility = View.VISIBLE
+        imgBox.visibility = View.VISIBLE; img.alpha = 1f
+        a.ui.removeCallbacks(expire); a.ui.postDelayed(expire, 10 * 60_000L)
         img.setImageBitmap(PhoneLink.qr(u, a.dp(200)))
         addr.text = u.substringBefore("/t/")
         status.setTextColor(C.MUTED); status.text = "ننتظر جوالك…"
+        status.visibility = if (bare) View.GONE else View.VISIBLE
     }
 
-    private val stopRun = Runnable { link?.stop(); link = null }
+    private val stopRun = Runnable { link?.stop(); link = null; a.ui.removeCallbacks(expire) }
 
     /** Keeps answering a few seconds after a success so the phone can show it. */
     fun stop(delayed: Boolean = false) {
@@ -290,7 +307,7 @@ class QrCard(private val a: MainActivity, private val compact: Boolean = false) 
     }
 
     private fun onAccount(acc: JSONObject) {
-        status.setTextColor(C.MUTED); status.text = "وصلت المعلومات من الجوال، نتحقق…"
+        status.setTextColor(C.MUTED); status.text = "وصلت المعلومات من الجوال، نتحقق…"; status.visibility = View.VISIBLE
         val l = link
         a.connect(acc, onOk = { l?.result(null); stop(delayed = true) }) { msg ->
             l?.result(msg)

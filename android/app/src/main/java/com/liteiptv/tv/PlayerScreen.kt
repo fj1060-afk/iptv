@@ -110,7 +110,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         controls.addView(ctl("الترجمة") { hideControls(); menu.openAt("subs") })
         if (live) controls.addView(ctl(if (a.store.isFav(item)) "★ المفضلة" else "المفضلة") {
             val on = a.store.toggleFav(item)
-            a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
+            a.toast(if (on) "✓  أُضيفت ${item.title} إلى المفضلة" else "✓  أُزيلت ${item.title} من المفضلة")
             val i = controls.indexOfChild(a.focused()); buildControls(); controls.getChildAt(i)?.requestFocus()
         })
         controls.addView(ctl("المزيد") { hideControls(); menu.openAt("more") })

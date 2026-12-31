@@ -35,7 +35,33 @@ class Store(ctx: Context) {
             favs.add(0, it.key); true
         }
         putList("favs", favs)
+        // films and series: a small record, so «المفضلة» shows them without loading a whole library
+        if (it.kind == "vod" || it.kind == "series") {
+            if (on) favInfo.put(it.key, JSONObject().put("kind", it.kind).put("id", it.id).put("name", it.name).put("url", it.url)
+                .put("cat", it.cat).put("logo", it.logo).put("rating", it.rating).put("year", it.year))
+            else favInfo.remove(it.key)
+            p.edit().putString("fav_items", favInfo.toString()).apply()
+        }
         return on
+    }
+
+    private val favInfo: JSONObject = runCatching { JSONObject(p.getString("fav_items", "{}")) }.getOrDefault(JSONObject())
+
+    /** Favourite films or series, in your order. */
+    fun favItems(kind: String): List<Item> = favs.mapNotNull { k ->
+        val o = favInfo.optJSONObject(k)?.takeIf { it.optString("kind") == kind } ?: return@mapNotNull null
+        Item(kind, o.optString("id"), o.optString("name"), o.optString("url"), o.optString("cat"), o.optString("logo"), 0,
+            o.optString("rating"), o.optString("year"))
+    }
+
+    /** Moves a favourite one place among those of its kind ([keys] = that kind, in order). */
+    fun moveFav(key: String, keys: List<String>, delta: Int) {
+        val i = keys.indexOf(key); val j = i + delta
+        if (i < 0 || j !in keys.indices) return
+        val a = favs.indexOf(key); val b = favs.indexOf(keys[j])
+        if (a < 0 || b < 0) return
+        favs[a] = keys[j]; favs[b] = key
+        putList("favs", favs)
     }
 
     fun touchRecent(it: Item) {

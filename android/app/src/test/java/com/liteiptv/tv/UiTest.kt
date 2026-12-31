@@ -281,9 +281,18 @@ class UiTest {
         println("to nav 2: " + focusedText())
         key(KeyEvent.KEYCODE_DPAD_LEFT); pump(500)
         println("search: " + focusedText())
-        a.currentFocus?.let { if (it is EditText) it.setText("رياضة") }
+        (a.top as HomeScreen).show("search", focus = true); pump(600)
+        // typed with the on-screen keys, the way the remote does it
+        for (ch in listOf("ر", "ي", "ا", "ض", "ة")) { btn(a.window.decorView, ch)!!.performClick(); pump(60) }
         pump(1500)
+        println("search results: " + texts(a.top!!.view).filter { it.isNotBlank() }.drop(9).take(8).joinToString(" | "))
+        assertTrue("the on-screen keys search", texts(a.top!!.view).any { it.contains("رياضة") && it != "رياضة" } || texts(a.top!!.view).any { it.startsWith("نتائج البحث") })
         shot("13_search")
+        repeat(5) { btn(a.window.decorView, "حذف")!!.performClick() }
+        for (ch in listOf("ق", "ق", "ق", "ظ")) btn(a.window.decorView, ch)!!.performClick()
+        pump(1200)
+        assertTrue("no results says so", texts(a.top!!.view).any { it == "لم نجد نتائج" })
+        shot("13b_search_none")
         a.focused()?.focusSearch(View.FOCUS_UP)
         key(KeyEvent.KEYCODE_BACK); pump(300)
         println("from search: " + focusedText())
@@ -299,6 +308,55 @@ class UiTest {
         a.push(PhoneScreen(a)); pump(600)
         shot("16_phone_screen")
         key(KeyEvent.KEYCODE_BACK); pump(300)
+
+        // «المفضلة»: a film starred on its page shows under «الأفلام»; a channel under «القنوات»
+        run {
+            val film = a.sections["vod"]!!.items.first()
+            if (!a.store.isFav(film)) a.store.toggleFav(film)
+            val home = a.top as HomeScreen
+            home.show("fav", focus = true); pump(800)
+            println("favs (channels): " + texts(a.top!!.view).filter { it.isNotBlank() }.drop(9).take(10).joinToString(" | "))
+            shot("20a_favs_channels")
+            btn(a.window.decorView, "الأفلام")!!.performClick(); pump(600)
+            println("favs (films): " + texts(a.top!!.view).filter { it.isNotBlank() }.drop(9).take(10).joinToString(" | "))
+            assertTrue("a starred film is in the favourites", texts(a.top!!.view).any { it.contains(film.title) })
+            shot("20b_favs_films")
+            btn(a.window.decorView, "المسلسلات")!!.performClick(); pump(600)
+            assertTrue("empty favourites say what to do", texts(a.top!!.view).any { it == "المفضلة فارغة" })
+            shot("20c_favs_empty")
+            // the guide grid
+            home.show("guide", focus = true)
+            waitFor(15000, "guide rows") { texts(a.top!!.view).count { it.contains(":") } > 4 }
+            pump(2500)
+            println("guide focus: " + focusedText())
+            shot("21_guide")
+            key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_LEFT); pump(300)
+            println("guide after moves: " + focusedText())
+            // the two sign-in stages
+            a.push(LoginScreen(a)); pump(600)
+            shot("22a_signin_qr")
+            btn(a.window.decorView, "إدخال البيانات يدويًا")!!.performClick(); pump(400)
+            shot("22b_signin_form")
+            key(KeyEvent.KEYCODE_BACK); pump(300)
+            assertTrue("back from the form returns to the code", texts(a.top!!.view).any { it == "أضف اشتراكك" })
+            key(KeyEvent.KEYCODE_BACK); pump(300)
+            // subscriptions, an ended subscription, a film left half way
+            a.push(SubsScreen(a)); pump(600)
+            println("subs: " + texts(a.top!!.view).filter { it.isNotBlank() }.take(10).joinToString(" | "))
+            assertTrue("the subscription in use is marked", texts(a.top!!.view).any { it.startsWith("نشط") })
+            shot("23_subs")
+            key(KeyEvent.KEYCODE_BACK); pump(300)
+            a.expired(a.store.account!!); pump(400)
+            assertTrue("an ended subscription says so", a.top is DialogScreen && texts(a.top!!.view).any { it == "انتهى الاشتراك" })
+            shot("24_expired")
+            key(KeyEvent.KEYCODE_BACK); pump(300)
+            a.store.setPosition(film.key, 38 * 60_000L, 100 * 60_000L)
+            a.resumeOrPlay(film); pump(400)
+            assertTrue("a half-watched film asks where to start", texts(a.top!!.view).any { it == "أكمل من حيث توقفت؟" })
+            shot("25_resume")
+            key(KeyEvent.KEYCODE_BACK); pump(300)
+            a.store.setPosition(film.key, 0, 0)
+        }
 
         // «تابِع»: matches from the guide, a reminder, a search, the moment card
         (a.top as HomeScreen).show("follow", focus = true)

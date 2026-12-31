@@ -380,7 +380,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
         val fav = a.store.isFav(item)
         buttons.addView(a.button(if (fav) "✓ في المفضلة" else "إضافة للمفضلة") {
             val on = a.store.toggleFav(item)
-            a.toast(if (on) "انضاف ${item.title} للمفضلة" else "انشال ${item.title} من المفضلة")
+            a.toast(if (on) "✓  أُضيف ${item.title} إلى المفضلة" else "✓  أُزيل ${item.title} من المفضلة")
             val i = buttons.indexOfChild(a.focused()); makeButtons(); buttons.getChildAt(i)?.requestFocus()
         })
     }

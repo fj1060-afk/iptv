@@ -171,8 +171,8 @@ class MainActivity : Activity() {
         root.addView(playerView, flp(0, 0))
         content = FrameLayout(this)
         root.addView(content, flp(MATCH, MATCH))
-        toastView = text("", 17f, C.ON_ACC, Fonts.uiSemi, lines = 2).apply {
-            background = rr(C.ACC, dpf(22f))
+        toastView = text("", 16f, C.TXT, Fonts.uiSemi, lines = 2).apply {
+            background = rr(0xF222242C.toInt(), dpf(22f), dp(1), 0x26FFFFFF)
             setPadding(dp(24), dp(12), dp(24), dp(12))
             visibility = View.GONE
             elevation = dpf(12f)
@@ -328,9 +328,13 @@ class MainActivity : Activity() {
             scope.launch {
                 val r = withContext(Dispatchers.IO) { runCatching { src.auth() } }
                 if (src !== source) return@launch
-                r.onSuccess { accountInfo = it; startRefresh() }
+                r.onSuccess {
+                    accountInfo = it; startRefresh()
+                    store.rememberAccount(JSONObject(acc.toString()).put("exp", it["exp"] ?: "").put("seen", System.currentTimeMillis()))
+                }
                     .onFailure { e ->
                         Crash.event(this@MainActivity, "الاتصال", "عند الفتح\n${Net.human(e)}\n${e.javaClass.simpleName}")
+                        if (e is ExpiredError) { expired(acc); return@onFailure }
                         ask("", "تعذّر الاتصال بالمزوّد", Net.human(e) + "\nتقدر تتصفح القوائم المحفوظة، والتشغيل يحتاج اتصال.",
                             "حاول مرة ثانية" to { connect(acc, auto = true) },
                             "بيانات الاشتراك" to { stop(); resetTo(LoginScreen(this@MainActivity, acc, Net.human(e))) })
@@ -345,7 +349,7 @@ class MainActivity : Activity() {
                 source = src; accountInfo = it
                 sections.clear()
                 store.account = acc
-                store.rememberAccount(acc)
+                store.rememberAccount(JSONObject(acc.toString()).put("exp", it["exp"] ?: "").put("seen", System.currentTimeMillis()))
                 Guide.clear()
                 onOk?.invoke()
                 stop()
@@ -360,8 +364,26 @@ class MainActivity : Activity() {
                     resetTo(LoginScreen(this@MainActivity, acc, msg))
                     showProblem()
                 } else onError?.invoke(msg)
+                if (it is ExpiredError) expired(acc)
             }
         }
+    }
+
+    /** V3 «انتهى الاشتراك»: who to ask, and a way to another subscription. */
+    fun expired(acc: JSONObject) {
+        val who = acc.optString("name").ifEmpty { if (acc.optString("mode") == "m3u") "هذا الرابط" else acc.optString("user") }
+        ask("", "انتهى الاشتراك", "تواصل مع مزوّد الخدمة لتجديد اشتراك «$who».",
+            "تغيير الاشتراك" to { stop(); if (top !is LoginScreen) push(LoginScreen(this, manual = true)) }, "رجوع" to {})
+    }
+
+    /** V3 «أكمل من حيث توقفت؟»: for a film or episode left half way, before it plays. */
+    fun resumeOrPlay(item: Item, list: List<Item> = emptyList()) {
+        val p = store.position(item.key)
+        if (p <= 0) { push(PlayerScreen(this, item, list, 0)); return }
+        val min = (p / 60000).coerceAtLeast(1)
+        ask("", "أكمل من حيث توقفت؟", "توقفت عند الدقيقة $min   •   ${item.title}",
+            "متابعة المشاهدة" to { push(PlayerScreen(this, item, list, p)) },
+            "من البداية" to { push(PlayerScreen(this, item, list, 0)) })
     }
 
     fun acctKey(acc: JSONObject? = store.account) = acc?.let { "${it.optString("server")}|${it.optString("user")}|${it.optString("m3u")}" } ?: ""

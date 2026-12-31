@@ -20,7 +20,9 @@ import java.text.Normalizer
 const val USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
 const val MAX_DOWNLOAD = 96L * 1024 * 1024
 
-class UserError(msg: String) : Exception(msg)
+open class UserError(msg: String) : Exception(msg)
+/** The provider says the subscription has ended (V3: «انتهى الاشتراك»). */
+class ExpiredError : UserError("الاشتراك منتهي. جدّده عند المزوّد")
 
 class Item(
     val kind: String,              // live | vod | series | episode
@@ -208,7 +210,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
         val status = ui.optString("status").lowercase()
         val exp = ui.optString("exp_date").toDoubleOrNull()?.toLong() ?: 0L
         if (status == "expired" || (exp > 0 && exp < System.currentTimeMillis() / 1000)) {
-            throw UserError("الاشتراك منتهي. جدّده عند المزوّد")
+            throw ExpiredError()
         }
         if (status == "banned" || status == "disabled") throw UserError("المزوّد أوقف هذا الحساب. تواصل معه")
         return mapOf(

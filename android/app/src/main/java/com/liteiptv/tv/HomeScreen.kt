@@ -145,6 +145,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         "series" -> GridPage(this, "series")
         "search" -> SearchPage(this)
         "follow" -> FollowPage(this)
+        "fav" -> FavPage(this)
+        "guide" -> GuidePage(this)
         else -> SettingsPage(this)
     }
 
@@ -411,14 +413,14 @@ class LivePage(home: HomeScreen) : Page(home) {
 
     private fun fav(it: Item) {
         if (a.store.isFav(it)) {               // removing asks first (V3)
-            a.ask("☆", "تشيل القناة من المفضلة؟", "«${it.title}» تنشال من «قنواتك المفضلة». تقدر ترجعها بزر ☰.",
-                "إزالة" to { doFav(it) }, "رجوع" to {})
+            a.ask("", "إزالة القناة من المفضلة؟", "ستبقى قناة «${it.title}» متاحة ضمن كل القنوات.",
+                "إزالة" to { doFav(it) }, "إلغاء" to {})
         } else doFav(it)
     }
 
     private fun doFav(it: Item) {
         val on = a.store.toggleFav(it)
-        a.toast(if (on) "انضافت ${it.title} للمفضلة" else "انشالت ${it.title} من المفضلة")
+        a.toast(if (on) "✓  أُضيفت ${it.title} إلى المفضلة" else "✓  أُزيلت ${it.title} من المفضلة")
         if (cat == FAV) {
             selectCat(FAV)
             if (shown.isNotEmpty()) list.post { focusChannel(0) } else catBtn.requestFocus()

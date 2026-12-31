@@ -65,6 +65,12 @@ class FollowPage(home: HomeScreen) : Page(home) {
     private val sub = a.text("اختر الدوري لعرض مبارياته المنقولة اليوم", 15f, C.MUTED)
     private val headBadge = LeagueBadge(a).apply { visibility = View.GONE }
     private val list = TvList(a)
+    // V3 «لا توجد مباريات منقولة اليوم»: a title, a line, and the way back to watching
+    private val noneTitle = a.text("لا توجد مباريات منقولة اليوم", 21f, C.TXT, Fonts.uiBold).apply {
+        gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER; visibility = View.GONE
+    }
+    private val backToLive = a.button("العودة إلى البث", primary = true) { home.show("live", focus = true) }.apply { visibility = View.GONE }
+
     private val msg = a.text("", 17f, C.MUTED, lines = 4).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
     private val btnSaved = pill("محفوظاتي") { show(Mode.SAVED) }
     private val btnSearch = pill("ابحث عن فريق") { show(Mode.SEARCH) }
@@ -210,7 +216,10 @@ class FollowPage(home: HomeScreen) : Page(home) {
         list.clipToPadding = false
         list.setPadding(0, a.dp(10), 0, a.dp(20))
         box.addView(list, flp(MATCH, MATCH))
-        box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
+        box.addView(a.vbox(10).apply {
+            gravity = Gravity.CENTER
+            addView(noneTitle, lp(MATCH, WRAP)); addView(msg, lp(MATCH, WRAP)); addView(backToLive, lp(WRAP, WRAP))
+        }, flp(MATCH, WRAP, Gravity.CENTER))
         col.addView(box, lp(MATCH, 0, 1f))
         addView(col, flp(MATCH, MATCH))
         addView(carrier, flp(a.dp(380), WRAP, Gravity.END or Gravity.CENTER_VERTICAL))
@@ -250,7 +259,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
                 list.adapter = cards
                 cards.items = groups
                 empty(groups.isEmpty(), if (loading) "نجيب جداول القنوات الرياضية… المباريات تطلع هنا أول ما توصل"
-                    else "ما فيه مباريات منقولة على قنواتك اليوم وبكرة")
+                    else "تظهر هنا الدوريات اللي تنقل قنواتك مبارياتها اليوم.", none = !loading)
             }
             Mode.LEAGUE -> {
                 kicker.text = "تابِع   /   دوريات اليوم"; title.text = lg?.name ?: ""; sub.text = "مباريات اليوم وبكرة"
@@ -288,9 +297,11 @@ class FollowPage(home: HomeScreen) : Page(home) {
         }
     }
 
-    private fun empty(isEmpty: Boolean, text: String) {
+    private fun empty(isEmpty: Boolean, text: String, none: Boolean = false) {
         msg.visibility = if (isEmpty) View.VISIBLE else View.GONE
         msg.text = text
+        noneTitle.visibility = if (isEmpty && none) View.VISIBLE else View.GONE
+        backToLive.visibility = noneTitle.visibility
     }
 
     override fun onShow() {

@@ -22,20 +22,24 @@ import java.util.Locale
 class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : FrameLayout(a) {
     private class Entry(val label: String, val value: String = "", val chosen: Boolean = false, val run: () -> Unit)
 
-    private val title = a.text("", 20f, C.TXT, Fonts.uiBold)
-    private val list = a.vbox(4)
+    private val title = a.text("", 21f, C.TXT, Fonts.uiBold)
+    private val list = a.vbox(6)
+    /** V3: one quiet line under the choices that says what they do. */
+    private val note = a.text("", 13f, C.MUTED, lines = 2)
     private val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; isFocusable = false; addView(list) }
     private var level: String? = null
     private var lastTop = 0
 
     init {
+        // V3: a compact panel at the top of the start side, the picture open around it
         val pane = a.vbox(10).apply {
-            panel(28, dark = true)
-            setPadding(a.dp(16), a.dp(20), a.dp(16), a.dp(16))
-            addView(title, lp(MATCH, WRAP).apply { marginStart = a.dp(10) })
-            addView(scroll, lp(MATCH, 0, 1f))
+            panel(24, dark = true)
+            setPadding(a.dp(14), a.dp(18), a.dp(14), a.dp(16))
+            addView(title, lp(MATCH, WRAP).apply { marginStart = a.dp(8); bottomMargin = a.dp(4) })
+            addView(scroll, lp(MATCH, WRAP))
+            addView(note, lp(MATCH, WRAP).apply { marginStart = a.dp(8); marginEnd = a.dp(8); topMargin = a.dp(4) })
         }
-        addView(pane, flp(a.dp(400), MATCH, Gravity.START).apply { setMargins(a.dp(28), a.dp(28), a.dp(28), a.dp(28)) })
+        addView(pane, flp(a.dp(360), WRAP, Gravity.START or Gravity.TOP).apply { setMargins(a.dp(40), a.dp(48), a.dp(40), a.dp(40)) })
         visibility = View.GONE
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
@@ -69,18 +73,21 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         }
     }
 
-    private fun fill(head: String, entries: List<Entry>, focus: Int) {
+    private fun fill(head: String, entries: List<Entry>, focus: Int, hint: String = "") {
         title.text = head
+        note.text = hint; note.visibility = if (hint.isEmpty()) View.GONE else View.VISIBLE
+        // the sheet holds at most eight rows; more scroll inside it
+        (scroll.layoutParams as LinearLayout.LayoutParams).height = if (entries.size > 8) a.dp(8 * 52) else LinearLayout.LayoutParams.WRAP_CONTENT
+        scroll.requestLayout()
         list.removeAllViews()
         for (e in entries) {
             val row = a.hbox(10).apply {
                 isFocusable = true; isClickable = true
-                background = a.focusBg(16)
-                isActivated = e.chosen
-                setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
-                addView(a.text(e.label, 17f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
-                if (e.value.isNotEmpty()) addView(a.text(e.value, 15f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
-                if (e.chosen) addView(a.text("✓", 17f, C.HI, Fonts.uiBold, focusAware = true, focusedColor = C.ON_ACC).inRow())
+                background = a.focusBg(13, rest = 0x12FFFFFF)
+                setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11))
+                addView(a.text(e.label, 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
+                if (e.value.isNotEmpty()) addView(a.text(e.value, 14f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+                if (e.chosen) addView(a.text("✓", 15f, C.MUTED, Fonts.uiBold, focusAware = true, focusedColor = C.ON_ACC).inRow())
                 setOnClickListener { e.run() }
             }
             list.addView(row, lp(MATCH, WRAP))
@@ -104,7 +111,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         if (live) {
             e.add(Entry(if (a.store.isFav(item)) "شيلها من المفضلة" else "أضفها للمفضلة", "") {
                 val on = a.store.toggleFav(item)
-                a.toast(if (on) "انضافت ${item.title} للمفضلة" else "انشالت ${item.title} من المفضلة")
+                a.toast(if (on) "✓  أُضيفت ${item.title} إلى المفضلة" else "✓  أُزيلت ${item.title} من المفضلة")
                 top(lastTop)
             })
             if (a.source is Xtream) e.add(Entry("جدول البرامج", if ((a.stream ?: item).ext["archive"] != null) "فيه إعادة" else "") {
@@ -124,7 +131,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         e.add(Entry("نسبة الأبعاد", a.ASPECT_NAMES[a.store.aspect.coerceIn(0, 2)], false) { direct = true; aspect() })
         e.add(Entry("مؤقت النوم", sleepText(), false) { direct = true; sleep() })
         e.add(Entry("إغلاق المشغّل", "", false) { close(); a.pop() })
-        fill("المزيد", e, 0)
+        fill("المزيد", e, 0, "اضغط رجوع لاستئناف المشاهدة.")
     }
 
     private fun sleepText(): String {
@@ -176,7 +183,9 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
             }
         }
         if (e.isEmpty()) e.add(Entry("هذا البث بجودة وحدة", qualityNow().ifEmpty { "ما يعرض المزوّد غيرها" }, true) { close() })
-        fill("الجودة", e, e.indexOfFirst { it.chosen }.coerceAtLeast(0))
+        val now = qualityNow()
+        fill("الجودة", e, e.indexOfFirst { it.chosen }.coerceAtLeast(0),
+            (if (now.isNotEmpty()) "الصورة الحالية: $now. " else "") + if (video.size > 1) "اختر دقة ثابتة عند الحاجة." else "النسخ الثانية من نفس القناة، الأفضل أول.")
     }
 
     private fun copies() {
@@ -225,27 +234,28 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         level = "audio"
         val ts = tracks(MC.TRACK_TYPE_AUDIO)
         if (ts.size <= 1) {
-            fill("الصوت", listOf(Entry("هذا البث فيه صوت واحد", ts.firstOrNull()?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "", true) { close() }), 0)
+            fill("الصوت", listOf(Entry(ts.firstOrNull()?.let { name(it.first.getTrackFormat(it.second), 0) } ?: "الصوت الأصلي", "", true) { close() }), 0,
+                "هذا البث فيه مسار صوت واحد.")
             return
         }
         fill("الصوت", ts.mapIndexed { i, t ->
             Entry(name(t.first.getTrackFormat(t.second), i), "", t.third) { select(MC.TRACK_TYPE_AUDIO, t); close() }
-        }, ts.indexOfFirst { it.third }.coerceAtLeast(0))
+        }, ts.indexOfFirst { it.third }.coerceAtLeast(0), "تختلف المسارات حسب البث المتاح.")
     }
 
     private fun subs() {
         level = "subs"
         val ts = tracks(MC.TRACK_TYPE_TEXT)
         if (ts.isEmpty()) {
-            fill("الترجمة", listOf(Entry("ما فيه ترجمة في هذا البث", "", true) { close() }), 0)
+            fill("الترجمة", listOf(Entry("إيقاف", "", true) { close() }), 0, "لا توجد ترجمة في هذا البث.")
             return
         }
         val off = a.player.trackSelectionParameters.disabledTrackTypes.contains(MC.TRACK_TYPE_TEXT) || ts.none { it.third }
-        val e = arrayListOf(Entry("بدون ترجمة", "", off) { select(MC.TRACK_TYPE_TEXT, null); close() })
+        val e = arrayListOf(Entry("إيقاف", "", off) { select(MC.TRACK_TYPE_TEXT, null); close() })
         ts.forEachIndexed { i, t ->
             e.add(Entry(name(t.first.getTrackFormat(t.second), i), "", t.third && !off) { select(MC.TRACK_TYPE_TEXT, t); close() })
         }
-        fill("الترجمة", e, e.indexOfFirst { it.chosen }.coerceAtLeast(0))
+        fill("الترجمة", e, e.indexOfFirst { it.chosen }.coerceAtLeast(0), if (off) "الترجمة مطفأة على هذا البث." else "اختر «إيقاف» لإطفاء الترجمة على هذا البث.")
     }
 
     private fun aspect() {
@@ -253,8 +263,8 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         val cur = a.store.aspect.coerceIn(0, 2)
         val hints = listOf("الصورة كاملة بدون قص", "تمتد على الشاشة كلها", "تملأ الشاشة وتقص الأطراف")
         fill("أبعاد الصورة", a.ASPECT_NAMES.mapIndexed { i, n ->
-            Entry(n, hints[i], i == cur) { a.setAspect(i); aspect() }
-        }, cur)
+            Entry(n, "", i == cur) { a.setAspect(i); aspect() }
+        }, cur, hints[cur] + ".")
     }
 
     private fun sleep() {
@@ -262,12 +272,12 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         val opts = listOf(0, 15, 30, 60, 90, 120)
         val on = a.sleepAt > 0
         fill("مؤقت النوم", opts.map { m ->
-            Entry(if (m == 0) "مطفي" else "بعد $m دقيقة", "", if (m == 0) !on else false) {
+            Entry(if (m == 0) "إيقاف" else "بعد $m دقيقة", "", if (m == 0) !on else false) {
                 a.setSleep(m)
                 a.toast(if (m == 0) "طفّينا مؤقت النوم" else "بنوقف التشغيل بعد $m دقيقة")
                 close()
             }
-        }, 0)
+        }, 0, if (on) "التشغيل يتوقف تلقائياً في الوقت المحدد." else "يوقف التشغيل بعد المدة اللي تختارها.")
     }
 }
 

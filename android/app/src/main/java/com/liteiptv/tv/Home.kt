@@ -20,6 +20,8 @@ class HomePage(home: HomeScreen) : Page(home) {
     private val title = a.text("", 32f, C.TXT, Fonts.uiBold, lines = 1)
     private val meta = a.text("", 15f, C.MUTED, Fonts.ui)
     private val watch = a.button("شاهد الآن", primary = true) { current?.let { open(it) } }
+    private val favBtn = a.button("المفضلة") { home.show("fav", focus = true) }
+    private val guideBtn = a.button("دليل البرامج") { home.show("guide", focus = true) }
     private val rows = a.vbox(10)
     private val empty = a.text("", 17f, C.MUTED, lines = 3)
     private var current: Pick? = null
@@ -31,7 +33,8 @@ class HomePage(home: HomeScreen) : Page(home) {
         col.addView(kicker, lp(WRAP, WRAP))
         col.addView(title, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
         col.addView(meta, lp(WRAP, WRAP).apply { topMargin = a.dp(6) })
-        col.addView(a.hbox(0).apply { setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4)); clipChildren = false; clipToPadding = false; addView(watch) },
+        col.addView(a.hbox(0).apply { setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4)); clipChildren = false; clipToPadding = false
+            addView(watch); addView(favBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }); addView(guideBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }) },
             lp(WRAP, WRAP).apply { topMargin = a.dp(14) })
         col.addView(empty, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
         addView(col, lp(a.dp(560), WRAP).apply { topMargin = a.dp(10) })
@@ -71,6 +74,9 @@ class HomePage(home: HomeScreen) : Page(home) {
         if (cont.isNotEmpty()) row("أكمل المشاهدة", cont.map { vodPick(it) })
         if (favs.isNotEmpty()) row("قنواتك المفضلة", favs.take(14).map { chanPick(it) })
         if (recent.isNotEmpty()) row(if (favs.isEmpty()) "شاهدتها مؤخراً" else "آخر القنوات", recent.take(14).map { chanPick(it) })
+        val favFilms = a.store.favItems("vod"); val favSeries = a.store.favItems("series")
+        if (favFilms.isNotEmpty()) row("أفلامك المفضلة", favFilms.take(14).map { favPick(it) })
+        if (favSeries.isNotEmpty()) row("مسلسلاتك المفضلة", favSeries.take(14).map { favPick(it) })
         picks += cont.map { vodPick(it) } + favs.map { chanPick(it) } + recent.map { chanPick(it) }
 
         val first = picks.firstOrNull()
@@ -115,6 +121,9 @@ class HomePage(home: HomeScreen) : Page(home) {
             it.logo, p)
     }
 
+    private fun favPick(it: Item) = Pick(it, if (it.kind == "vod") "من أفلامك المفضلة" else "من مسلسلاتك المفضلة",
+        listOf(it.year, iso(it.cat)).filter { s -> s.isNotEmpty() }.joinToString("  •  "), it.logo)
+
     private fun chanPick(it: Item): Pick {
         val t = System.currentTimeMillis() / 1000
         val now = a.epg[it.key]?.second?.firstOrNull { p -> p.start <= t && p.stop > t }
@@ -139,7 +148,8 @@ class HomePage(home: HomeScreen) : Page(home) {
         val it = p.item
         when (it.kind) {
             "live" -> { a.play(it); a.push(PlayerScreen(a, it, a.store.favs.mapNotNull { k -> a.liveIndex[k] })) }
-            "vod", "series" -> a.push(DetailScreen(a, it))
+            "vod" -> if (p.resumeMs > 0) a.resumeOrPlay(it) else a.push(DetailScreen(a, it))
+            "series" -> a.push(DetailScreen(a, it))
             else -> a.push(PlayerScreen(a, it, emptyList(), p.resumeMs))
         }
     }

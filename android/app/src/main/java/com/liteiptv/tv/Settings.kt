@@ -159,19 +159,13 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         val exp = i["exp"]?.toLongOrNull() ?: 0
         l.add(Row("الاشتراك الحالي", label(acc) + if (exp > 0) "  ·  ينتهي ${java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(exp * 1000))}" else "") {})
         if (!i["max"].isNullOrBlank()) l.add(Row("الأجهزة", "${i["active"] ?: "0"} من ${i["max"]} متصلة الحين") {})
-        for (o in st.accounts().filter { st.accountId(it) != st.accountId(acc) }) {
-            l.add(Row("بدّل إلى: ${label(o)}", "☰ إزالة") {
-                a.ask("◯", "تبدّل الاشتراك؟", "بنشغّل اشتراك «${label(o)}» بدل الحالي.",
-                    "بدّل" to { a.stop(); a.connect(o) }, "رجوع" to {})
-            })
-        }
-        l.add(Row("أضف اشتراك من الجوال", "رمز QR") { a.push(PhoneScreen(a)) })
-        l.add(Row("أضف اشتراك يدوياً", "") { a.push(LoginScreen(a)) })
+        l.add(Row("إدارة الاشتراكات", "${st.accounts().size.coerceAtLeast(1)}") { a.push(SubsScreen(a)) })
+        l.add(Row("أضف اشتراك", "رمز QR أو يدوياً") { a.push(LoginScreen(a)) })
         l.add(Row("تسجيل الخروج", "") {
             a.ask("⎋", "تسجّل خروج؟", "بنرجع لشاشة الدخول، واشتراكك يبقى محفوظ في «بدّل إلى».",
                 "سجّل خروج" to { a.logout() }, "رجوع" to {})
         })
-        return l to "يمكنك تغيير قائمة القنوات أو إضافة اشتراك آخر. ${if (st.accounts().size > 1) "زر القائمة ☰ يشيل الاشتراك من القائمة." else ""}"
+        return l to "يمكنك تغيير قائمة القنوات أو إضافة اشتراك آخر من «إدارة الاشتراكات»."
     }
 
     /** «سجل المشاكل»: each problem with its time; OK shows it with a QR code to send. */
@@ -190,7 +184,8 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         return l to if (h.isEmpty()) "ما فيه مشاكل محفوظة." else "يحفظ آخر 40 مشكلة: الإغلاق المفاجئ، التعليق، والقنوات والقوائم اللي ما اشتغلت. اضغط على أي وحدة وصوّر الرمز وأرسله."
     }
 
-    private fun label(o: JSONObject): String =
+    private fun label(o: JSONObject): String = subLabel(o)
+    private fun oldLabel(o: JSONObject): String =
         if (o.optString("mode") == "m3u") Regex("^https?://([^/?#:]+).*").replace(o.optString("m3u"), "$1")
         else "${o.optString("user")} @ ${Regex("^https?://").replace(o.optString("server"), "").substringBefore('/')}"
 
@@ -217,23 +212,104 @@ class SettingsPage(home: HomeScreen) : Page(home) {
 
     override fun onShow() { a.hideVideo(); home.backdrop(null); draw() }
 
-    override fun onKey(e: KeyEvent): Boolean {
-        // ☰ on a saved subscription forgets it
-        if (e.action == KeyEvent.ACTION_DOWN && (e.keyCode == KeyEvent.KEYCODE_MENU || e.keyCode == KeyEvent.KEYCODE_BOOKMARK) && section == 5) {
-            val f = a.focused() ?: return false
-            val i = rowsBox.indexOfChild(f)
-            val st = a.store
-            val others = st.accounts().filter { st.accountId(it) != st.accountId(st.account ?: JSONObject()) }
-            val k = i - (if (a.accountInfo["max"].isNullOrBlank()) 1 else 2)
-            if (k in others.indices) {
-                val o = others[k]
-                a.ask("◯", "تشيل الاشتراك؟", "«${label(o)}» ينشال من القائمة. تقدر تضيفه مرة ثانية.",
-                    "إزالة" to { st.forgetAccount(o); draw() }, "رجوع" to {})
-                return true
-            }
-        }
-        return false
+    override fun focusIn() { side.getChildAt(section)?.requestFocus() }
+}
+
+
+/** A subscription's name: the one given when adding it, else its user and server, or the M3U host. */
+fun subLabel(o: JSONObject): String = o.optString("name").ifEmpty {
+    if (o.optString("mode") == "m3u") Regex("^https?://([^/?#:]+).*").replace(o.optString("m3u"), "$1")
+    else "${o.optString("user")} @ ${Regex("^https?://").replace(o.optString("server"), "").substringBefore('/')}"
+}
+
+/**
+ * «إدارة الاشتراكات» (V3): your subscriptions on the start side (the one in use marked «نشط ✓»),
+ * «＋ إضافة اشتراك» under them; beside, a card for the one in focus: when it ends, when it was last
+ * updated, and what can be done with it.
+ */
+class SubsScreen(a: MainActivity) : Screen(a) {
+    private val list = a.vbox(6)
+    private val card = a.vbox(10).apply { panel(22); setPadding(a.dp(22), a.dp(20), a.dp(22), a.dp(18)) }
+    private var focusAt = 0
+
+    override val view: View = a.vbox(14).apply {
+        setPadding(a.dp(56), a.dp(36), a.dp(56), a.dp(30))
+        addView(a.text("إدارة الاشتراكات", 32f, C.TXT, Fonts.uiBold), lp(MATCH, WRAP))
+        val row = a.hbox(28).apply { gravity = Gravity.TOP }
+        row.addView(list, lp(a.dp(420), WRAP))
+        row.addView(card, lp(a.dp(400), WRAP))
+        addView(row, lp(MATCH, 0, 1f))
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
-    override fun focusIn() { side.getChildAt(section)?.requestFocus() }
+    private fun active(o: JSONObject) = a.store.accountId(o) == a.store.accountId(a.store.account ?: JSONObject())
+
+    private fun draw() {
+        list.removeAllViews()
+        val st = a.store
+        val subs = st.accounts().ifEmpty { listOfNotNull(st.account) }.sortedByDescending { active(it) }
+        subs.forEachIndexed { i, o ->
+            val on = active(o)
+            list.addView(a.hbox(10).apply {
+                isFocusable = true; isClickable = true
+                background = a.focusBg(13, rest = C.SURF2)
+                setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
+                addView(a.text(subLabel(o), 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
+                addView(a.text(if (on) "نشط  ✓" else "غير نشط", 14f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+                setOnFocusChangeListener { _, has -> if (has) { focusAt = i; showCard(o) } }
+                setOnClickListener { cardFirst() }
+            }, lp(MATCH, WRAP))
+        }
+        list.addView(a.hbox(10).apply {
+            isFocusable = true; isClickable = true
+            background = a.focusBg(13, rest = C.SURF2)
+            setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
+            addView(a.text("إضافة اشتراك", 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
+            addView(a.text("＋", 16f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+            setOnFocusChangeListener { _, has -> if (has) card.visibility = View.INVISIBLE }
+            setOnClickListener { a.push(LoginScreen(a)) }
+        }, lp(MATCH, WRAP))
+        list.post { list.getChildAt(focusAt.coerceIn(0, list.childCount - 1))?.requestFocus() }
+    }
+
+    private fun date(sec: Long) = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.forLanguageTag("ar-u-nu-latn")).format(java.util.Date(sec * 1000))
+        .let { iso(it) }
+
+    private fun showCard(o: JSONObject) {
+        card.visibility = View.VISIBLE
+        card.removeAllViews()
+        val on = active(o)
+        card.addView(a.text(subLabel(o), 22f, C.TXT, Fonts.uiBold))
+        val exp = (if (on) a.accountInfo["exp"] else o.optString("exp"))?.toLongOrNull() ?: 0
+        card.addView(a.text(if (exp > 0) "ينتهي في ${date(exp)}" else if (o.optString("mode") == "m3u") "رابط M3U" else "تاريخ الانتهاء غير معروف", 15f, C.MUTED))
+        val seen = if (on) Catalog.updatedAt(a) else o.optLong("seen").takeIf { it > 0 }
+        if (seen != null) card.addView(a.text("آخر تحديث ${dayWord(seen)}، ${hhmm(seen / 1000)}", 15f, C.MUTED))
+        if (on && !a.accountInfo["max"].isNullOrBlank()) card.addView(a.text("الأجهزة: ${a.accountInfo["active"] ?: "0"} من ${a.accountInfo["max"]}", 15f, C.MUTED))
+        val btns = a.hbox(10).apply { clipChildren = false; clipToPadding = false; setPadding(a.dp(4), a.dp(8), a.dp(4), a.dp(4)) }
+        if (!on) btns.addView(a.button("تفعيل", primary = true) {
+            a.ask("", "تبدّل الاشتراك؟", "بنشغّل «${subLabel(o)}» بدل الحالي.", "تفعيل" to { a.stop(); a.connect(o) }, "إلغاء" to {})
+        })
+        btns.addView(a.button("تعديل البيانات", primary = on) { a.push(LoginScreen(a, o, manual = true)) })
+        btns.addView(a.button("إزالة") {
+            if (on) a.ask("", "تزيل الاشتراك النشط؟", "بنرجع لشاشة الدخول، وتقدر تضيفه مرة ثانية.",
+                "إزالة" to { a.store.forgetAccount(o); a.logout() }, "إلغاء" to {})
+            else a.ask("", "تزيل «${subLabel(o)}»؟", "ينشال من القائمة، وتقدر تضيفه مرة ثانية.",
+                "إزالة" to { a.store.forgetAccount(o); focusAt = 0; draw() }, "إلغاء" to {})
+        })
+        card.addView(btns, lp(WRAP, WRAP))
+    }
+
+    private fun dayWord(ms: Long): String {
+        val d = (java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR) -
+            java.util.Calendar.getInstance().apply { timeInMillis = ms }.get(java.util.Calendar.DAY_OF_YEAR))
+        return when (d) { 0 -> "اليوم"; 1 -> "أمس"; else -> iso(java.text.SimpleDateFormat("d/M", java.util.Locale.US).format(java.util.Date(ms))) }
+    }
+
+    private fun cardFirst() {
+        fun first(v: View): View? = if (v.isFocusable && v.isShown) v
+            else (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { first(g.getChildAt(it)) } }
+        first(card)?.requestFocus()
+    }
+
+    override fun onShow() { a.hideVideo(); draw() }
 }

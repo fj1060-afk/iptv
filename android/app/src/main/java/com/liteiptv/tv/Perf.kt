@@ -37,6 +37,10 @@ object Perf {
         val heap = am.largeMemoryClass
         val cores = Runtime.getRuntime().availableProcessors()
         summary = String.format(java.util.Locale.US, "%.1f GB · %d cores · heap %d MB · Android %s", gb, cores, heap, Build.VERSION.RELEASE)
+        // Amazon's sticks: a slow CPU and GPU whatever their memory says; the 4K Max and the Cube are stronger
+        val model = Build.MODEL.orEmpty().uppercase()
+        val strongAmazon = listOf("AFTKA", "AFTKRT", "AFTKM", "AFTR", "AFTGAZL").any { model.startsWith(it) }
+        if (Build.MANUFACTURER.equals("Amazon", true) && model.startsWith("AFT") && !strongAmazon) { summary += " · Fire TV Stick"; return LIGHT }
         return when {
             am.isLowRamDevice || (gb > 0 && gb < 1.2) || cores <= 2 || (gb > 0 && heap < 192) || Build.VERSION.SDK_INT < 24 -> LIGHT
             gb >= 2.5 && cores >= 4 && heap >= 384 -> FULL
@@ -60,6 +64,8 @@ object Perf {
     val imageCacheMb: Int get() = when (tier) { LIGHT -> 16; MEDIUM -> 32; else -> 48 }
     val imageThreads: Int get() = if (tier == LIGHT) 2 else 4
     val guideThreads: Int get() = if (tier == LIGHT) 2 else 4
+    /** Sports channels whose schedules are fetched for «تابِع» and the home page. */
+    val sportsChannels: Int get() = if (tier == LIGHT) 160 else 400
     val playerBufferMb: Int get() = when (tier) { LIGHT -> 12; MEDIUM -> 24; else -> 32 }
     val playerBufferMs: Int get() = when (tier) { LIGHT -> 20_000; else -> 30_000 }
     val gridPool: Int get() = if (tier == LIGHT) 30 else 60

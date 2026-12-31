@@ -131,6 +131,10 @@ class Store(ctx: Context) {
     var scenes: Boolean
         get() = p.getBoolean("scenes", true)
         set(v) = p.edit().putBoolean("scenes", v).apply()
+    /** Channels in the subscription's order (false), or Arabic sports channels first (true). */
+    var sportsFirst: Boolean
+        get() = p.getBoolean("sports_first", false)
+        set(v) = p.edit().putBoolean("sports_first", v).apply()
     /** "ar" or "en": the interface language. */
     var lang: String
         get() = p.getString("lang", "ar") ?: "ar"

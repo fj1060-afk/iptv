@@ -197,6 +197,8 @@ object L {
         "حفر الباطن" to "Hafar Al-Batin", "الخرج" to "Al Kharj", "المجمعة" to "Majmaah", "الزلفي" to "Zulfi", "الدوادمي" to "Dawadmi",
         "وادي الدواسر" to "Wadi ad-Dawasir", "القريات" to "Qurayyat", "طريف" to "Turaif", "رفحاء" to "Rafha", "بيشة" to "Bisha", "رابغ" to "Rabigh",
         "القنفذة" to "Al Qunfudhah", "صبيا" to "Sabya", "شرورة" to "Sharurah", "العلا" to "AlUla", "الوجه" to "Al Wajh", "الأفلاج" to "Al-Aflaj",
+        "ترتيب القنوات" to "Channel order", "الرياضية العربية أولاً" to "Arabic sports first", "مثل الاشتراك" to "As in the subscription",
+        "الرياضية العربية أول: beIN ثم ثمانية ثم الباقي" to "Arabic sports first: beIN, then Thmanyah, then the rest", "القنوات بترتيب اشتراكك" to "Channels in your subscription's order",
         "بدون اسم" to "Untitled", "بدون تصنيف" to "Uncategorized", "هذا الرابط" to "this link",
     )
 

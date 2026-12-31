@@ -144,6 +144,12 @@ class SettingsPage(home: HomeScreen) : Page(home) {
             }
             2 -> listOf(
                 Row("نسبة الأبعاد", a.ASPECT_NAMES[st.aspect.coerceIn(0, 2)]) { a.setAspect((st.aspect + 1) % 3) },
+                Row("ترتيب القنوات", if (st.sportsFirst) "الرياضية العربية أولاً" else "مثل الاشتراك") {
+                    st.sportsFirst = !st.sportsFirst
+                    // the list is ordered when it is prepared: prepare it again
+                    a.sections.remove("live"); a.listGen["live"] = (a.listGen["live"] ?: 0) + 1
+                    a.toast(if (st.sportsFirst) "الرياضية العربية أول: beIN ثم ثمانية ثم الباقي" else "القنوات بترتيب اشتراكك")
+                },
                 Row("يفتح التطبيق على", if (st.startPage == "live") "مباشر" else "الرئيسية") { st.startPage = if (st.startPage == "live") "home" else "live" },
                 Row("مؤقت النوم", if (a.sleepAt > 0) "شغّال" else "مطفّى") { a.setSleep(if (a.sleepAt > 0) 0 else 60); a.toast(if (a.sleepAt > 0) "بنوقف التشغيل بعد 60 دقيقة" else "طفّينا مؤقت النوم") },
             ) to "القناة اللي تشغّلها تتذكر نسختها وأبعادها."

@@ -92,6 +92,8 @@ class MainActivity : Activity() {
         Fonts.load(this)
         store = Store(this)
         Images.assets = assets
+        val app = applicationContext
+        Guide.log = { Crash.event(app, "تشخيص تابِع", it) }
         L.en = store.lang == "en"
         Perf.init(this, store.perfChoice)
         Motion.chosen = store.reduceMotion
@@ -537,7 +539,8 @@ class MainActivity : Activity() {
         val (order, cmap) = Merge.categories(s.cats)
         for (it in merged) cmap[it.cat]?.let { c -> it.cat = c }
         merged.forEachIndexed { i, it -> if (it.num <= 0) it.num = i + 1 }
-        // Arabic sports first: beIN, then Thmanyah, then the others (channels and their categories)
+        // the subscription's own order; Arabic sports first only when chosen in the settings
+        if (!store.sportsFirst) return Section(order, merged)
         val items = Sports.sortItems(merged)
         return Section(Sports.sortCats(order, items), items)
     }

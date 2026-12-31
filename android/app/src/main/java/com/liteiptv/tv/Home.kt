@@ -145,7 +145,7 @@ class HomePage(home: HomeScreen) : Page(home) {
                     if (home.page === this) Guide.ensureSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(), { _, _ -> }) {
                         if (home.page === this && a.top === home && Today.bigMatches(Guide.games(live), a.store.followPicks).isNotEmpty()) refresh()
                     }
-                }, 2500)
+                }, if (Perf.tier == Perf.LIGHT) 10_000 else 4_000)        // once the screen has settled
             return
         }
         rows.addView(a.text("أهم مباريات اليوم", 19f, C.TXT, Fonts.uiBold), lp(MATCH, WRAP))

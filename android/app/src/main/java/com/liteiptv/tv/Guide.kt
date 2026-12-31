@@ -51,12 +51,31 @@ object Guide {
             onPart = { d, t -> partListeners.toList().forEach { it(d, t) } },
             onDone = {
                 running = false
+                runCatching { report(live) }
                 val l = doneListeners.toList(); partListeners.clear(); doneListeners.clear()
                 l.forEach { it() }
             })
     }
 
     val sportsRunning get() = running
+
+    /** Where the diagnostic report goes («سجل المشاكل»); set by the activity. */
+    @JvmStatic var log: ((String) -> Unit)? = null
+    @Volatile private var lastStats = ""
+
+    /**
+     * «تشخيص تابِع»: what the pass found, and a sample of the sports titles it could not read as a
+     * match, so a provider's own way of writing them can be learnt from a photo of the QR code.
+     */
+    private fun report(live: List<Item>) {
+        val gs = games(live)
+        val now = System.currentTimeMillis() / 1000
+        val missed = progs.values.asSequence().flatten().filter { it.stop > now && match(it.title) == null }
+            .map { it.title.take(70) }.distinct().filter { it.any { c -> c.isLetter() } }.take(14).toList()
+        log?.invoke("$lastStats\nمباريات تعرّفنا عليها: ${gs.size}  ·  بالدوريات: " +
+            gs.groupBy { it.league.key }.entries.joinToString(" ") { "${it.key}=${it.value.size}" } +
+            "\nعناوين ما تعرّفنا عليها كمباراة:\n" + missed.joinToString("\n"))
+    }
 
     // ------------------------------------------------------------------ sports channels, one by one
     /** Which channel each schedule belongs to. */
@@ -79,7 +98,7 @@ object Guide {
             for (v in it.variants.ifEmpty { listOf(it) }) if (v.epg.isNotEmpty() && seen.add(v.epg)) picks.add(Pick(rank, it.num, v.epg, v, it))
         }
         picks.sortWith(compareBy({ it.rank }, { it.num }))
-        val todo = picks.take(400)
+        val todo = picks.take(Perf.sportsChannels)
         val myGen = gen
         sportsMap = todo.associate { it.eid to it.chan }
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -99,14 +118,28 @@ object Guide {
             }
         }
         if (todo.isEmpty()) { main.post { loadedAt = System.currentTimeMillis(); onDone() }; return }
+        val stats = IntArray(4)            // answered, programmes, capped (≤ 4: the provider limits it), full day used
         for (pk in todo) pool.execute {
             if (myGen != gen) { if (done.incrementAndGet() == todo.size) pool.shutdown(); return@execute }
-            val l = runCatching { src.shortEpg(pk.stream, 48) }.getOrDefault(emptyList())
-                .map { p -> matchInDesc(p.title, p.desc)?.let { t -> Prog(t, "", p.start, p.stop) } ?: p }
+            var raw = runCatching { src.shortEpg(pk.stream, 48) }.getOrDefault(emptyList())
+            // many providers answer the short schedule with only what is on and next, whatever was
+            // asked: then the channel's whole day, so tonight's matches are not missed
+            if (raw.size <= 4) {
+                synchronized(stats) { stats[2]++ }
+                val nowS = System.currentTimeMillis() / 1000
+                val full = runCatching { src.schedule(pk.stream) }.getOrDefault(emptyList()).filter { it.stop > nowS }
+                if (full.size > raw.size) { raw = full; synchronized(stats) { stats[3]++ } }
+            }
+            synchronized(stats) { if (raw.isNotEmpty()) stats[0]++; stats[1] += raw.size }
+            val l = raw.map { p -> matchInDesc(p.title, p.desc)?.let { t -> Prog(t, "", p.start, p.stop) } ?: p }
             val n = done.incrementAndGet()
             synchronized(lock) { if (l.isNotEmpty()) part[pk.eid] = l }
             val now = System.currentTimeMillis()
-            if (n == todo.size) { flush(true); pool.shutdown() }
+            if (n == todo.size) {
+                lastStats = "قنوات رياضية: ${todo.size} (من ${picks.size})  ·  ردّت: ${stats[0]}  ·  برامج: ${stats[1]}" +
+                    "  ·  جدولها مختصر: ${stats[2]}  ·  أخذنا اليوم كامل: ${stats[3]}"
+                flush(true); pool.shutdown()
+            }
             else if (now - last > 1500) { last = now; flush(false) }
         }
     }

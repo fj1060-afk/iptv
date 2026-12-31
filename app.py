@@ -46,12 +46,14 @@ APP_NAME = "LiteIPTV"
 # "Glass" identity: the picture comes first, the UI is a quiet graphite layer over it.
 # White is the main action (dark text on it), one soft blue (HI) marks what is selected or verified,
 # red only means live. Radii are large and controls are pills.
-BG, SURF, SURF2, LINE = "#07090d", "#12141a", "#1c1f27", "#2b2f39"
-TXT, MUTED, DIM = "#f4f5f7", "#a9afba", "#8e94a1"
-ACC, ON_ACC, HI, BLUE, RED, GOLD = "#ffffff", "#0b0d12", "#8ad4ff", "#8ad4ff", "#ff5a5f", "#ffc14d"
+# V3 palette (design guide V3): near-black, graphite surfaces, white for the main action with dark
+# text on it, red only for live.
+BG, SURF, SURF2, LINE = "#09090b", "#16171c", "#22242c", "#34353f"
+TXT, MUTED, DIM = "#f5f5f7", "#c6c8d0", "#9a9ca6"
+ACC, ON_ACC, HI, BLUE, RED, GOLD = "#ffffff", "#09090b", "#8ad4ff", "#8ad4ff", "#ff545d", "#ffc14d"
 GREEN = "#34c38f"
 REDF = "#d92d3c"      # recording tag (white text, 4.8:1)
-FONT_UI, FONT_NUM = "Noto Sans Arabic", "Inter"
+FONT_UI, FONT_NUM = "IBM Plex Sans Arabic", "Inter"
 
 ALL, FAV, RECENT, CONTINUE = "الكل", "المفضلة", "آخر المشاهدات", "متابعة المشاهدة"
 
@@ -61,6 +63,11 @@ QMainWindow, #shell, #pages {{ background: {BG}; }}
 QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding: 4px 8px; border-radius: 8px; }}
 #nav {{ background: {BG}; }}
 #navpill {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 24px; }}
+QPushButton#sidebtn {{ background: transparent; border: 0; border-radius: 12px; padding: 9px 14px; text-align: right; font-weight: 600; }}
+QPushButton#sidebtn:hover {{ background: {SURF2}; }}
+QPushButton#sidebtn:checked {{ background: {ACC}; color: {ON_ACC}; }}
+#wordmark {{ font-family: '{FONT_NUM}'; font-size: 15pt; font-weight: 600; color: {TXT}; }}
+#navclock {{ font-family: '{FONT_NUM}'; font-size: 14pt; font-weight: 600; color: {TXT}; }}
 QToolButton#navbtn {{ border: none; border-radius: 19px; padding: 8px 20px; color: {TXT}; font-size: 10.5pt; font-weight: 500; }}
 QToolButton#navbtn:hover {{ background: {SURF2}; }}
 QToolButton#navbtn:checked {{ background: {ACC}; color: {ON_ACC}; font-weight: 700; }}
@@ -2877,19 +2884,27 @@ class AccountPage(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
+        # V3: the sections down the start side, the chosen one beside them
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        inner = QWidget()
-        inner.setObjectName("scrollinner")
-        scroll.setWidget(inner)
-        outer.addWidget(scroll)
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(30, 26, 30, 26)
-        lay.setSpacing(16)
-        lay.addWidget(label("الحساب والإعدادات", "h1"))
+        outer.setContentsMargins(30, 22, 30, 22)
+        outer.setSpacing(14)
+        outer.addWidget(label("الإعدادات", "h1"))
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        side = QFrame()
+        side.setObjectName("panel")
+        side.setFixedWidth(px(230))
+        self._side = QVBoxLayout(side)
+        self._side.setContentsMargins(10, 12, 10, 12)
+        self._side.setSpacing(4)
+        self._side_group = QButtonGroup(self)
+        self._stack = QStackedWidget()
+        body.addWidget(side)
+        body.addWidget(self._stack, 1)
+        outer.addLayout(body, 1)
+        lay_app = self._page("المظهر")
+        lay_play = self._page("التشغيل")
+        lay = self._page("الحساب")
 
         card = QFrame()
         card.setObjectName("card")
@@ -2939,12 +2954,20 @@ class AccountPage(QWidget):
         ac.addLayout(ar)
         lay.addWidget(self.acc_card)
 
+        lay = lay_play
         card2 = QFrame()
         card2.setObjectName("card")
         c2 = QVBoxLayout(card2)
         c2.setContentsMargins(24, 20, 24, 20)
         c2.setSpacing(12)
         c2.addWidget(label("التشغيل", "h2"))
+        card_app = QFrame()
+        card_app.setObjectName("card")
+        ca = QVBoxLayout(card_app)
+        ca.setContentsMargins(24, 20, 24, 20)
+        ca.setSpacing(12)
+        ca.addWidget(label("المظهر", "h2"))
+        lay_app.addWidget(card_app)
         r0 = QHBoxLayout()
         r0.addWidget(label("حجم الخط:"))
         self.fsize = QComboBox()
@@ -2955,7 +2978,7 @@ class AccountPage(QWidget):
         self.fsize.currentIndexChanged.connect(self._fsize)
         r0.addWidget(self.fsize)
         r0.addStretch(1)
-        c2.addLayout(r0)
+        ca.addLayout(r0)
         r = QHBoxLayout()
         r.addWidget(label("التخزين المؤقت (لو القنوات تقطّع كبّره):"))
         self.buffer = QComboBox()
@@ -3022,7 +3045,36 @@ class AccountPage(QWidget):
         grid.addStretch(1)
         c2.addLayout(grid)
         lay.addWidget(card2)
-        lay.addStretch(1)
+        for l in self._layouts:
+            l.addStretch(1)
+        self._side.addStretch(1)
+        self._side_group.buttons()[0].setChecked(True)
+        self._stack.setCurrentIndex(0)
+
+    def _page(self, name):
+        """A section: its button in the sidebar, its own scrolling page."""
+        if not hasattr(self, "_layouts"):
+            self._layouts = []
+        b = QPushButton(name)
+        b.setObjectName("sidebtn")
+        b.setCheckable(True)
+        b.setCursor(Qt.PointingHandCursor)
+        i = len(self._layouts)
+        b.clicked.connect(lambda: self._stack.setCurrentIndex(i))
+        self._side_group.addButton(b)
+        self._side.addWidget(b)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        inner.setObjectName("scrollinner")
+        scroll.setWidget(inner)
+        l = QVBoxLayout(inner)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(16)
+        self._stack.addWidget(scroll)
+        self._layouts.append(l)
+        return l
 
     def _fsize(self):
         self.win.settings["ui_scale"] = self.fsize.currentData()
@@ -3555,6 +3607,13 @@ class FollowPage(QWidget):
         sl = QVBoxLayout(side)
         sl.setContentsMargins(18, 20, 18, 18)
         sl.setSpacing(10)
+        # V3: today's leagues first; one picks its matches, «كل الدوريات» shows them all again
+        sl.addWidget(label("دوريات اليوم", "h2"))
+        self.league_box = QVBoxLayout()
+        self.league_box.setSpacing(4)
+        sl.addLayout(self.league_box)
+        self._only_league = None
+        sl.addSpacing(10)
         sl.addWidget(label("متابعاتك", "h2"))
         self.follow_box = QVBoxLayout()
         self.follow_box.setSpacing(4)
@@ -3688,6 +3747,39 @@ class FollowPage(QWidget):
         elif len(hits) > self.MAX_ROWS:
             self._later(lambda k=len(hits) - self.MAX_ROWS: label(f"وفيه {k} موعد ثاني أبعد. خصّص البحث أكثر لو تبيها.", "dim"))
 
+    def _fill_leagues(self, by):
+        """The sidebar's leagues: badge, name, how many matches; the one picked is marked."""
+        while self.league_box.count():
+            w = self.league_box.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if not by:
+            self.league_box.addWidget(label("تطلع هنا الدوريات اللي تنقل قنواتك مبارياتها اليوم.", "dim", wrap=True))
+            return
+        def btn(text, key, lg=None, count=0):
+            b = QPushButton(f"{text}   {count}" if count else text)
+            b.setObjectName("sidebtn")
+            b.setCheckable(True)
+            b.setChecked(self._only_league == key)
+            b.setCursor(Qt.PointingHandCursor)
+            if lg is not None:
+                badge = LeagueBadge(lg, 26)
+                pm = QPixmap(badge.size()); pm.fill(Qt.transparent)
+                badge.render(pm, QPoint(0, 0), renderFlags=QWidget.DrawChildren)
+                b.setIcon(QIcon(pm)); b.setIconSize(badge.size())
+            b.clicked.connect(lambda: self._pick_league(key))
+            self.league_box.addWidget(b)
+        btn("كل الدوريات", None, count=sum(len(v) for v in by.values()))
+        for key in sorted(by, key=lambda k: leagues.by_key(k).order):
+            btn(leagues.by_key(key).name, key, leagues.by_key(key), len(by[key]))
+
+    def _pick_league(self, key):
+        self._only_league = key
+        if self.query.text():
+            self.query.clear()                 # clearing shows the results again by itself
+        else:
+            self.show_results()
+
     def _day_head(self, text):
         def make():
             h = label(text, "dim")
@@ -3704,9 +3796,14 @@ class FollowPage(QWidget):
         by = {}
         for g in games:
             by.setdefault(g["league"].key, []).append(g)
+        self._fill_leagues(by)
         n = 0
         expanded = getattr(self, "_expanded", set())
+        if self._only_league in by:
+            expanded = expanded | {self._only_league}
         for key in sorted(by, key=lambda k: leagues.by_key(k).order):
+            if self._only_league in by and key != self._only_league:
+                continue
             lst = by[key]
             lg = leagues.by_key(key)
             self._later(lambda lg=lg, k=len(lst): LeagueHead(lg, k))
@@ -4381,31 +4478,40 @@ class MainWindow(QMainWindow):
         nl = QHBoxLayout(self.nav)
         nl.setContentsMargins(18, 12, 18, 0)
         nl.setSpacing(10)
+        # V3: the mark and the word on the start side, every section in the one pill, the clock at the end
         brand = QLabel()
-        brand.setPixmap(brand_pixmap(34))
+        brand.setPixmap(brand_pixmap(28))
         brand.setToolTip(APP_NAME)
         nl.addWidget(brand)
+        word = QLabel(APP_NAME)
+        word.setObjectName("wordmark")
+        nl.addWidget(word)
         nl.addStretch(1)
         pill = QFrame()
         pill.setObjectName("navpill")
         pl = QHBoxLayout(pill)
         pl.setContentsMargins(5, 5, 5, 5)
-        pl.setSpacing(4)
+        pl.setSpacing(2)
         self.nav_group = QButtonGroup(self)
         self.nav_btns = {}
         for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات"),
                               ("follow", "clock", "تابِع"), ("multi", "multi", "متعدد")):
             pl.addWidget(self._nav_btn(key, ic, text))
-        sep = QFrame()
-        sep.setFixedSize(1, 22)
-        sep.setStyleSheet(f"background:{LINE};")
-        pl.addWidget(sep)
-        self.btn_switch = self._nav_icon("search", "تبديل القناة والبحث (Ctrl+K)")
+        self.btn_switch = QToolButton()
+        self.btn_switch.setObjectName("navbtn")
+        self.btn_switch.setText("بحث")
+        self.btn_switch.setToolTip("تبديل القناة والبحث (Ctrl+K)")
+        self.btn_switch.setCursor(Qt.PointingHandCursor)
         self.btn_switch.clicked.connect(lambda: self.open_switcher())
         pl.addWidget(self.btn_switch)
+        pl.addWidget(self._nav_btn("account", "user", "الحساب"))
         nl.addWidget(pill)
         nl.addStretch(1)
-        nl.addWidget(self._nav_btn("account", "user", "الحساب", pill=False))
+        self.clock = QLabel()
+        self.clock.setObjectName("navclock")
+        nl.addWidget(self.clock)
+        self._clock_t = QTimer(self, interval=15000, timeout=lambda: self.clock.setText(time.strftime("%H:%M")))
+        self._clock_t.start(); self.clock.setText(time.strftime("%H:%M"))
         sl.addWidget(self.nav)
 
         self.pages = QStackedWidget()
@@ -5768,7 +5874,7 @@ class MainWindow(QMainWindow):
 
 
 def load_fonts():
-    """The identity's typefaces (Noto Sans Arabic for words, Inter for Latin and numbers, OFL) ship in fonts/."""
+    """The identity's typefaces (IBM Plex Sans Arabic for words, Inter for Latin and numbers, both OFL) ship in fonts/."""
     d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
     if os.path.isdir(d):
         for fn in sorted(os.listdir(d)):

@@ -118,7 +118,7 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
         addView(box, lp(MATCH, 0, 1f))
         addView(meta, lp(MATCH, WRAP))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     init {
@@ -232,7 +232,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
     // HorizontalScrollView mis-places its content right to left, so the row is laid out
     // left to right with the seasons reversed: season 1 still sits on the right
     private val seasonRow = a.hbox(8).apply {
-        layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = (if (L.en) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
     }
     private val seasonScroll = android.widget.HorizontalScrollView(a).apply {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -242,8 +242,8 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
 
     private fun buildSeasons(keys: List<String>) {
         seasonRow.removeAllViews()
-        seasonScroll.post { seasonScroll.scrollTo(seasonScroll.getChildAt(0).width, 0) }   // fullScroll would also move the focus
-        for (s in keys.reversed()) {
+        if (!L.en) seasonScroll.post { seasonScroll.scrollTo(seasonScroll.getChildAt(0).width, 0) }   // fullScroll would also move the focus
+        for (s in if (L.en) keys else keys.reversed()) {
             seasonRow.addView(a.text("الموسم $s", 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {
                 isFocusable = true; isClickable = true; tag = s
                 background = a.focusBg(20, rest = C.SURF2)
@@ -314,7 +314,7 @@ class DetailScreen(a: MainActivity, val item: Item) : Screen(a) {
             row.addView(epPanel, lp(a.dp(360), MATCH))
         } else row.addView(View(a), lp(a.dp(300), 1))       // the picture shows on the end side
         addView(row, flp(MATCH, MATCH))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     init {

@@ -172,7 +172,7 @@ class CrashScreen(a: MainActivity, private val report: String, private val fromL
         val ok = a.button(if (fromLog) "رجوع" else "تم، كمّل", primary = true) { if (!fromLog) Crash.clear(a); a.pop() }
         card.addView(ok, lp(WRAP, WRAP))
         addView(card, flp(a.dp(560), WRAP, Gravity.CENTER))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     override fun onShow() {

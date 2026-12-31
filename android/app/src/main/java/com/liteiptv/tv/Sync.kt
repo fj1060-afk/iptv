@@ -33,8 +33,8 @@ class SyncScreen(a: MainActivity, private val then: () -> Unit) : Screen(a) {
         gravity = Gravity.CENTER
         addView(a.hbox(10).apply {
             gravity = Gravity.CENTER
-            addView(android.widget.ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }, lp(a.dp(34), a.dp(34)))
-            addView(a.text("LiteIPTV", 20f, C.TXT, Fonts.numSemi))
+            addView(LogoMark(a), lp(a.dp(34), a.dp(34)))
+            addView(a.text("LiteIPTV", 20f, C.TXT, Fonts.numSemi).apply { fadeInAfterMark() })
         }, lp(WRAP, WRAP))
         addView(a.text("نجهّز مكتبتك", 30f, C.TXT, Fonts.uiBold).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(MATCH, WRAP).apply { topMargin = a.dp(18) })
         addView(a.text("نحمّل القوائم كاملة مرة وحدة. بعدها يفتح التطبيق على طول، والتحديثات تنزل لحالها في الخلفية.", 16f, C.MUTED, lines = 2).apply {
@@ -50,7 +50,7 @@ class SyncScreen(a: MainActivity, private val then: () -> Unit) : Screen(a) {
         addView(rows, lp(a.dp(360), WRAP).apply { topMargin = a.dp(10) })
         addView(err, lp(a.dp(620), WRAP))
         addView(buttons, lp(WRAP, WRAP))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private val tick = object : Runnable {

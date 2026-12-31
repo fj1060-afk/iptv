@@ -38,8 +38,9 @@ class LeagueBadge(ctx: android.content.Context) : View(ctx) {
             c.drawCircle(w / 2, h / 2, w * 0.26f, txt); txt.style = android.graphics.Paint.Style.FILL
             return
         }
-        txt.textSize = h * (if (lg.badge.length <= 3) 0.40f else if (lg.badge.length <= 5) 0.28f else 0.21f)
-        c.drawText(lg.badge, w / 2, h / 2 - (txt.descent() + txt.ascent()) / 2, txt)
+        val b = L.t(lg.badge)
+        txt.textSize = h * (if (b.length <= 3) 0.40f else if (b.length <= 5) 0.28f else 0.21f)
+        c.drawText(b, w / 2, h / 2 - (txt.descent() + txt.ascent()) / 2, txt)
     }
     private fun blend(c: Int, k: Float): Int {
         fun ch(x: Int) = (x + (255 - x) * k).toInt().coerceIn(0, 255)
@@ -75,7 +76,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
     private val btnSaved = pill("محفوظاتي") { show(Mode.SAVED) }
     private val btnSearch = pill("ابحث عن فريق") { show(Mode.SEARCH) }
     private val field = EditText(a).apply {
-        hint = "اكتب اسم فريقك"
+        hint = L.t("اكتب اسم فريقك")
         setHintTextColor(C.DIM); setTextColor(C.TXT); typeface = Fonts.ui; textSize = 17f
         isSingleLine = true
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -119,9 +120,9 @@ class FollowPage(home: HomeScreen) : Page(home) {
         val now = System.currentTimeMillis() / 1000
         val on = lst.count { it.start <= now }
         val count = if (lst.size == 1) "مباراة وحدة" else if (lst.size == 2) "مباراتان" else "${lst.size} ${if (lst.size <= 10) "مباريات" else "مباراة"}"
-        (v.getChildAt(2) as TextView).text = android.text.SpannableStringBuilder(count).apply {
+        (v.getChildAt(2) as TextView).text = android.text.SpannableStringBuilder(L.t(count)).apply {
             if (on > 0) {
-                append("   ·   "); val st = length; append("● مباشر")
+                append("   ·   "); val st = length; append(L.t("● مباشر"))
                 setSpan(android.text.style.ForegroundColorSpan(C.RED), st, length, 0)
             }
         }
@@ -223,7 +224,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
         col.addView(box, lp(MATCH, 0, 1f))
         addView(col, flp(MATCH, MATCH))
         addView(carrier, flp(a.dp(380), WRAP, Gravity.END or Gravity.CENTER_VERTICAL))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun dayName(ts: Long): String {
@@ -394,7 +395,7 @@ class Moment(private val a: MainActivity) : LinearLayout(a) {
         watch.setOnClickListener { val x = r; dismiss(); if (x != null) a.watchKey(x.key) }
         later.setOnClickListener { dismiss() }
         visibility = View.GONE
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     val open get() = visibility == View.VISIBLE

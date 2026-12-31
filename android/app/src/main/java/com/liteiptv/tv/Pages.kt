@@ -23,7 +23,7 @@ class SearchPage(home: HomeScreen) : Page(home) {
     private val fixBtn = a.button("تعديل البحث") { focusKeys() }
     /** What is typed; the on-screen keys write here (the device keyboard and voice can too). */
     private val field = EditText(a).apply {
-        hint = "ابحث عن قناة أو فيلم أو مسلسل"
+        hint = L.t("ابحث عن قناة أو فيلم أو مسلسل")
         setHintTextColor(C.DIM); setTextColor(C.TXT); typeface = Fonts.ui; textSize = 18f
         isSingleLine = true
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -34,7 +34,7 @@ class SearchPage(home: HomeScreen) : Page(home) {
         setPadding(a.dp(20), a.dp(12), a.dp(20), a.dp(12))
     }
     private val keys = a.vbox(8)
-    private var mode = "ar"
+    private var mode = if (L.en) "en" else "ar"
 
     private val rows = Rows<Item>({
         a.hbox(14).apply {
@@ -77,7 +77,7 @@ class SearchPage(home: HomeScreen) : Page(home) {
         right.addView(box, lp(MATCH, 0, 1f))
         body.addView(right, lp(0, MATCH, 1f))
         addView(body, lp(MATCH, 0, 1f))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     // ------------------------------------------------------------------ the keys
@@ -207,7 +207,7 @@ class AccountPage(home: HomeScreen) : Page(home) {
         box.panel(28)
         box.setPadding(a.dp(36), a.dp(22), a.dp(36), a.dp(22))
         addView(box, flp(a.dp(620), WRAP, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = a.dp(6) })
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
     private var first: View? = null
 

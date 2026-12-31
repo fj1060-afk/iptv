@@ -91,11 +91,12 @@ class MainActivity : Activity() {
         Crash.install(this)
         Fonts.load(this)
         store = Store(this)
+        L.en = store.lang == "en"
         Perf.init(this, store.perfChoice)
         Motion.chosen = store.reduceMotion
         root = FrameLayout(this).apply {
             setBackgroundColor(C.BG)
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutDirection = L.dir
         }
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
@@ -283,6 +284,8 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (e.action == KeyEvent.ACTION_DOWN) lastKeyAt = android.os.SystemClock.uptimeMillis()
+        if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0 && !Motion.reduced &&
+            (e.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || e.keyCode == KeyEvent.KEYCODE_ENTER)) pressed(focused())
         val t = top ?: return super.dispatchKeyEvent(e)
         if (moment.open) return moment.onKey(e) || super.dispatchKeyEvent(e)   // the card has the keys while it is up
         if (t.onKey(e)) return true
@@ -298,6 +301,15 @@ class MainActivity : Activity() {
             return true
         }
         return super.dispatchKeyEvent(e)
+    }
+
+    /** V3: a pressed button shrinks 2 % for 90 ms and comes back. */
+    private fun pressed(v: View?) {
+        if (v == null || v.width == 0) return
+        val sx = v.scaleX; val sy = v.scaleY
+        v.animate().scaleX(sx * 0.98f).scaleY(sy * 0.98f).setDuration(90).withEndAction {
+            v.animate().scaleX(sx).scaleY(sy).setDuration(90).start()
+        }.start()
     }
 
     @Deprecated("Back is handled in dispatchKeyEvent")
@@ -477,11 +489,19 @@ class MainActivity : Activity() {
     private var refreshJob: kotlinx.coroutines.Job? = null
 
     /** Every 30 minutes, each list older than [Catalog.FRESH_MS] is downloaded again behind the app. */
+    /** Wakes a running refresh to look at the lists now instead of at its next half hour. */
+    private val nudge = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private var refreshFor: Source? = null
+
     fun startRefresh() {
-        refreshJob?.cancel()
         val src = source ?: return
+        // one refresh at a time: cancelling one mid-download left its list saved but never loaded;
+        // asking again only makes the running one look now
+        if (refreshJob?.isActive == true && refreshFor === src) { nudge.trySend(Unit); return }
+        refreshJob?.cancel()
+        refreshFor = src
         refreshJob = scope.launch {
-            delay(20_000)                                    // after the first screen has settled
+            kotlinx.coroutines.withTimeoutOrNull(20_000) { nudge.receive() }    // after the first screen has settled
             while (src === source) {
                 val acct = acctKey()
                 for (kind in kinds()) {
@@ -506,7 +526,7 @@ class MainActivity : Activity() {
                         stack.filterIsInstance<HomeScreen>().forEach { it.dropStale() }
                     }
                 }
-                delay(30 * 60_000L)
+                kotlinx.coroutines.withTimeoutOrNull(30 * 60_000L) { nudge.receive() }
             }
         }
     }
@@ -719,7 +739,8 @@ class Rows<T>(private val make: (ViewGroup) -> View, private val bind: (View, T,
 class SplashScreen(a: MainActivity) : Screen(a) {
     override val view: View = a.vbox(18).apply {
         gravity = Gravity.CENTER
-        addView(android.widget.ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }, lp(a.dp(72), a.dp(72)))
-        addView(a.text("جاري الاتصال بالمزوّد…", 18f, C.MUTED).apply { gravity = Gravity.CENTER })
+        addView(LogoMark(a), lp(a.dp(72), a.dp(72)))
+        addView(a.text("LiteIPTV", 26f, C.TXT, Fonts.numSemi).apply { gravity = Gravity.CENTER; fadeInAfterMark() })
+        addView(a.text("جاري الاتصال بالمزوّد…", 17f, C.MUTED).apply { gravity = Gravity.CENTER; fadeInAfterMark() })
     }
 }

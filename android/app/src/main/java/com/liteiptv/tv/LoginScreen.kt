@@ -35,7 +35,7 @@ class LoginScreen(a: MainActivity, private val prev: JSONObject? = null, error: 
         setBackgroundColor(0)
         // top: the wordmark on the start side, where you are on the end side
         val top = a.hbox(10).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.addView(android.widget.ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }, lp(a.dp(28), a.dp(28)))
+        top.addView(LogoMark(a), lp(a.dp(28), a.dp(28)))
         top.addView(a.text("LiteIPTV", 19f, C.TXT, Fonts.numSemi))
         top.addView(android.widget.Space(a), lp(0, 1, 1f))
         top.addView(a.text("إضافة اشتراك", 15f, C.MUTED))
@@ -67,7 +67,7 @@ class LoginScreen(a: MainActivity, private val prev: JSONObject? = null, error: 
         }, lp(WRAP, WRAP).apply { topMargin = a.dp(6) })
         formStage.addView(form, flp(a.dp(560), WRAP, Gravity.CENTER))
         addView(formStage, flp(MATCH, MATCH))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     init {
@@ -89,7 +89,7 @@ class LoginScreen(a: MainActivity, private val prev: JSONObject? = null, error: 
     private fun field(label: String, hint: String, type: Int, rtl: Boolean = false): Pair<LinearLayout, EditText> {
         val lab = a.text(label, 15f, C.TXT, Fonts.uiSemi)
         val e = EditText(a).apply {
-            this.hint = hint
+            this.hint = L.t(hint)
             setHintTextColor(C.DIM); setTextColor(C.MUTED)
             textSize = 15f
             inputType = type

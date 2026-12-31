@@ -91,7 +91,7 @@ fun focusText(normal: Int = C.TXT, focused: Int = C.ON_ACC) = ColorStateList(
 fun Context.text(
     s: CharSequence = "", size: Float = 16f, color: Int = C.TXT, font: Typeface = Fonts.ui,
     lines: Int = 1, focusAware: Boolean = false, focusedColor: Int = C.ON_ACC
-): TextView = TextView(this).apply {
+): TextView = TrText(this).apply {
     text = s
     typeface = font
     setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
@@ -267,7 +267,7 @@ class TvList(ctx: android.content.Context) : androidx.recyclerview.widget.Recycl
         if (pos == NO_POSITION || n == 0) return focused
         val span = (lm as? androidx.recyclerview.widget.GridLayoutManager)?.spanCount ?: 1
         val forward = if (vertical) direction == View.FOCUS_DOWN
-            else (direction == View.FOCUS_LEFT) == (layoutDirection == View.LAYOUT_DIRECTION_RTL)
+            else (direction == View.FOCUS_LEFT) == (layoutDirection == L.dir)
         val target = (pos + (if (vertical) span else 1) * (if (forward) 1 else -1)).coerceIn(0, n - 1)
         if (target == pos) return focused
         val step = if (vertical) item.height else item.width
@@ -276,4 +276,49 @@ class TvList(ctx: android.content.Context) : androidx.recyclerview.widget.Recycl
         else scrollBy(if (direction == View.FOCUS_RIGHT) step else -step, 0)
         return lm.findViewByPosition(target) ?: focused
     }
+}
+
+
+/**
+ * The LiteIPTV mark (three rising bars on a white tile), drawn so it can appear the V3 way: the
+ * bars one after another in 480 ms. With reduced motion it is simply there.
+ */
+class LogoMark(ctx: android.content.Context, animate: Boolean = true) : View(ctx) {
+    private val tile = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF5F5F7.toInt() }
+    private val bar = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = C.BG }
+    private val grow = floatArrayOf(1f, 1f, 1f)
+
+    init {
+        if (animate && !Motion.reduced) {
+            for (i in 0..2) {
+                grow[i] = 0f
+                android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 200; startDelay = i * 140L
+                    interpolator = android.view.animation.DecelerateInterpolator()
+                    addUpdateListener { v -> grow[i] = v.animatedValue as Float; invalidate() }
+                    start()
+                }
+            }
+        }
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        c.drawRoundRect(0f, 0f, w, h, w * 0.22f, w * 0.22f, tile)
+        val bw = w * 0.14f; val gap = w * 0.07f; val base = h * 0.76f
+        val heights = floatArrayOf(0.22f, 0.36f, 0.52f)
+        val x0 = (w - (3 * bw + 2 * gap)) / 2
+        for (i in 0..2) {
+            val bh = h * heights[i] * grow[i]
+            val x = x0 + i * (bw + gap)
+            c.drawRoundRect(x, base - bh, x + bw, base, bw / 2, bw / 2, bar)
+        }
+    }
+}
+
+/** The name after the mark: fades in over 240 ms once the bars are up. */
+fun View.fadeInAfterMark() {
+    if (Motion.reduced) return
+    alpha = 0f
+    animate().alpha(1f).setStartDelay(480).setDuration(240).start()
 }

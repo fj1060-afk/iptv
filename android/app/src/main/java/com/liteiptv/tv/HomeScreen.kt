@@ -47,7 +47,16 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     private var backFront = backA
     private var backUrl: String? = null
 
+    /** V3: the picture behind changes once the focus has rested 350 ms, so passing tiles do not flicker it. */
     fun backdrop(url: String?) {
+        pendingBack = url
+        a.ui.removeCallbacks(backRun)
+        if (url.isNullOrBlank()) backRun.run() else a.ui.postDelayed(backRun, 350)
+    }
+    private var pendingBack: String? = null
+    private val backRun = Runnable { backdropNow(pendingBack) }
+
+    private fun backdropNow(url: String?) {
         if (url == backUrl) return
         backUrl = url
         val px = Perf.backdropPx(a)
@@ -58,7 +67,7 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             if (bmp == null) { fadeOut(backFront); return@get }
             next.animate().cancel()
             next.setImageBitmap(bmp); next.visibility = View.VISIBLE; shade.visibility = View.VISIBLE
-            next.animate().alpha(1f).setDuration(400).start()
+            next.animate().alpha(1f).setDuration(250).start()
             fadeOut(backFront.takeIf { it !== next } ?: return@get)
             backFront = next
         }
@@ -90,15 +99,17 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     override val view: View = FrameLayout(a).apply {
         addView(backA, flp(MATCH, MATCH)); addView(backB, flp(MATCH, MATCH)); addView(shade, flp(MATCH, MATCH))
         addView(buildFrame(), flp(MATCH, MATCH))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun buildFrame(): View = a.vbox().apply {
         val nav = FrameLayout(a)
         // V3: the wordmark on the start side, the clock on the end side, the tabs in the middle
         val brand = a.hbox(8).apply {
-            addView(a.text("LiteIPTV", 19f, C.TXT, Fonts.numSemi))
-            addView(ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }, lp(a.dp(24), a.dp(24)))
+            // the mark stays on the outer side of the word in both languages
+            val word = a.text("LiteIPTV", 19f, C.TXT, Fonts.numSemi)
+            val mark = ImageView(a).apply { setImageResource(R.mipmap.ic_launcher) }
+            if (L.en) { addView(mark, lp(a.dp(24), a.dp(24))); addView(word) } else { addView(word); addView(mark, lp(a.dp(24), a.dp(24))) }
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
         nav.addView(brand, flp(WRAP, WRAP, Gravity.START or Gravity.CENTER_VERTICAL))
@@ -323,7 +334,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         info.addView(pKicker); info.addView(pTitle, lp(MATCH, WRAP)); info.addView(pTime)
         addView(info, flp(a.dp(420), WRAP, Gravity.END or Gravity.BOTTOM).apply { bottomMargin = a.dp(6) })
         addView(numEntry, flp(WRAP, WRAP, Gravity.TOP or Gravity.END).apply { setMargins(a.dp(20), a.dp(16), a.dp(20), 0) })
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     init { load() }

@@ -54,7 +54,7 @@ class Carousel(private val a: MainActivity) : FrameLayout(a) {
         }, lp(MATCH, WRAP).apply { topMargin = a.dp(6) })
         addView(col, flp(MATCH, WRAP, Gravity.BOTTOM).apply { bottomMargin = a.dp(26) })
         visibility = View.GONE
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     val open get() = visibility == View.VISIBLE

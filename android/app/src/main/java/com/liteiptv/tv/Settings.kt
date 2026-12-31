@@ -30,7 +30,7 @@ class DialogScreen(a: MainActivity, icon: String, title: String, body: String,
         for ((i, x) in actions.withIndex()) row.addView(a.button(x.first, primary = i == 0) { a.pop(); x.second() })
         card.addView(row, lp(WRAP, WRAP).apply { topMargin = a.dp(8) })
         addView(card, flp(a.dp(440), WRAP, Gravity.CENTER))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     override fun onShow() { row.post { row.getChildAt(0)?.requestFocus() } }
@@ -86,7 +86,7 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         content.addView(note, lp(MATCH, WRAP))
         row.addView(content, lp(0, MATCH, 1f))
         addView(row, lp(MATCH, 0, 1f))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private val redraw = Runnable { draw() }
@@ -119,7 +119,11 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                 Row("تقليل الحركة", if (Motion.reduced) (if (Motion.chosen) "مفعّل" else "مفعّل (وضع خفيف)") else "مطفّى") {
                     st.reduceMotion = !st.reduceMotion; Motion.chosen = st.reduceMotion
                 },
-                Row("اللغة", "العربية") { a.toast("الواجهة بالعربي") },
+                Row("اللغة", if (L.en) "English" else "العربية") {
+                    // the whole interface is built again in the other language (and direction)
+                    st.lang = if (L.en) "ar" else "en"
+                    a.recreate()
+                },
             ) to "جهازك: ${Perf.summary.ifEmpty { "—" }} (التلقائي: ${Perf.names[Perf.detected]}). الوضع الخفيف يطفي المعاينة خلف القائمة والصور الكبيرة والحركة، للأجهزة الضعيفة."
             1 -> listOf(
                 Row("نسبة الأبعاد", a.ASPECT_NAMES[st.aspect.coerceIn(0, 2)]) { a.setAspect((st.aspect + 1) % 3) },
@@ -239,7 +243,7 @@ class SubsScreen(a: MainActivity) : Screen(a) {
         row.addView(list, lp(a.dp(420), WRAP))
         row.addView(card, lp(a.dp(400), WRAP))
         addView(row, lp(MATCH, 0, 1f))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun active(o: JSONObject) = a.store.accountId(o) == a.store.accountId(a.store.account ?: JSONObject())
@@ -272,7 +276,7 @@ class SubsScreen(a: MainActivity) : Screen(a) {
         list.post { list.getChildAt(focusAt.coerceIn(0, list.childCount - 1))?.requestFocus() }
     }
 
-    private fun date(sec: Long) = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.forLanguageTag("ar-u-nu-latn")).format(java.util.Date(sec * 1000))
+    private fun date(sec: Long) = java.text.SimpleDateFormat("d MMMM yyyy", (if (L.en) java.util.Locale.US else java.util.Locale.forLanguageTag("ar-u-nu-latn"))).format(java.util.Date(sec * 1000))
         .let { iso(it) }
 
     private fun showCard(o: JSONObject) {

@@ -138,7 +138,7 @@ class GuidePage(home: HomeScreen) : Page(home) {
         box.addView(msg, flp(MATCH, WRAP, Gravity.CENTER))
         addView(box, lp(MATCH, 0, 1f))
         addView(line, lp(MATCH, WRAP))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun buildTimes() {

@@ -87,7 +87,7 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         addView(seekText, flp(WRAP, WRAP, Gravity.CENTER))
         addView(carousel, flp(MATCH, MATCH))
         addView(menu, flp(MATCH, MATCH))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun ctl(label: String, run: () -> Unit) = a.text(label, 16f, C.TXT, Fonts.uiSemi, focusAware = true).apply {

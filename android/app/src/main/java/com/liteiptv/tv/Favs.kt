@@ -79,7 +79,7 @@ class FavPage(home: HomeScreen) : Page(home) {
         addView(note, lp(MATCH, WRAP))
         actions.addView(removeBtn); actions.addView(orderBtn)
         addView(actions, lp(WRAP, WRAP))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun noteFor(it: Item): String =
@@ -154,8 +154,9 @@ class FavPage(home: HomeScreen) : Page(home) {
 
     override fun onKey(e: KeyEvent): Boolean {
         if (!moving || e.action != KeyEvent.ACTION_DOWN) return false
-        // RTL: right is towards the start, so earlier in the order
-        val d = when (e.keyCode) { KeyEvent.KEYCODE_DPAD_RIGHT -> -1; KeyEvent.KEYCODE_DPAD_LEFT -> 1
+        // towards the start is earlier in the order: right in Arabic, left in English
+        val back = if (L.en) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        val d = when (e.keyCode) { back -> -1; KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> 1
             KeyEvent.KEYCODE_DPAD_UP -> -4; KeyEvent.KEYCODE_DPAD_DOWN -> 4; else -> return false }
         val sel = items.getOrNull(picked) ?: return true
         // one place at a time (up/down = a whole row), each saved

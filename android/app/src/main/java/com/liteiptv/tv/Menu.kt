@@ -41,7 +41,7 @@ class PlayerMenu(private val a: MainActivity, private val host: PlayerScreen) : 
         }
         addView(pane, flp(a.dp(360), WRAP, Gravity.START or Gravity.TOP).apply { setMargins(a.dp(40), a.dp(48), a.dp(40), a.dp(40)) })
         visibility = View.GONE
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     val open get() = visibility == View.VISIBLE
@@ -326,7 +326,7 @@ class ScheduleScreen(a: MainActivity, private val item: Item) : Screen(a) {
             addView(box, lp(MATCH, 0, 1f))
         }
         addView(pane, flp(a.dp(760), MATCH, Gravity.CENTER_HORIZONTAL).apply { setMargins(0, a.dp(28), 0, a.dp(28)) })
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     private fun day(ts: Long): String {

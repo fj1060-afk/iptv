@@ -119,6 +119,10 @@ class Store(ctx: Context) {
         set(v) = putList("follows", v.take(30))
 
     // ------------------------------------------------------------------ settings (V3)
+    /** "ar" or "en": the interface language. */
+    var lang: String
+        get() = p.getString("lang", "ar") ?: "ar"
+        set(v) = p.edit().putString("lang", v).apply()
     /** -1 automatic, else Perf.LIGHT/MEDIUM/FULL. */
     var perfChoice: Int
         get() = p.getInt("perf", -1)

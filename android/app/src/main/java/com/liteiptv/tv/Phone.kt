@@ -321,7 +321,7 @@ class PhoneScreen(a: MainActivity) : Screen(a) {
     private val card = QrCard(a)
     override val view: View = FrameLayout(a).apply {
         addView(card, flp(a.dp(380), WRAP, Gravity.CENTER))
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     override fun onShow() { a.hideVideo(); card.start() }

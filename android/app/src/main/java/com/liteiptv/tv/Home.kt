@@ -43,7 +43,7 @@ class HomePage(home: HomeScreen) : Page(home) {
             addView(a.vbox(0).apply { gravity = Gravity.BOTTOM; addView(rows, lp(MATCH, WRAP)) }, FrameLayout.LayoutParams(MATCH, WRAP))
         }
         addView(sc, lp(MATCH, 0, 1f).apply { topMargin = a.dp(10) })
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        layoutDirection = L.dir
     }
 
     override fun onShow() {
@@ -158,10 +158,10 @@ class HomePage(home: HomeScreen) : Page(home) {
     private fun row(label: String, picks: List<Pick>) {
         rows.addView(a.text(label, 19f, C.TXT, Fonts.uiBold), lp(MATCH, WRAP))
         val strip = a.hbox(14).apply {
-            layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = Gravity.END
+            layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = if (L.en) Gravity.START else Gravity.END
             setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(10)); clipChildren = false; clipToPadding = false
         }
-        for (p in picks.asReversed()) strip.addView(tile(p), lp(a.dp(168), a.dp(94)))
+        for (p in if (L.en) picks else picks.asReversed()) strip.addView(tile(p), lp(a.dp(168), a.dp(94)))
         val scroll = HorizontalScrollView(a).apply {
             isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; clipToPadding = false
             layoutDirection = View.LAYOUT_DIRECTION_LTR; isFillViewport = true

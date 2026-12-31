@@ -133,9 +133,13 @@ class BigTest {
         a.filesDir.listFiles()!!.filter { it.name.startsWith("catalog-") }.forEach { it.setLastModified(System.currentTimeMillis() - 13 * 3600_000L) }
         (a.top as HomeScreen).show("live", focus = true); pump(500)
         worst = 0; blocked = 0
+        println("BIG ages before: " + listOf("live", "vod", "series").map { k -> k to (Catalog.age(a, a.acctKey(), k)?.div(3600_000)) })
         a.startRefresh()
+        pump(3000)
+        println("BIG ages 3s after start: " + listOf("live", "vod", "series").map { k -> k to (Catalog.age(a, a.acctKey(), k)?.div(3600_000)) })
         val tr = waitFor(300_000) { (a.listGen["series"] ?: 0) >= 1 }
         report("refresh behind the app (done after $tr ms, gens ${a.listGen})")
+        Crash.history(a).take(4).forEach { println("BIG log: " + it.take(500).replace("\n", " | ")) }
         assertTrue("refreshed", a.listGen["live"] == 1 && a.listGen["vod"] == 1)
         fun kept(): Long { repeat(3) { System.gc(); Thread.sleep(200) }; return Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } shr 20 }
         println("BIG kept after refresh (after GC): ${kept()} MB")

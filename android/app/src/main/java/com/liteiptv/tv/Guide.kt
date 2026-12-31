@@ -32,7 +32,31 @@ object Guide {
     /** Bumped when the account changes: schedules still arriving for the old one are dropped. */
     @Volatile private var gen = 0
 
-    fun clear() { gen++; progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap() }
+    fun clear() { gen++; progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap()
+        running = false; partListeners.clear(); doneListeners.clear() }
+
+    // one sports pass at a time, shared by whoever asks (the home page, «تابِع»)
+    private var running = false
+    private val partListeners = ArrayList<(Int, Int) -> Unit>()
+    private val doneListeners = ArrayList<() -> Unit>()
+
+    /** The sports pass if it has not run in the last hour; callers asking while it runs share it. Main thread. */
+    fun ensureSports(src: Source, live: List<Item>, favs: Set<String>, recent: Set<String>,
+                     onPart: (Int, Int) -> Unit, onDone: () -> Unit) {
+        if (!running && loadedAt > 0 && System.currentTimeMillis() - loadedAt < 3600_000L) { onDone(); return }
+        partListeners.add(onPart); doneListeners.add(onDone)
+        if (running) return
+        running = true
+        loadSports(src, live, favs, recent,
+            onPart = { d, t -> partListeners.toList().forEach { it(d, t) } },
+            onDone = {
+                running = false
+                val l = doneListeners.toList(); partListeners.clear(); doneListeners.clear()
+                l.forEach { it() }
+            })
+    }
+
+    val sportsRunning get() = running
 
     // ------------------------------------------------------------------ sports channels, one by one
     /** Which channel each schedule belongs to. */

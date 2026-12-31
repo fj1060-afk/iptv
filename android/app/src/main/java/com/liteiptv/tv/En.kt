@@ -174,12 +174,30 @@ object L {
         "منتخبات وبطولات دولية" to "International", "مباريات أخرى" to "Other matches",
         "روشن" to "ROSHN", "كأس" to "CUP", "أبطال" to "UCL", "آسيا" to "AFC", "قطر" to "QSL", "الإمارات" to "UAE", "مصر" to "EGY", "دولي" to "INTL",
         "تابِع   /   دوريات اليوم" to "Follow   /   Today's leagues",
+        // today on the home page
+        "صباح الخير" to "Good morning", "مساء الخير" to "Good evening", "أهم مباريات اليوم" to "Today's big matches", "ذكّرني" to "Remind me",
+        "● مباشر الحين" to "● Live now", "الفجر" to "Fajr", "الشروق" to "Sunrise", "الظهر" to "Dhuhr", "العصر" to "Asr", "المغرب" to "Maghrib", "العشاء" to "Isha",
+        "الرياض" to "Riyadh", "جدة" to "Jeddah", "مكة المكرمة" to "Makkah", "المدينة المنورة" to "Madinah", "الدمام" to "Dammam", "الخبر" to "Khobar",
+        "الطائف" to "Taif", "أبها" to "Abha", "تبوك" to "Tabuk", "بريدة" to "Buraidah", "حائل" to "Hail", "جازان" to "Jazan", "نجران" to "Najran",
+        "الأحساء" to "Al-Ahsa", "سكاكا" to "Sakaka", "ينبع" to "Yanbu", "الباحة" to "Al Baha", "عرعر" to "Arar", "الكويت" to "Kuwait City", "الدوحة" to "Doha",
+        "دبي" to "Dubai", "أبوظبي" to "Abu Dhabi", "المنامة" to "Manama", "مسقط" to "Muscat", "القاهرة" to "Cairo",
+        "نافورة الملك فهد" to "King Fahd's Fountain", "المسجد الحرام" to "The Grand Mosque", "المسجد النبوي" to "The Prophet's Mosque",
+        "برج المملكة" to "Kingdom Centre", "جدة التاريخية" to "Historic Jeddah", "رواشين البلد" to "Al-Balad's rawasheen", "العُلا" to "AlUla",
+        "قصر الفريد في الحِجر" to "Qasr al-Farid, Hegra", "عسير" to "Asir", "قرية رجال ألمع" to "Rijal Almaa village", "البحر الأحمر" to "The Red Sea",
+        "الشعاب المرجانية" to "Coral reefs", "الرئيسية" to "Home", "مدينة مواقيت الصلاة" to "Prayer times city", "البطولات اللي تتابعها" to "Competitions you follow",
+        "صور معالم المملكة" to "Scenes of the Kingdom", "OK يختار أو يشيل. رجوع يحفظ." to "OK picks or unpicks. Back saves.", "اختر وحدة." to "Pick one.",
+        "مواقيت الصلاة بتقويم أم القرى، تنحسب في الجهاز بدون إنترنت. «أهم مباريات اليوم» في الرئيسية تعرض البطولات اللي تختارها، السعودية أول." to
+            "Prayer times follow the Umm al-Qura calendar, worked out on the device without internet. “Today's big matches” on the home page shows the competitions you pick, Saudi first.",
+        "السعودية: دوري روشن وكأس الملك" to "Saudi Arabia: Roshn League and King's Cup", "البطولات الأوروبية: الأبطال والدوري الأوروبي" to "European cups: Champions and Europa League",
+        "إنجلترا" to "England", "إسبانيا" to "Spain", "إيطاليا" to "Italy", "ألمانيا" to "Germany", "فرنسا" to "France",
+        "المنتخبات والبطولات الدولية" to "National teams and international", "آسيا: دوري أبطال آسيا" to "Asia: AFC Champions League", "قطر" to "Qatar",
+        "الإمارات" to "UAE", "مصر" to "Egypt",
         "بدون اسم" to "Untitled", "بدون تصنيف" to "Uncategorized", "هذا الرابط" to "this link",
     )
 
     /** Phrases with a name or number in them: the Arabic shape, its English, $1… carried over. */
     private val patterns: List<Pair<Regex, String>> = listOf(
-        "(.+) قنوات متاحة" to "$1 channels", "(\\d+) مباريات" to "$1 matches", "(\\d+) مباراة" to "$1 matches",
+        "(.+) قنوات متاحة" to "$1 channels", "مواقيت الصلاة  ·  (.+)" to "Prayer times  ·  $1", "يبدأ (\\d\\d:\\d\\d)" to "Starts $1", "(\\d+) قنوات" to "$1 channels", "(\\d+) من (\\d+)" to "$1 of $2", "(\\d+) مباريات" to "$1 matches", "(\\d+) مباراة" to "$1 matches",
         "الموسم (.+)" to "Season $1", "الحلقة (.+)" to "Episode $1", "الحلقة التالية: (.+)" to "Next episode: $1",
         "وقفت عند (.+)" to "Stopped at $1", "أكمل من (.+)" to "Resume from $1", "بطولة: (.+)" to "Starring: $1",
         "الحين: (.+)" to "Now: $1", "بعدها (\\S+)  (.+)" to "Next $1  $2", "إعادة   /   (.+)" to "Catch-up   /   $1",
@@ -209,6 +227,8 @@ object L {
         "السيرفر رفض التشغيل \\((.+)\\)\\..*" to "The server refused playback ($1). The subscription may have reached its device limit",
         "ما اشتغل البث \\((.+)\\)" to "The stream didn't play ($1)", "LiteIPTV (.+)  ·  يشغّل اشتراكك فقط، ما فيه محتوى من عندنا" to "LiteIPTV $1  ·  plays your subscription only; no content of ours",
         "جهازك: (.+) \\(التلقائي: (.+)\\)\\. .+" to "Your device: $1 (automatic: $2). Light mode turns off the preview behind the list, large pictures and motion, for weak devices.",
+        // the most general last, so the phrases above win
+        "(\\S+) الآن" to "$1 now", "(\\S+) بعد (.+)" to "$1 in $2",
     ).map { (a, b) -> Regex(a) to b }
 }
 

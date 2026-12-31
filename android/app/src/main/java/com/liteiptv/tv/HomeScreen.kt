@@ -59,8 +59,9 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     private fun backdropNow(url: String?) {
         if (url == backUrl) return
         backUrl = url
-        val px = Perf.backdropPx(a)
-        if (url.isNullOrBlank() || px == 0) { fadeOut(backFront); return }   // light devices: no full-screen pictures
+        val shipped = url?.startsWith("asset://") == true
+        val px = if (shipped) a.dp(960) else Perf.backdropPx(a)
+        if (url.isNullOrBlank() || px == 0) { fadeOut(backFront); return }   // light devices: no downloaded full-screen pictures
         Images.get(url, px) { bmp ->
             if (backUrl != url) return@get
             val next = if (backFront === backA) backB else backA

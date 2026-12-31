@@ -52,7 +52,7 @@ fun MainActivity.ask(icon: String, title: String, body: String, vararg actions: 
 class SettingsPage(home: HomeScreen) : Page(home) {
     private class Row(val label: String, val value: String, val run: () -> Unit)
 
-    private val sections = listOf("المظهر", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب", "سجل المشاكل")
+    private val sections = listOf("المظهر", "الرئيسية", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب", "سجل المشاكل")
     private var section = 0
     private val side = a.vbox(4)
     private val headT = a.text("", 20f, C.TXT, Fonts.uiBold)
@@ -125,21 +125,38 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                     a.recreate()
                 },
             ) to "جهازك: ${Perf.summary.ifEmpty { "—" }} (التلقائي: ${Perf.names[Perf.detected]}). الوضع الخفيف يطفي المعاينة خلف القائمة والصور الكبيرة والحركة، للأجهزة الضعيفة."
-            1 -> listOf(
+            1 -> {
+                val c = Today.city(st.prayerCity)
+                val n = st.followPicks.size
+                listOf(
+                    Row("مدينة مواقيت الصلاة", c.name) {
+                        a.push(PickerScreen(a, "مدينة مواقيت الصلاة", Today.cities.map { it.key to it.name }, setOf(st.prayerCity), multi = false) { sel ->
+                            sel.firstOrNull()?.let { st.prayerCity = it }
+                        })
+                    },
+                    Row("البطولات اللي تتابعها", "$n من ${Today.picks.size}") {
+                        a.push(PickerScreen(a, "البطولات اللي تتابعها", Today.picks.map { it.key to it.name }, st.followPicks, multi = true) { sel ->
+                            st.followPicks = sel
+                        })
+                    },
+                    Row("صور معالم المملكة", if (st.scenes) "مفعّلة" else "مطفّاة") { st.scenes = !st.scenes },
+                ) to "مواقيت الصلاة بتقويم أم القرى، تنحسب في الجهاز بدون إنترنت. «أهم مباريات اليوم» في الرئيسية تعرض البطولات اللي تختارها، السعودية أول."
+            }
+            2 -> listOf(
                 Row("نسبة الأبعاد", a.ASPECT_NAMES[st.aspect.coerceIn(0, 2)]) { a.setAspect((st.aspect + 1) % 3) },
                 Row("يفتح التطبيق على", if (st.startPage == "live") "مباشر" else "الرئيسية") { st.startPage = if (st.startPage == "live") "home" else "live" },
                 Row("مؤقت النوم", if (a.sleepAt > 0) "شغّال" else "مطفّى") { a.setSleep(if (a.sleepAt > 0) 0 else 60); a.toast(if (a.sleepAt > 0) "بنوقف التشغيل بعد 60 دقيقة" else "طفّينا مؤقت النوم") },
             ) to "القناة اللي تشغّلها تتذكر نسختها وأبعادها."
-            2 -> listOf(
+            3 -> listOf(
                 Row("اللغة المفضّلة", when (st.audioLang) { "ar" -> "العربية"; "en" -> "English"; else -> "لغة البث الأصلية" }) {
                     st.audioLang = when (st.audioLang) { "ar" -> "en"; "en" -> ""; else -> "ar" }; a.applyTrackPrefs()
                 },
             ) to "لو البث فيه أكثر من صوت، يختار هذي اللغة أول. وتقدر تغيّرها من زر «الصوت» في المشغّل."
-            3 -> listOf(
+            4 -> listOf(
                 Row("إظهار الترجمة", if (st.subsOn) "مفعّلة" else "مطفّاة") { st.subsOn = !st.subsOn; a.applyTrackPrefs() },
                 Row("اللغة", if (st.subsLang == "ar") "العربية" else "English") { st.subsLang = if (st.subsLang == "ar") "en" else "ar"; a.applyTrackPrefs() },
             ) to "هذا يبدأ من البث الجاي. أغلب القنوات المباشرة ما فيها ترجمة."
-            4 -> listOf(
+            5 -> listOf(
                 Row("حالة الشبكة", if (online()) "متصل" else "غير متصل") {},
                 Row("آخر تحديث للقوائم", Catalog.updatedAt(a)?.let { hhmm(it / 1000) } ?: "—") {},
                 Row("فحص الاتصال", probe.ifEmpty { "اضغط للفحص" }) { check() },
@@ -148,7 +165,7 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                     a.resetTo(SyncScreen(a) { a.resetTo(HomeScreen(a)); a.startRefresh() })
                 },
             ) to "القوائم تتحدّث لحالها في الخلفية كل 12 ساعة، وبهدوء وأنت تشاهد."
-            5 -> accountRows()
+            6 -> accountRows()
             else -> logRows()
         }
         for (r in rows) rowsBox.addView(rowView(r), lp(MATCH, WRAP))
@@ -210,7 +227,7 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         val t0 = System.currentTimeMillis()
         a.ioResult({ src.auth() }) { err ->
             probe = if (err == null) "متصل  ·  ${System.currentTimeMillis() - t0} ms" else "ما ردّ: $err"
-            if (home.page === this && section == 4) { val f = rowsBox.indexOfChild(a.focused()); draw(); rowsBox.getChildAt(f)?.requestFocus() }
+            if (home.page === this && section == 5) { val f = rowsBox.indexOfChild(a.focused()); draw(); rowsBox.getChildAt(f)?.requestFocus() }
         }
     }
 
@@ -316,4 +333,47 @@ class SubsScreen(a: MainActivity) : Screen(a) {
     }
 
     override fun onShow() { a.hideVideo(); draw() }
+}
+
+
+/**
+ * A list to choose from (one, or several with a check each), as a screen of its own: the city of
+ * the prayer times, the competitions followed. Back saves.
+ */
+class PickerScreen(a: MainActivity, private val title: String, private val options: List<Pair<String, String>>,
+                   chosen: Set<String>, private val multi: Boolean, private val done: (Set<String>) -> Unit) : Screen(a) {
+    private val sel = LinkedHashSet(chosen)
+    private val list = a.vbox(6)
+
+    override val view: View = a.vbox(14).apply {
+        setPadding(a.dp(56), a.dp(36), a.dp(56), a.dp(24))
+        addView(a.text(title, 30f, C.TXT, Fonts.uiBold), lp(MATCH, WRAP))
+        addView(a.text(if (multi) "OK يختار أو يشيل. رجوع يحفظ." else "اختر وحدة.", 14f, C.MUTED), lp(MATCH, WRAP))
+        addView(android.widget.ScrollView(a).apply {
+            isVerticalScrollBarEnabled = false; clipToPadding = false; isFocusable = false
+            addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
+        }, lp(a.dp(620), 0, 1f))
+        layoutDirection = L.dir
+    }
+
+    private fun draw(focus: Int) {
+        list.removeAllViews()
+        options.forEachIndexed { i, (key, name) ->
+            list.addView(a.hbox(10).apply {
+                isFocusable = true; isClickable = true
+                background = a.focusBg(13, rest = C.SURF2)
+                setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11))
+                addView(a.text(name, 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
+                if (key in sel) addView(a.text("✓", 16f, C.MUTED, Fonts.uiBold, focusAware = true, focusedColor = C.ON_ACC).inRow())
+                setOnClickListener {
+                    if (multi) { if (!sel.remove(key)) sel.add(key); draw(i) }
+                    else { sel.clear(); sel.add(key); done(sel); a.pop() }
+                }
+            }, lp(MATCH, WRAP))
+        }
+        list.post { list.getChildAt(focus.coerceIn(0, list.childCount - 1))?.requestFocus() }
+    }
+
+    override fun onShow() { draw(options.indexOfFirst { it.first in sel }.coerceAtLeast(0)) }
+    override fun onBack(): Boolean { if (multi) done(sel); return false }
 }

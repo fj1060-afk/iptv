@@ -27,6 +27,27 @@ class HomePage(home: HomeScreen) : Page(home) {
     private var current: Pick? = null
     private var firstTile: View? = null
 
+    // V3 home: today at a glance — the prayer times card, the day's big matches, a scene of the Kingdom
+    private val prayTitle = a.text("", 14f, C.MUTED, Fonts.uiMed)
+    private val prayNext = a.text("", 18f, C.TXT, Fonts.uiBold)
+    private val prayGrid = a.vbox(4)
+    private val prayCard = a.vbox(6).apply {
+        panel(20, dark = true); setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12))
+        addView(prayTitle); addView(prayNext); addView(prayGrid, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
+    }
+    private var sceneAt = (System.currentTimeMillis() / 86_400_000L % Today.scenes.size).toInt()
+    private val sceneRun = object : Runnable {
+        override fun run() {
+            if (home.page !== this@HomePage || current != null || a.top !== home) return
+            sceneAt = (sceneAt + 1) % Today.scenes.size
+            showToday()
+            if (Perf.tier != Perf.LIGHT) a.ui.postDelayed(this, 20_000)
+        }
+    }
+    private val prayRun = object : Runnable {
+        override fun run() { if (home.page === this@HomePage) { drawPrayers(); a.ui.postDelayed(this, 30_000) } }
+    }
+
     // the large one at the top, the rows under it in their own scrolling space (they never overlap)
     override val view: View = a.vbox(0).apply {
         val col = a.vbox(0).apply { gravity = Gravity.START }
@@ -37,7 +58,10 @@ class HomePage(home: HomeScreen) : Page(home) {
             addView(watch); addView(favBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }); addView(guideBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }) },
             lp(WRAP, WRAP).apply { topMargin = a.dp(14) })
         col.addView(empty, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
-        addView(col, lp(a.dp(560), WRAP).apply { topMargin = a.dp(10) })
+        val top = a.hbox(20).apply { gravity = Gravity.TOP }
+        top.addView(col, lp(0, WRAP, 1f))
+        top.addView(prayCard, lp(a.dp(330), WRAP))
+        addView(top, lp(MATCH, WRAP).apply { topMargin = a.dp(10) })
         val sc = android.widget.ScrollView(a).apply {
             isVerticalScrollBarEnabled = false; isFocusable = false; clipToPadding = false; isFillViewport = true
             addView(a.vbox(0).apply { gravity = Gravity.BOTTOM; addView(rows, lp(MATCH, WRAP)) }, FrameLayout.LayoutParams(MATCH, WRAP))
@@ -50,9 +74,128 @@ class HomePage(home: HomeScreen) : Page(home) {
         a.hideVideo()
         a.ambient.show(null)
         build()
+        a.ui.removeCallbacks(prayRun); prayRun.run()
+        a.ui.removeCallbacks(sceneRun); if (Perf.tier != Perf.LIGHT) a.ui.postDelayed(sceneRun, 20_000)
     }
 
-    override fun onHide() { home.backdrop(null) }
+    override fun onHide() { home.backdrop(null); a.ui.removeCallbacks(sceneRun); a.ui.removeCallbacks(prayRun) }
+
+    // ------------------------------------------------------------------ today
+    /** The large part when nothing is picked: the date, a greeting, the scene behind and its name. */
+    private fun showToday() {
+        current = null
+        kicker.text = Today.dateLine()
+        title.text = Today.greeting()
+        watch.visibility = View.GONE
+        val sc = Today.scenes[sceneAt]
+        if (a.store.scenes) { meta.text = "${sc.place}  ·  ${sc.sight}"; home.backdrop("asset://${sc.file}") }
+        else { meta.text = ""; home.backdrop(null) }
+    }
+
+    private fun drawPrayers() {
+        val c = Today.city(a.store.prayerCity)
+        val now = System.currentTimeMillis() / 1000
+        val next = Today.next(c, now)
+        prayTitle.text = "مواقيت الصلاة  ·  ${c.name}"
+        val mins = ((next.at - now) / 60).toInt().coerceAtLeast(0)
+        prayNext.text = if (mins < 1) "${next.name} الآن" else "${next.name} بعد ${minutes(mins)}"
+        prayGrid.removeAllViews()
+        // in the city's own time, whatever the TV's clock is set to
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone(c.zone) }
+        // two columns, three rows: compact, so the rows under it keep their room
+        val ps = Today.prayers(c)
+        for (r in 0 until 3) {
+            val line = a.hbox(8)
+            for (k in 0..1) {
+                val p = ps[r * 2 + k]
+                val on = p.name == next.name && next.at - now < 86_400
+                line.addView(a.hbox(6).apply {
+                    setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4))
+                    if (on) background = rr(C.TXT, a.dpf(10f))
+                    addView(a.text(p.name, 14f, if (on) C.ON_ACC else C.TXT, Fonts.uiSemi), lp(0, WRAP, 1f))
+                    addView(a.text(fmt.format(java.util.Date(p.at * 1000)), 14f, if (on) C.ON_ACC else C.MUTED, Fonts.num))
+                }, lp(0, WRAP, 1f))
+            }
+            prayGrid.addView(line, lp(MATCH, WRAP))
+        }
+    }
+
+    /** «أهم مباريات اليوم»: Saudi first, then Europe, then the rest you follow (settings). */
+    private fun matchesRow(live: List<Item>) {
+        val src = a.source as? Xtream ?: return
+        val games = Today.bigMatches(Guide.games(live), a.store.followPicks)
+        if (games.isEmpty()) {
+            if (!Guide.sportsRunning && (Guide.loadedAt == 0L || System.currentTimeMillis() - Guide.loadedAt > 3600_000L))
+                a.ui.postDelayed({
+                    if (home.page === this) Guide.ensureSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(), { _, _ -> }) {
+                        if (home.page === this && a.top === home && Today.bigMatches(Guide.games(live), a.store.followPicks).isNotEmpty()) refresh()
+                    }
+                }, 2500)
+            return
+        }
+        rows.addView(a.text("أهم مباريات اليوم", 19f, C.TXT, Fonts.uiBold), lp(MATCH, WRAP))
+        val strip = a.hbox(14).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = if (L.en) Gravity.START else Gravity.END
+            setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(10)); clipChildren = false; clipToPadding = false
+        }
+        for (g in if (L.en) games else games.asReversed()) strip.addView(matchTile(g), lp(a.dp(300), a.dp(96)))
+        val scroll = HorizontalScrollView(a).apply {
+            isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; clipToPadding = false
+            layoutDirection = View.LAYOUT_DIRECTION_LTR; isFillViewport = true
+            addView(strip, FrameLayout.LayoutParams(WRAP, WRAP))
+        }
+        rows.addView(scroll, lp(MATCH, WRAP))
+        if (!L.en) scroll.post { scroll.scrollTo(strip.width, 0) }
+        if (firstTile == null) firstTile = strip.getChildAt(if (L.en) 0 else strip.childCount - 1)
+    }
+
+    private fun refresh() {
+        val f = a.focused()
+        build()
+        if (f == null || !f.isAttachedToWindow) focusIn()
+    }
+
+    private fun matchTile(g: Game): View = a.hbox(12).apply {
+        isFocusable = true; isClickable = true
+        layoutDirection = L.dir
+        gravity = Gravity.CENTER_VERTICAL
+        background = a.focusBg(16, rest = 0xE016171C.toInt())
+        setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
+        val now = System.currentTimeMillis() / 1000
+        val on = g.start <= now
+        val ch = g.rows.first().first
+        addView(LeagueBadge(a).apply { league = g.league }, lp(a.dp(44), a.dp(44)))
+        val col = a.vbox(2)
+        col.addView(a.text(g.title, 16f, C.TXT, Fonts.uiBold, focusAware = true).inRow())
+        col.addView(a.text((if (on) "● مباشر" else hhmm(g.start)) + "   ·   " + iso(ch.title), 13f, if (on) C.RED else C.MUTED,
+            focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+        addView(col.inRow(), lp(0, WRAP, 1f))
+        val saved = a.store.reminder(ch.key, g.start) != null
+        addView(a.text(if (on) "شاهد الآن" else if (saved) "✓ محفوظ" else "ذكّرني", 13f, C.ON_ACC, Fonts.uiSemi).apply {
+            background = rr(C.TXT, a.dpf(14f)); setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(6))
+        })
+        setOnFocusChangeListener { _, has ->
+            if (!has) return@setOnFocusChangeListener
+            current = null
+            kicker.text = g.league.name
+            title.text = g.title
+            meta.text = (if (on) "● مباشر الحين" else "يبدأ ${hhmm(g.start)}") + "   ·   " + iso(ch.title) +
+                if (g.rows.size > 1) "   ·   ${g.rows.size} قنوات" else ""
+            watch.visibility = View.GONE
+        }
+        setOnClickListener {
+            if (on) { a.play(ch); a.push(PlayerScreen(a, ch, g.rows.map { r -> r.first })) }
+            else {
+                val l = a.store.reminders()
+                val cur = l.firstOrNull { r -> r.key == ch.key && r.start == g.start }
+                if (cur == null) { l.add(Store.Reminder(ch.key, g.start, g.stop, g.title, ch.title, false)); a.toast("✓  بننبهك قبل «${g.title}» بخمس دقائق") }
+                else { l.remove(cur); a.toast("شلناها من محفوظاتك") }
+                a.store.setReminders(l)
+                refresh()
+            }
+        }
+        scaleOnFocus(1.04f)
+    }
 
     private fun build() {
         rows.removeAllViews(); firstTile = null
@@ -71,6 +214,7 @@ class HomePage(home: HomeScreen) : Page(home) {
         val cont = vod?.items?.filter { it.key in pos }?.take(12).orEmpty()
 
         val picks = ArrayList<Pick>()
+        if (live != null) matchesRow(live.items)
         if (cont.isNotEmpty()) row("أكمل المشاهدة", cont.map { vodPick(it) })
         if (favs.isNotEmpty()) row("قنواتك المفضلة", favs.take(14).map { chanPick(it) })
         if (recent.isNotEmpty()) row(if (favs.isEmpty()) "شاهدتها مؤخراً" else "آخر القنوات", recent.take(14).map { chanPick(it) })
@@ -81,14 +225,14 @@ class HomePage(home: HomeScreen) : Page(home) {
 
         val first = picks.firstOrNull()
         if (first == null) {
-            show(null)
+            showToday()
             val err = loadErr
             empty.text = when {
-                live != null -> "اختر قناة من «مباشر» أو فيلم من «أفلام»، وبتلقاها هنا المرة الجاية"
+                live != null -> ""                                  // today's summary says enough
                 err != null -> "ما قدرنا نحمّل القنوات:\n$err"
                 else -> loadingText()
             }
-            empty.visibility = View.VISIBLE
+            empty.visibility = if (empty.text.isEmpty()) View.GONE else View.VISIBLE
             if (live == null && err != null) {
                 watch.visibility = View.VISIBLE; watch.text = "حاول مرة ثانية"
                 watch.setOnClickListener { loadErr = null; build() }
@@ -96,8 +240,7 @@ class HomePage(home: HomeScreen) : Page(home) {
             if (live == null && err == null) { a.ui.removeCallbacks(ticker); a.ui.postDelayed(ticker, 700) }
         } else {
             empty.visibility = View.GONE
-            watch.visibility = View.VISIBLE
-            show(first)
+            showToday()
         }
     }
 
@@ -133,9 +276,8 @@ class HomePage(home: HomeScreen) : Page(home) {
 
     private fun show(p: Pick?) {
         current = p
-        if (p == null) {
-            kicker.text = ""; title.text = "أهلاً"; meta.text = ""; home.backdrop(null); return
-        }
+        if (p == null) { showToday(); return }
+        watch.visibility = View.VISIBLE
         kicker.text = p.kicker
         title.text = iso(p.item.title)
         meta.text = p.meta

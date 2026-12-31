@@ -322,7 +322,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
         if (loading) return
         loading = true
         draw()
-        Guide.loadSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(),
+        Guide.ensureSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(),
             onPart = { d, t -> progress = "$d من $t"; games = Guide.games(live); if (home.page === this && mode == Mode.LEAGUES) drawThrottled() },
             onDone = { loading = false; progress = ""; games = Guide.games(live); if (home.page === this) draw() })
     }

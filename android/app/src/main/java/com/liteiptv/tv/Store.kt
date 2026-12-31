@@ -119,6 +119,16 @@ class Store(ctx: Context) {
         set(v) = putList("follows", v.take(30))
 
     // ------------------------------------------------------------------ settings (V3)
+    /** The home page: the city of the prayer times, the competitions followed, the scenes behind. */
+    var prayerCity: String
+        get() = p.getString("prayer_city", "riyadh") ?: "riyadh"
+        set(v) = p.edit().putString("prayer_city", v).apply()
+    var followPicks: Set<String>
+        get() = p.getStringSet("follow_picks", null)?.toSet() ?: Today.defaultPicks
+        set(v) = p.edit().putStringSet("follow_picks", v).apply()
+    var scenes: Boolean
+        get() = p.getBoolean("scenes", true)
+        set(v) = p.edit().putBoolean("scenes", v).apply()
     /** "ar" or "en": the interface language. */
     var lang: String
         get() = p.getString("lang", "ar") ?: "ar"
@@ -221,8 +231,12 @@ object Images {
         }
     }
 
+    /** For pictures shipped with the app ("asset://ksa/riyadh.jpg"). */
+    @JvmStatic var assets: android.content.res.AssetManager? = null
+
     private fun usable(url: String?): Boolean {
         val u = url?.trim().orEmpty()
+        if (u.startsWith("asset://")) return assets != null
         return Regex("^https?://[^/\\\\\\s]", RegexOption.IGNORE_CASE).containsMatchIn(u) && synchronized(failed) { u !in failed }
     }
 
@@ -236,7 +250,7 @@ object Images {
         pool.execute {
             if (!wanted()) return@execute                  // scrolled past: not worth the download
             val bmp = try {
-                decode(Net.bytes(u, 15, 6L shl 20), maxPx)
+                decode(if (u.startsWith("asset://")) assets!!.open(u.removePrefix("asset://")).use { it.readBytes() } else Net.bytes(u, 15, 6L shl 20), maxPx)
             } catch (e: Throwable) {
                 null
             }

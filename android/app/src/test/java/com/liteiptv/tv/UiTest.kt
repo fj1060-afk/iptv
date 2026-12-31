@@ -300,8 +300,17 @@ class UiTest {
         shot("14_after_search")
         (a.top as HomeScreen).show("home", focus = true)
         pump(1500)
+        // today: the prayer times, then the day's big matches once the sports schedules are in
+        assertTrue("prayer times on the home page", texts(a.top!!.view).any { it.startsWith("مواقيت الصلاة") })
+        waitFor(30000, "big matches") { texts(a.top!!.view).any { it == "أهم مباريات اليوم" } }
+        pump(1200)
         println("home with rows: " + focusedText())
+        println("home texts: " + texts(a.top!!.view).filter { it.isNotBlank() }.drop(9).take(24).joinToString(" | "))
         shot("14b_home_rows")
+        // the competitions followed: Saudi only leaves the Saudi matches
+        a.store.followPicks = setOf("sa"); (a.top as HomeScreen).show("live", focus = false); (a.top as HomeScreen).show("home", focus = true); pump(800)
+        assertTrue("still Saudi matches with Saudi only", texts(a.top!!.view).any { it == "أهم مباريات اليوم" })
+        a.store.followPicks = Today.defaultPicks
         (a.top as HomeScreen).show("account", focus = true)
         pump(800)
         shot("15_settings")

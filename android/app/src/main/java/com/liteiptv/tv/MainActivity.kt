@@ -91,6 +91,7 @@ class MainActivity : Activity() {
         Crash.install(this)
         Fonts.load(this)
         store = Store(this)
+        Images.assets = assets
         L.en = store.lang == "en"
         Perf.init(this, store.perfChoice)
         Motion.chosen = store.reduceMotion

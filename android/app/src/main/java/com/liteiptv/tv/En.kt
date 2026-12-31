@@ -192,6 +192,11 @@ object L {
         "إنجلترا" to "England", "إسبانيا" to "Spain", "إيطاليا" to "Italy", "ألمانيا" to "Germany", "فرنسا" to "France",
         "المنتخبات والبطولات الدولية" to "National teams and international", "آسيا: دوري أبطال آسيا" to "Asia: AFC Champions League", "قطر" to "Qatar",
         "الإمارات" to "UAE", "مصر" to "Egypt",
+        "OK: تغيير المدينة" to "OK: change city", "اختر مدينتك: OK هنا أو من الإعدادات" to "Choose your city: OK here or in Settings",
+        "خميس مشيط" to "Khamis Mushait", "عنيزة" to "Unaizah", "الرس" to "Ar Rass", "الجبيل" to "Jubail", "القطيف" to "Qatif", "الظهران" to "Dhahran",
+        "حفر الباطن" to "Hafar Al-Batin", "الخرج" to "Al Kharj", "المجمعة" to "Majmaah", "الزلفي" to "Zulfi", "الدوادمي" to "Dawadmi",
+        "وادي الدواسر" to "Wadi ad-Dawasir", "القريات" to "Qurayyat", "طريف" to "Turaif", "رفحاء" to "Rafha", "بيشة" to "Bisha", "رابغ" to "Rabigh",
+        "القنفذة" to "Al Qunfudhah", "صبيا" to "Sabya", "شرورة" to "Sharurah", "العلا" to "AlUla", "الوجه" to "Al Wajh", "الأفلاج" to "Al-Aflaj",
         "بدون اسم" to "Untitled", "بدون تصنيف" to "Uncategorized", "هذا الرابط" to "this link",
     )
 

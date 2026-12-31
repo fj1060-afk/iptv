@@ -31,9 +31,21 @@ class HomePage(home: HomeScreen) : Page(home) {
     private val prayTitle = a.text("", 14f, C.MUTED, Fonts.uiMed)
     private val prayNext = a.text("", 18f, C.TXT, Fonts.uiBold)
     private val prayGrid = a.vbox(4)
+    private val prayHint = a.text("", 13f, C.MUTED)
+    // OK on the card chooses the city (as «الإعدادات ← الرئيسية» does)
     private val prayCard = a.vbox(6).apply {
         panel(20, dark = true); setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12))
-        addView(prayTitle); addView(prayNext); addView(prayGrid, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
+        foreground = a.ringBg(20)
+        isFocusable = true; isClickable = true
+        addView(prayTitle); addView(prayNext); addView(prayGrid, lp(MATCH, WRAP).apply { topMargin = a.dp(4) }); addView(prayHint)
+        setOnClickListener { chooseCity() }
+        setOnFocusChangeListener { _, _ -> drawPrayers() }
+    }
+
+    private fun chooseCity() {
+        a.push(PickerScreen(a, "مدينة مواقيت الصلاة", Today.cities.map { it.key to it.name }, setOf(a.store.prayerCity), multi = false) { sel ->
+            sel.firstOrNull()?.let { a.store.prayerCity = it }
+        })
     }
     private var sceneAt = (System.currentTimeMillis() / 86_400_000L % Today.scenes.size).toInt()
     private val sceneRun = object : Runnable {
@@ -97,6 +109,9 @@ class HomePage(home: HomeScreen) : Page(home) {
         val now = System.currentTimeMillis() / 1000
         val next = Today.next(c, now)
         prayTitle.text = "مواقيت الصلاة  ·  ${c.name}"
+        // until a city is chosen, say how; while the card has the focus, say what OK does
+        prayHint.text = if (prayCard.hasFocus() || prayCard.isFocused) "OK: تغيير المدينة" else if (!a.store.cityChosen) "اختر مدينتك: OK هنا أو من الإعدادات" else ""
+        prayHint.visibility = if (prayHint.text.isEmpty()) View.GONE else View.VISIBLE
         val mins = ((next.at - now) / 60).toInt().coerceAtLeast(0)
         prayNext.text = if (mins < 1) "${next.name} الآن" else "${next.name} بعد ${minutes(mins)}"
         prayGrid.removeAllViews()

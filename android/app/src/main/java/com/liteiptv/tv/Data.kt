@@ -285,7 +285,11 @@ class Xtream(server: String, private val user: String, private val pass: String)
     }
 
     override fun shortEpg(item: Item, limit: Int): List<Prog> {
-        val d = json(api(15, "action" to "get_short_epg", "stream_id" to item.id, "limit" to limit.toString()), 15) as? JSONObject
+        // a channel merged from several copies has an id of our own ("grp:…"): ask for one of its
+        // real streams, the first that has a guide id
+        val s = if (item.id.startsWith("grp:")) item.variants.firstOrNull { it.epg.isNotEmpty() } ?: item.variants.firstOrNull() ?: return emptyList()
+            else item
+        val d = json(api(15, "action" to "get_short_epg", "stream_id" to s.id, "limit" to limit.toString()), 15) as? JSONObject
             ?: return emptyList()
         return progs(d.optJSONArray("epg_listings"))
     }

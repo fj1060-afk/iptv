@@ -123,6 +123,8 @@ class Store(ctx: Context) {
     var prayerCity: String
         get() = p.getString("prayer_city", "riyadh") ?: "riyadh"
         set(v) = p.edit().putString("prayer_city", v).apply()
+    /** A city was picked (the default Riyadh stands until then, with a hint to choose). */
+    val cityChosen: Boolean get() = p.contains("prayer_city")
     var followPicks: Set<String>
         get() = p.getStringSet("follow_picks", null)?.toSet() ?: Today.defaultPicks
         set(v) = p.edit().putStringSet("follow_picks", v).apply()

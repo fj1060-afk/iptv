@@ -311,6 +311,48 @@ class UiTest {
         a.store.followPicks = setOf("sa"); (a.top as HomeScreen).show("live", focus = false); (a.top as HomeScreen).show("home", focus = true); pump(800)
         assertTrue("still Saudi matches with Saudi only", texts(a.top!!.view).any { it == "أهم مباريات اليوم" })
         a.store.followPicks = Today.defaultPicks
+        // the city of the prayer times: chosen in the settings, the home card follows
+        run {
+            fun row(v: View, first: String): View? {
+                if (v.isFocusable && v.isClickable && v is ViewGroup && texts(v).firstOrNull() == first) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) row(v.getChildAt(i), first)?.let { return it }
+                return null
+            }
+            fun side(v: View, name: String): View? {
+                if (v is android.widget.LinearLayout && v.isFocusable && texts(v) == listOf(name)) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) side(v.getChildAt(i), name)?.let { return it }
+                return null
+            }
+            val home = a.top as HomeScreen
+            assertTrue("before a choice the card says how to choose", texts(home.view).any { it.startsWith("اختر مدينتك") })
+            home.show("account", focus = true); pump(400)
+            side(a.top!!.view, "الرئيسية")!!.requestFocus(); pump(400)
+            row(a.top!!.view, "مدينة مواقيت الصلاة")!!.performClick(); pump(500)
+            assertTrue("the city list opens", a.top is PickerScreen)
+            shot("26a_city_picker")
+            row(a.top!!.view, "جدة")!!.performClick(); pump(500)
+            assertTrue("Jeddah chosen", a.store.prayerCity == "jeddah" && a.top is HomeScreen)
+            assertTrue("the settings row shows it", texts(a.top!!.view).any { it == "جدة" })
+            home.show("home", focus = true); pump(800)
+            val jed = Today.city("jeddah")
+            val asr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone(jed.zone) }
+                .format(java.util.Date(Today.prayers(jed)[3].at * 1000))
+            println("home card after Jeddah: " + texts(home.view).filter { it.contains("مواقيت") || it.contains(":") }.take(8))
+            assertTrue("the home card is Jeddah's", texts(home.view).any { it == "مواقيت الصلاة  ·  جدة" } && texts(home.view).any { it == asr })
+            assertTrue("no hint once chosen", texts(home.view).none { it.startsWith("اختر مدينتك") })
+            shot("26b_home_jeddah")
+            // straight from the card: OK, then Dammam
+            fun card(v: View): View? {
+                if (v.isFocusable && v.isClickable && v is ViewGroup && texts(v).firstOrNull()?.startsWith("مواقيت الصلاة") == true) return v
+                if (v is ViewGroup) for (i in 0 until v.childCount) card(v.getChildAt(i))?.let { return it }
+                return null
+            }
+            card(home.view)!!.apply { requestFocus(); pump(200); performClick() }; pump(500)
+            assertTrue("OK on the card opens the cities", a.top is PickerScreen)
+            row(a.top!!.view, "الدمام")!!.performClick(); pump(800)
+            assertTrue("the card follows the new city", a.store.prayerCity == "dammam" && texts(home.view).any { it == "مواقيت الصلاة  ·  الدمام" })
+            a.store.prayerCity = "riyadh"
+        }
         (a.top as HomeScreen).show("account", focus = true)
         pump(800)
         shot("15_settings")

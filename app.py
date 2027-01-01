@@ -6,6 +6,7 @@ import html
 import math
 import re
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -25,8 +26,8 @@ try:
 except Exception:  # noqa: BLE001
     vlc = None
 
-from PySide6.QtCore import QAbstractListModel, QBuffer, QByteArray, QEvent, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, \
-    QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QAbstractListModel, QBuffer, QByteArray, QEvent, QEventLoop, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, \
+    QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, \
     QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QF
 
 import iptv_core as core
 import leagues
+import today
 
 APP_NAME = "LiteIPTV"
 
@@ -63,7 +65,7 @@ QMainWindow, #shell, #pages {{ background: {BG}; }}
 QToolTip {{ background: {SURF2}; color: {TXT}; border: 1px solid {LINE}; padding: 4px 8px; border-radius: 8px; }}
 #nav {{ background: {BG}; }}
 #navpill {{ background: {SURF}; border: 1px solid {LINE}; border-radius: 24px; }}
-QPushButton#sidebtn {{ background: transparent; border: 0; border-radius: 12px; padding: 9px 14px; text-align: right; font-weight: 600; }}
+QPushButton#sidebtn {{ background: transparent; border: 0; border-radius: 12px; padding: 9px 14px; text-align: left; font-weight: 600; }}   /* Qt mirrors it: the right side in Arabic */
 QPushButton#sidebtn:hover {{ background: {SURF2}; }}
 QPushButton#sidebtn:checked {{ background: {ACC}; color: {ON_ACC}; }}
 #wordmark {{ font-family: '{FONT_NUM}'; font-size: 15pt; font-weight: 600; color: {TXT}; }}
@@ -75,6 +77,16 @@ QPushButton#navicon {{ background: transparent; border: none; border-radius: 19p
 QPushButton#navicon:hover {{ background: {SURF2}; }}
 #panel, #card {{ background: {SURF}; border: 1px solid #1d2029; border-radius: 22px; }}
 QLabel#h1 {{ font-size: 20pt; font-weight: 700; color: white; }}
+QLabel#hero {{ font-size: 24pt; font-weight: 700; color: white; }}
+#praycard {{ background: rgba(22,23,28,0.82); border: 1px solid {LINE}; border-radius: 22px; }}
+#praycard:hover, #praycard:focus {{ border-color: {ACC}; }}
+#praycell {{ background: rgba(255,255,255,0.06); border-radius: 12px; }}
+#praycell[on="true"] {{ background: {ACC}; }}
+QLabel#prayname {{ color: {MUTED}; }}
+QLabel#praytime {{ font-family: '{FONT_NUM}'; font-weight: 600; }}
+QLabel#prayname[on="true"], QLabel#praytime[on="true"] {{ color: {ON_ACC}; font-weight: 700; }}
+#setrow {{ background: {SURF2}; border: 1px solid {SURF2}; border-radius: 13px; }}
+#setrow:hover, #setrow:focus {{ border-color: {ACC}; }}
 QLabel#h2 {{ font-size: 12.5pt; font-weight: 700; color: white; }}
 QLabel#h3 {{ font-size: 10.5pt; font-weight: 600; color: white; }}
 QLabel#muted {{ color: {MUTED}; }}
@@ -463,9 +475,13 @@ def run_async(fn, cb):
 
     def work():
         try:
-            job.done.emit(fn(), None)
+            res, err = fn(), None
         except Exception as e:  # noqa: BLE001
-            job.done.emit(None, e)
+            res, err = None, e
+        try:
+            job.done.emit(res, err)
+        except RuntimeError:                # the window closed meanwhile
+            pass
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -539,7 +555,14 @@ class EmptyState(QWidget):
 
     def show_retry(self, cb):
         self._cb = cb
+        self.btn.setText("  حاول مرة ثانية")
+        self.btn.setIcon(icon("refresh", TXT, size=16))
         self.btn.show()
+
+    def show_action(self, text, cb):
+        self.show_retry(cb)
+        self.btn.setText(text)
+        self.btn.setIcon(QIcon())
 
     def _retry(self):
         cb, self._cb = self._cb, None
@@ -565,7 +588,9 @@ class ImageCache(QObject):
         super().__init__()
         from concurrent.futures import ThreadPoolExecutor
         self.nam = QNetworkAccessManager(self)
-        self.mem = OrderedDict()
+        self.mem, self.weight = OrderedDict(), 0
+        gb = core.memory_gb()
+        self.limit = (40 if gb < 4.5 else 64 if gb < 9 else 96) << 20     # a screen of posters is 10-25 MB
         self.failed = set()
         self.loading = set()                  # keys being read or decoded
         self.waiting = {}                     # url -> keys that want it once it is downloaded
@@ -647,11 +672,19 @@ class ImageCache(QObject):
         self.waiting.setdefault(url, set()).add((key, dpr))
         self.queue[url] = None
         self.queue.move_to_end(url)
-        while len(self.queue) > 300:
+        while len(self.queue) > 150:
             old, _ = self.queue.popitem(last=False)
             for k, _d in self.waiting.pop(old, ()):
                 self.loading.discard(k)       # asked again if it scrolls back into view
         self._pump()
+
+    def drop_queue(self):
+        """Another page: what was waiting to be downloaded for the one before is not wanted now (it is
+        asked for again if it comes back into view)."""
+        for url in self.queue:
+            for k, _d in self.waiting.pop(url, ()):
+                self.loading.discard(k)
+        self.queue.clear()
 
     def _pump(self):
         while self.active < self.ACTIVE and self.queue:
@@ -716,25 +749,48 @@ class ImageCache(QObject):
             img = img.scaled(QSize(tw, th), mode, Qt.SmoothTransformation)
         pm = QPixmap.fromImage(img)
         pm.setDevicePixelRatio(dpr)
+        size = lambda x: x.width() * x.height() * 4  # noqa: E731
+        old = self.mem.pop(key, None)
+        self.weight += size(pm) - (size(old) if old is not None else 0)
         self.mem[key] = pm
-        if len(self.mem) > 900:
-            self.mem.popitem(last=False)
+        while self.weight > self.limit and len(self.mem) > 1:
+            self.weight -= size(self.mem.popitem(last=False)[1])
         return pm
 
 
 # ------------------------------------------------------------------ models & delegates
 class ListModel(QAbstractListModel):
-    def __init__(self):
+    """A list for a view. With `page`, the view learns of its rows a part at a time as it is scrolled:
+    Qt places every row it knows of, and 200,000 posters took a second with the window stopped."""
+
+    def __init__(self, page=0):
         super().__init__()
-        self.items = []
+        self.items, self.page, self.shown = [], page, 0
 
     def set_items(self, items):
         self.beginResetModel()
         self.items = list(items)
+        self.shown = min(len(self.items), self.page or len(self.items))
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.items)
+        return 0 if parent.isValid() else self.shown
+
+    def canFetchMore(self, parent=QModelIndex()):
+        return not parent.isValid() and self.shown < len(self.items)
+
+    def fetchMore(self, parent=QModelIndex(), upto=0):
+        n = min(len(self.items), max(upto, self.shown + self.page))
+        if n > self.shown:
+            self.beginInsertRows(QModelIndex(), self.shown, n - 1)
+            self.shown = n
+            self.endInsertRows()
+
+    def reach(self, row):
+        """The index of a row, made known to the view if it is not yet."""
+        if row >= self.shown:
+            self.fetchMore(upto=row + 50)
+        return self.index(row)
 
     def data(self, idx, role=Qt.DisplayRole):
         if not idx.isValid():
@@ -840,7 +896,7 @@ class ChannelDelegate(QStyledItemDelegate):
 
         small = _font(opt.font, 0.88)
         p.setFont(small)
-        if playing and self.win.player.ok and self.win.player.mp.is_playing():
+        if playing and self.win.player.playing():
             # animated "sound" bars instead of the number on the channel that is playing
             t = time.time()
             cx = box(6, 0, 36, r.height()).center()
@@ -903,7 +959,7 @@ class ChannelDelegate(QStyledItemDelegate):
 
 
 class PosterDelegate(QStyledItemDelegate):
-    W, PH, H = 150, 222, 268
+    W, PH, H = 158, 237, 237
 
     def __init__(self, win):
         super().__init__()
@@ -932,6 +988,10 @@ class PosterDelegate(QStyledItemDelegate):
             p.setFont(_font(opt.font, 1.05, True))
             p.setPen(QColor(MUTED))
             p.drawText(pr.adjusted(12, 12, -12, -12), Qt.AlignCenter | Qt.TextWordWrap, it.name)
+        g = QLinearGradient(0, pr.bottom() - 96, 0, pr.bottom())
+        g.setColorAt(0, QColor(9, 9, 11, 0))
+        g.setColorAt(1, QColor(9, 9, 11, 235))
+        p.fillRect(pr, g)
         p.setClipping(False)
         if hover:
             pen = p.pen()
@@ -952,7 +1012,7 @@ class PosterDelegate(QStyledItemDelegate):
             p.drawText(br, Qt.AlignCenter, txt)
         if it.key in self.win.positions:
             pos, length = self.win.positions[it.key]
-            bar = QRect(pr.left() + 8, pr.bottom() - 11, pr.width() - 16, 4)
+            bar = QRect(pr.left() + 12, pr.bottom() - 8, pr.width() - 24, 4)
             _rounded(p, bar, 2, "#b3000000")
             done = QRect(bar)
             done.setWidth(max(4, int(bar.width() * min(1, pos / max(length, 1)))))
@@ -964,13 +1024,16 @@ class PosterDelegate(QStyledItemDelegate):
         bold = _font(opt.font, bold=True)
         p.setFont(bold)
         p.setPen(QColor("white" if hover else TXT))
-        tb = _Box(QRect(r.left(), pr.bottom() + 7, self.W, 40), rtl)
-        p.drawText(tb(2, 0, self.W - 4, 22), tb.lead() | Qt.AlignVCenter,
-                   elide(QFontMetrics(bold), it.name, self.W - 4))
-        if it.year:
-            p.setFont(_font(opt.font, 0.85))
-            p.setPen(QColor(DIM))
-            p.drawText(tb(2, 21, self.W - 4, 18), tb.lead() | Qt.AlignVCenter, it.year)
+        fm = QFontMetrics(bold)
+        small2 = _font(opt.font, 0.85)
+        yh = QFontMetrics(small2).height() if it.year else 0
+        tb = _Box(QRect(pr.left() + 12, pr.bottom() - 14 - yh - fm.height(), self.W - 24, yh + fm.height()), rtl)
+        if pm:                                     # without a picture the name is already in the middle
+            p.drawText(tb(0, 0, self.W - 24, fm.height()), tb.lead() | Qt.AlignVCenter, elide(fm, it.name, self.W - 24))
+        if yh:
+            p.setFont(small2)
+            p.setPen(QColor(MUTED))
+            p.drawText(tb(0, fm.height(), self.W - 24, yh), tb.lead() | Qt.AlignVCenter, it.year)
         p.restore()
 
 
@@ -1008,6 +1071,12 @@ class EpisodeDelegate(QStyledItemDelegate):
         p.restore()
 
 
+def more_ahead(view, model):
+    """Bring the next part of a long list before its end is reached."""
+    bar = view.verticalScrollBar()
+    bar.valueChanged.connect(lambda v: v > bar.maximum() - 3 * bar.pageStep() and model.canFetchMore() and model.fetchMore())
+
+
 def make_list(delegate, grid=False):
     v = QListView()
     v.setItemDelegate(delegate)
@@ -1028,10 +1097,6 @@ def make_list(delegate, grid=False):
 
 
 # ------------------------------------------------------------------ player
-SPORT_RE = re.compile(r"sport|رياض|bein|\bssc\b|ملاعب|كور[ةه]|koora|thmanyah|ثماني[ةه]|alkass|الكأس|dazn|espn|"
-                      r"arena|football|كرة|\bmatch\b|starz.?play", re.I)
-
-
 def channel_hue(name):
     """A stable colour per channel, for cards that have no picture yet."""
     return int(hashlib.md5((name or "").encode("utf-8")).hexdigest()[:4], 16) % 360
@@ -1183,6 +1248,7 @@ class VideoWidget(QFrame):
 
 
 _VLC = {"inst": None, "error": ""}
+_vlc_lock = threading.Lock()
 
 
 def vlc_options(settings):
@@ -1193,6 +1259,11 @@ def vlc_options(settings):
         # interlaced channels (1080i/576i, common for sports) carry 50 motions a second; the default
         # turns them into 25 frames, yadif2x into 50. Progressive channels are left alone (-1 = auto).
         opts += ["--deinterlace=-1", "--deinterlace-mode=yadif2x"]
+    lang = settings.get("audio_lang", "ar")
+    if lang:                                   # a stream with several sounds starts with this one
+        opts.append("--audio-language=" + {"ar": "ar,ara,arabic", "en": "en,eng,english"}.get(lang, lang))
+    if settings.get("subs_on"):
+        opts.append("--sub-language=" + {"ar": "ar,ara,arabic", "en": "en,eng,english"}.get(settings.get("subs_lang", "ar"), "ar"))
     if settings.get("upscale") and sys.platform.startswith("win"):
         opts.append("--d3d11-upscale-mode=super")
     return opts
@@ -1200,52 +1271,167 @@ def vlc_options(settings):
 
 def vlc_instance():
     """One libVLC instance shared by every player (main + multi-view)."""
-    if _VLC["inst"] is None and not _VLC["error"]:
-        if vlc is None:
-            _VLC["error"] = "مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org"
-        else:
-            try:
-                _VLC["opts"] = vlc_options(core.load_settings())
-                _VLC["inst"] = vlc.Instance(_VLC["opts"])
-                if _VLC["inst"] is None:          # an older VLC that doesn't know an option: start plain
-                    _VLC["opts"] = vlc_options({"deinterlace": False})
+    with _vlc_lock:
+        if _VLC["inst"] is None and not _VLC["error"]:
+            if vlc is None:
+                _VLC["error"] = "مكتبة VLC غير موجودة.\nثبّت VLC نسخة 64-bit من videolan.org"
+            else:
+                try:
+                    _VLC["opts"] = vlc_options(core.load_settings())
                     _VLC["inst"] = vlc.Instance(_VLC["opts"])
-                if _VLC["inst"] is None:
-                    raise RuntimeError("libVLC")
-            except Exception as e:  # noqa: BLE001
-                _VLC["inst"] = None
-                _VLC["error"] = f"تعذر تشغيل VLC:\n{e}"
+                    if _VLC["inst"] is None:          # an older VLC that doesn't know an option: start plain
+                        _VLC["opts"] = vlc_options({"deinterlace": False})
+                        _VLC["inst"] = vlc.Instance(_VLC["opts"])
+                    if _VLC["inst"] is None:
+                        raise RuntimeError("libVLC")
+                except Exception as e:  # noqa: BLE001
+                    _VLC["inst"] = None
+                    _VLC["error"] = f"تعذر تشغيل VLC:\n{e}"
     return _VLC["inst"]
 
 
+def index_vlc():
+    """VLC reads every plugin file to see what it does, unless an index lies beside them; with one it starts
+    four times faster and takes 25 MB less. The index goes by the files' times, which unzipping changes, so
+    it is made here, once, on the computer it is used on."""
+    gen, plug = os.path.join(_BUNDLED_VLC, "vlc-cache-gen.exe"), os.path.join(_BUNDLED_VLC, "plugins")
+    mark = os.path.join(_BUNDLED_VLC, "index.txt")
+    try:
+        if not os.path.isfile(gen):
+            return
+        now = str(os.stat(os.path.join(plug, "access", "libhttp_plugin.dll")).st_mtime_ns)
+        if os.path.isfile(mark) and os.path.isfile(os.path.join(plug, "plugins.dat")):
+            with open(mark, encoding="ascii") as f:
+                if f.read() == now:
+                    return
+        with open(mark, "w", encoding="ascii") as f:      # fails where the program may not write: no index then
+            f.write("")
+        r = subprocess.run([gen, plug], timeout=120, creationflags=0x08000000 | 0x4000,      # no window, low priority
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            with open(mark, "w", encoding="ascii") as f:
+                f.write(now)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 class Player(QObject):
+    """One VLC player. Opening VLC takes seconds the first time, and opening or stopping a channel waits
+    for the server, which may not answer: so every order goes into a queue that a thread of its own
+    carries out in turn. The window never waits, two orders never meet inside VLC, and of several
+    channels asked for in a row only the last is opened."""
     state = Signal(str)
+    _ev = Signal(int, str)
     ASPECTS = [(None, "تلقائي"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9 سينما"), ("fill", "ملء الشاشة (تمديد)")]
 
     def __init__(self):
         super().__init__()
-        self.mp = None
-        self.inst = vlc_instance()
+        self.mp = self.inst = None
         self.error = _VLC["error"]
         self.widget = None
         self.aspect = None
-        if self.inst is None:
-            return
+        self._want = self._run = 0            # the last play/stop asked for, and the one VLC is at
+        self._now, self._muted = "", False
+        self._frames = deque(maxlen=12)
+        self._q, self._cv, self._lk, self._busy = deque(), threading.Condition(), threading.Lock(), False
+        self._ev.connect(self._event, Qt.QueuedConnection)
+        self._started = False
+        # VLC's files load a little after the window is up: together they hold each other back
+        QTimer.singleShot(300, self._start)
+
+    def _start(self):
+        if not self._started:
+            self._started = True
+            threading.Thread(target=self._work, daemon=True, name="player").start()
+
+    # the queue ----------------------------------------------------------
+    def _work(self):
+        inst = vlc_instance()
         try:
-            self.mp = self.inst.media_player_new()
+            mp = inst.media_player_new() if inst is not None else None
+            if mp is not None:
+                mp.video_set_mouse_input(False)
+                mp.video_set_key_input(False)
+                em, ev = mp.event_manager(), vlc.EventType
+                for kind, st in ((ev.MediaPlayerPlaying, "playing"), (ev.MediaPlayerPaused, "paused"),
+                                 (ev.MediaPlayerEncounteredError, "error"), (ev.MediaPlayerEndReached, "ended")):
+                    em.event_attach(kind, lambda e, st=st: self._tell(st))
+                em.event_attach(ev.MediaPlayerBuffering, lambda e: self._tell(f"buf:{e.u.new_cache:.0f}"))
         except Exception as e:  # noqa: BLE001
-            self.mp = None
-            self.error = f"تعذر تشغيل VLC:\n{e}"
+            mp, _VLC["error"] = None, f"تعذر تشغيل VLC:\n{e}"
+        if mp is None:
+            self.error = _VLC["error"]
+            self._tell("novlc")
             return
-        self.mp.video_set_mouse_input(False)
-        self.mp.video_set_key_input(False)
-        em = self.mp.event_manager()
-        ev = vlc.EventType
-        em.event_attach(ev.MediaPlayerPlaying, lambda e: self.state.emit("playing"))
-        em.event_attach(ev.MediaPlayerPaused, lambda e: self.state.emit("paused"))
-        em.event_attach(ev.MediaPlayerEncounteredError, lambda e: self.state.emit("error"))
-        em.event_attach(ev.MediaPlayerEndReached, lambda e: self.state.emit("ended"))
-        em.event_attach(ev.MediaPlayerBuffering, lambda e: self.state.emit(f"buf:{e.u.new_cache}"))
+        self.inst, self.mp = inst, mp
+        while True:
+            with self._cv:
+                self._busy = False
+                while not self._q:
+                    self._cv.wait()
+                _key, fn = self._q.popleft()
+                self._busy = True
+            with self._lk:
+                try:
+                    fn()
+                except Exception as e:  # noqa: BLE001 - one order failing must not end the others
+                    core.log_problem("المشغّل", f"{type(e).__name__}: {e}")
+
+    def _do(self, key, fn):
+        """Queue an order. One with the same key waiting is replaced; play and stop (the key "media") also
+        cancel what was waiting for the channel before."""
+        if self.error:
+            return
+        if key == "media":
+            self._start()
+        with self._cv:
+            if key == "media":
+                keep = [x for x in self._q if x[0] in ("window", "volume", "mute", "aspect")]
+            else:
+                keep = [x for x in self._q if x[0] != key or not key]
+            self._q.clear()
+            self._q.extend(keep)
+            self._q.append((key, fn))
+            self._cv.notify()
+
+    def _read(self, fn, default):
+        """Ask VLC something, unless it is busy with an order (then it would make the window wait)."""
+        if self.mp is None or self._busy or self._q or not self._lk.acquire(False):
+            return default
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            return default
+        finally:
+            self._lk.release()
+
+    def idle(self):
+        return self.mp is None or not (self._busy or self._q)
+
+    last_buf = ""
+
+    def _tell(self, st):
+        """From VLC's threads."""
+        if st.startswith("buf:"):
+            if st == self.last_buf:
+                return
+            self.last_buf = st
+        try:
+            self._ev.emit(self._run, st)
+        except RuntimeError:                  # the window closed meanwhile
+            pass
+
+    def _event(self, run, st):
+        if st != "novlc" and run != self._want:
+            return                            # late news of a channel already left
+        if st in ("playing", "paused", "error", "ended"):
+            self._now = st
+        if st == "playing":
+            self._clicks_soon()
+        self.state.emit(st)
+
+    def playing(self):
+        return self._now == "playing"
 
     @property
     def ok(self):
@@ -1253,38 +1439,47 @@ class Player(QObject):
 
     def attach(self, widget):
         self.widget = widget
-        if not self.ok:
-            return
         wid = int(widget.winId())
-        if sys.platform.startswith("win"):
-            self.mp.set_hwnd(wid)
-        elif sys.platform == "darwin":
-            self.mp.set_nsobject(wid)
-        else:
-            self.mp.set_xwindow(wid)
+
+        def go():
+            if sys.platform.startswith("win"):
+                self.mp.set_hwnd(wid)
+            elif sys.platform == "darwin":
+                self.mp.set_nsobject(wid)
+            else:
+                self.mp.set_xwindow(wid)
+        self._do("window", go)
 
     def play(self, url, start_s=0, buffer_ms=1500, record_to=None, opts=()):
-        if not self.ok:
-            return
         if not core.safe_stream_url(url):     # never let a server-provided link open local files or shares
             return
+        self._want += 1
+        self._now = ""
         self._frames = deque(maxlen=12)       # (time, shown, dropped) samples for the frame-rate window
-        m = self.inst.media_new(url)
-        m.add_option(f":network-caching={buffer_ms}")
-        m.add_option(":adaptive-logic=highest")   # HLS with several qualities: always take the best one
-        for o in opts:
-            m.add_option(o)
+        want = self._want
+        o = [f":network-caching={buffer_ms}",
+             ":adaptive-logic=highest", *opts]    # HLS with several qualities: always take the best one
         if start_s:
-            m.add_option(f":start-time={int(start_s)}")
+            o.append(f":start-time={int(start_s)}")
         if record_to:  # show it and write the same stream to a file (one connection only)
             dst = record_to.replace("\\", "/")
-            m.add_option(f':sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst="{dst}"}}}}')
-            m.add_option(":sout-keep")
-        self.mp.set_media(m)
-        self.mp.play()
-        self.mp.set_rate(1.0)
+            o += [f':sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst="{dst}"}}}}', ":sout-keep"]
+
+        def go():
+            m = self.inst.media_new(url)
+            for x in o:
+                m.add_option(x)
+            self.mp.stop()                    # the last connection is closed before the next one opens
+            self._run = want
+            self.mp.set_media(m)
+            m.release()                       # the player keeps what it needs of it
+            self.mp.play()
+            self.mp.set_rate(1.0)
+        self._do("media", go)
+
+    def _clicks_soon(self):
         if sys.platform.startswith("win") and self.widget is not None:
-            for ms in (300, 1000, 2500):
+            for ms in (0, 300, 1000, 2500):
                 QTimer.singleShot(ms, self._pass_clicks)
 
     def _pass_clicks(self):
@@ -1312,40 +1507,35 @@ class Player(QObject):
         return out
 
     def audio_tracks(self):
-        return self._tracks(self.mp.audio_get_track_description()) if self.ok else []
+        return self._read(lambda: self._tracks(self.mp.audio_get_track_description()), [])
 
     def audio_track(self):
-        return self.mp.audio_get_track() if self.ok else -1
+        return self._read(lambda: self.mp.audio_get_track(), -1)
 
     def set_audio_track(self, tid):
-        if self.ok:
-            self.mp.audio_set_track(tid)
+        self._do("audio", lambda: self.mp.audio_set_track(tid))
 
     def sub_tracks(self):
-        return self._tracks(self.mp.video_get_spu_description()) if self.ok else []
+        return self._read(lambda: self._tracks(self.mp.video_get_spu_description()), [])
 
     def sub_track(self):
-        return self.mp.video_get_spu() if self.ok else -1
+        return self._read(lambda: self.mp.video_get_spu(), -1)
 
     def set_sub_track(self, tid):
-        if self.ok:
-            self.mp.video_set_spu(tid)
+        self._do("subs", lambda: self.mp.video_set_spu(tid))
 
     def set_aspect(self, aspect):
         self.aspect = aspect
-        if not self.ok:
-            return
         if aspect == "fill" and self.widget is not None:
-            w, h = max(1, self.widget.width()), max(1, self.widget.height())
-            self.mp.video_set_aspect_ratio(f"{w}:{h}")
-        else:
-            self.mp.video_set_aspect_ratio(aspect)
+            aspect = f"{max(1, self.widget.width())}:{max(1, self.widget.height())}"
+        self._do("aspect", lambda: self.mp.video_set_aspect_ratio(aspect))
 
     def video_info(self):
         """Real resolution / bitrate of what is playing now."""
         info = {"w": 0, "h": 0, "fps": 0.0, "kbps": 0, "out_fps": 0.0, "src_fps": 0.0, "drop": 0.0}
-        if not self.ok:
-            return info
+        return self._read(lambda: self._video_info(info), info)
+
+    def _video_info(self, info):
         try:
             size = self.mp.video_get_size(0)
             if size:
@@ -1356,7 +1546,10 @@ class Player(QObject):
             info["src_fps"] = info["fps"] = float(self.mp.get_fps() or 0)
             media = self.mp.get_media()
             st = vlc.MediaStats()
-            if media is not None and media.get_stats(st):
+            got = media is not None and media.get_stats(st)
+            if media is not None:
+                media.release()                     # get_media() hands out a reference of its own
+            if got:
                 info["kbps"] = int(max(st.demux_bitrate, st.input_bitrate) * 8000)
                 # frames per second really sent to the screen (after deinterlacing: 1080i -> 50),
                 # and the share the computer had to drop to keep up
@@ -1377,63 +1570,53 @@ class Player(QObject):
         return info
 
     def rate(self):
-        return self.mp.get_rate() if self.ok else 1.0
+        return self._read(lambda: self.mp.get_rate(), 1.0)
 
     def set_rate(self, r):
-        if self.ok:
-            self.mp.set_rate(r)
-
-    def set_mute(self, on):
-        if self.ok:
-            self.mp.audio_set_mute(bool(on))
+        self._do("rate", lambda: self.mp.set_rate(r))
 
     def set_audio_enabled(self, on):
         """Silence a player by switching its audio track off (multi-view)."""
-        if not self.ok:
-            return
-        tracks = [t for t, _ in self.audio_tracks() if t != -1]
-        if not on:
-            if self.mp.audio_get_track() != -1:
-                self.mp.audio_set_track(-1)
-        elif tracks and self.mp.audio_get_track() == -1:
-            self.mp.audio_set_track(tracks[0])
-
-    def release(self):
-        if self.ok:
-            self.mp.stop()
-            self.mp.release()
-            self.mp = None
+        def go():
+            tracks = [t for t, _ in self._tracks(self.mp.audio_get_track_description()) if t != -1]
+            if not on:
+                if self.mp.audio_get_track() != -1:
+                    self.mp.audio_set_track(-1)
+            elif tracks and self.mp.audio_get_track() == -1:
+                self.mp.audio_set_track(tracks[0])
+        self._do("audio", go)
 
     def stop(self):
-        if self.ok:
+        self._want += 1
+        self._now = ""
+        want = self._want
+
+        def go():
             self.mp.stop()
+            self._run = want
+        self._do("media", go)
 
     def toggle_pause(self):
-        if self.ok:
-            self.mp.pause()
+        self._do("", lambda: self.mp.pause())
 
     def set_volume(self, v):
-        if self.ok:
-            self.mp.audio_set_volume(int(v))
+        self._do("volume", lambda: self.mp.audio_set_volume(int(v)))
 
     def toggle_mute(self):
-        if self.ok:
-            self.mp.audio_toggle_mute()
-            return not bool(self.mp.audio_get_mute())  # value updates asynchronously
-        return False
+        self._muted = on = not self._muted
+        self._do("mute", lambda: self.mp.audio_set_mute(on))
+        return on
 
     def time(self):
-        return max(0, self.mp.get_time()) if self.ok else 0
+        return max(0, self._read(lambda: self.mp.get_time(), 0))
 
     def length(self):
-        return max(0, self.mp.get_length()) if self.ok else 0
+        return max(0, self._read(lambda: self.mp.get_length(), 0))
 
     def seek(self, ms):
-        if self.ok:
-            self.mp.set_time(int(max(0, ms)))
+        self._do("seek", lambda: self.mp.set_time(int(max(0, ms))))
 
 
-# ------------------------------------------------------------------ pages
 class SectionPage(QWidget):
     """Categories column + content (channel list or poster grid) with search."""
     kind = "live"
@@ -1469,29 +1652,54 @@ class SectionPage(QWidget):
         self.search.textChanged.connect(lambda *a: self._search_timer.start())
 
         self.count_lbl = label("", "badge")
-        self.model = ListModel()
+        self.model = ListModel(page=600)
+        self.index = {}                       # key -> item: every channel; of the films, your own ones
 
     def specials(self):
         return [(ALL, "ALL"), (FAV, "FAV")]
 
-    _norm_of = None
+    _names = _naming = None
 
-    def set_data(self, order, items, cat_map=None):
-        self.by_cat = {}
-        cat_map = cat_map or {}
-        self.cat_map = cat_map
-        for it in items:
-            shown = []
-            for c in it.extra.get("cats") or [it.cat]:
-                c = cat_map.get(c, c)
-                if c not in shown:
-                    shown.append(c)
-                    self.by_cat.setdefault(c, []).append(it)
+    def set_data(self, order, items, cat_map=None, arr=None, keep=False):
+        """`arr`: the same already split and indexed (core.arrange), as the loading thread hands it over.
+        `keep`: a newer copy of the list on show: stay at the same category and place."""
+        idx, bar = self.cat_view.currentIndex(), self.view.verticalScrollBar()
+        was = (idx.data(Qt.UserRole)[0], self.model.shown, bar.value()) if keep and idx.isValid() else None
+        self.cat_map = cat_map or {}
+        self.by_cat = arr.by_cat if arr else core.split_by_cat(items, self.cat_map)
+        self.index = arr.index if arr else {i.key: i for i in items}
+        self._names, self._naming = arr.names if arr else None, None
         self.items = items
-        names = [n for n in order if n in self.by_cat] + [n for n in self.by_cat if n not in order]
+        known = set(order)
+        names = [n for n in order if n in self.by_cat] + [n for n in self.by_cat if n not in known]
         self.refresh_cats(names)
-        self.cat_view.setCurrentIndex(self.cat_model.index(0))
+        self.cat_view.selectionModel().blockSignals(True)
+        row = next((n for n, r in enumerate(self.cat_model.items) if r[0] == was[0]), 0) if was else 0
+        self.cat_view.setCurrentIndex(self.cat_model.index(row))
+        self.cat_view.selectionModel().blockSignals(False)
         self.apply_filter()
+        if was and row:
+            self.cat_view.scrollTo(self.cat_model.index(row))
+        if was:
+            self.model.fetchMore(upto=was[1])
+            QTimer.singleShot(0, lambda: bar.setValue(was[2]))
+
+    def find_names(self, q, then):
+        """Items whose name contains q. None while a long list is being prepared: then() is called after."""
+        items = self.items or []
+        if self._names is None or self._names.items is not items:
+            if len(items) > 3000:
+                if self._naming is not items:
+                    self._naming = items
+
+                    def ready(names, err):
+                        if names is not None and names.items is self.items:
+                            self._names = names
+                            then()
+                    run_async(lambda: core.NameIndex(items), ready)
+                return None
+            self._names = core.NameIndex(items)
+        return self._names.find(q)
 
     def refresh_cats(self, names=None):
         if names is not None:
@@ -1501,6 +1709,15 @@ class SectionPage(QWidget):
         cur = self.cat_view.currentIndex().row()
         rows = [(name, len(self.special_items(sp)), sp) for name, sp in self.specials()]
         rows += [(n, len(self.by_cat[n]), None) for n in self.cats]
+        old = self.cat_model.items
+        self.cats_changed = None                          # which rows; None: all of them
+        if len(old) == len(rows) and all(a[0] == b[0] and a[2] == b[2] for a, b in zip(old, rows)):
+            self.cats_changed = [n for n, (a, b) in enumerate(zip(old, rows)) if a != b]
+            self.cat_model.items = rows
+            for n in self.cats_changed:
+                i = self.cat_model.index(n)
+                self.cat_model.dataChanged.emit(i, i)
+            return
         self.cat_view.selectionModel().blockSignals(True)
         self.cat_model.set_items(rows)
         if cur >= 0:
@@ -1512,8 +1729,8 @@ class SectionPage(QWidget):
         if sp == "ALL":
             return items
         if sp == "FAV":
-            return [i for i in items if i.key in self.win.favs]
-        idx = {i.key: i for i in items}
+            return [self.index[k] for k in self.win.favs if k in self.index]        # in your order
+        idx = self.index
         if sp == "RECENT":
             return [idx[k] for k in self.win.recent if k in idx]
         if sp == "CONTINUE":
@@ -1529,9 +1746,10 @@ class SectionPage(QWidget):
         row = idx.data(Qt.UserRole) if idx.isValid() else (ALL, 0, "ALL")
         q = core.search_norm(self.search.text())
         if q:
-            if self._norm_of is not self.items:            # build the search index once per list
-                self._norm, self._norm_of = [(core.search_norm(i.name), i) for i in self.items or []], self.items
-            res = [i for n, i in self._norm if q in n]
+            res = self.find_names(q, self.apply_filter)
+            if res is None:
+                self.count_lbl.setText("…")
+                return
         elif row[2]:
             res = self.special_items(row[2])
         else:
@@ -1596,6 +1814,7 @@ class LivePage(SectionPage):
         chl.addLayout(sw)
         self.view = make_list(ChannelDelegate(win))
         self.view.setModel(self.model)
+        more_ahead(self.view, self.model)
         self.view.clicked.connect(lambda i: win.play(i.data(Qt.UserRole)))
         self.view.doubleClicked.connect(lambda i: win.set_theater(True))
         self.view.activated.connect(lambda i: win.play(i.data(Qt.UserRole)))
@@ -1687,6 +1906,11 @@ class LivePage(SectionPage):
             self.shelf.refresh(self)
             if was != self.shelf.isVisible():
                 QTimer.singleShot(0, self._fit_video)
+        if self.cats_changed is not None and self.cat_combo.count() == len(self.cat_model.items):
+            for n in self.cats_changed:
+                name, count, _ = self.cat_model.items[n]
+                self.cat_combo.setItemText(n, f"{name}   ({count})")
+            return
         self.cat_combo.blockSignals(True)
         self.cat_combo.clear()
         for r in range(self.cat_model.rowCount()):
@@ -1697,14 +1921,14 @@ class LivePage(SectionPage):
 
     def _eq_tick(self):
         cur = self.win.current
-        if cur is None or not self.view.isVisible() or not self.win.player.ok or not self.win.player.mp.is_playing():
+        if cur is None or not self.win.player.playing() or not self.view.isVisible() or self.win.isMinimized():
             return
         items = self.model.items
-        row = getattr(self, "_eq_row", -1)
-        if not (0 <= row < len(items) and items[row].key == cur.key):
+        at, row = getattr(self, "_eq_row", (None, -1))
+        if at != (id(items), cur.key):        # looked for once, also when this list does not have it
             row = next((i for i, x in enumerate(items) if x.key == cur.key), -1)
-            self._eq_row = row
-        if row >= 0:
+            self._eq_row = (id(items), cur.key), row
+        if 0 <= row < self.model.rowCount():
             self.view.update(self.model.index(row))
 
     def _split_moved(self, *_):
@@ -1787,15 +2011,16 @@ class GridPage(SectionPage):
         cl.setSpacing(12)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.heading = label(ALL, "h2")
-        row.addWidget(self.heading)
+        row.addWidget(label(title, "h1"))
+        self.heading = label(ALL, "muted", elide=True)
+        row.addWidget(self.heading, 1)
         row.addWidget(self.count_lbl)
-        row.addStretch(1)
         self.search.setFixedWidth(280)
         row.addWidget(self.search)
         cl.addLayout(row)
         self.view = make_list(PosterDelegate(win), grid=True)
         self.view.setModel(self.model)
+        more_ahead(self.view, self.model)
         self.view.setSpacing(0)
         self.view.viewport().installEventFilter(self)     # spread the posters over the full width
         self.view.clicked.connect(lambda i: win.open_detail(i.data(Qt.UserRole)))
@@ -1836,7 +2061,7 @@ class GridPage(SectionPage):
     def eventFilter(self, obj, ev):
         if obj is self.view.viewport() and ev.type() == QEvent.Resize:
             cw, ch = PosterDelegate.W + 18, PosterDelegate.H + 12
-            avail = ev.size().width() - 2
+            avail = ev.size().width() - 6          # with less to spare Qt drops the last column
             cols = max(1, avail // cw)
             self.view.setGridSize(QSize(max(cw, avail // cols), ch))
         return super().eventFilter(obj, ev)
@@ -2238,7 +2463,7 @@ class DetailPage(QWidget):
 
         col = QVBoxLayout()
         col.setSpacing(12)
-        self.title = label("", "h1", wrap=True)
+        self.title = label("", "hero", wrap=True)
         col.addWidget(self.title)
         self.meta = QHBoxLayout()
         self.meta.setSpacing(8)
@@ -2295,15 +2520,14 @@ class DetailPage(QWidget):
         url = self.info.get("backdrop") or (self.item.logo if self.item else "")
         pm = self.win.images.get(url, self.width(), self.height(), fill=True) if url else None
         if pm:
-            p.setOpacity(0.2)
             sz = pm.deviceIndependentSize()
             p.drawPixmap(int((self.width() - sz.width()) / 2), int((self.height() - sz.height()) / 2), pm)
-            p.setOpacity(1)
-            g = QLinearGradient(0, 0, 0, self.height())
-            g.setColorAt(0, QColor(7, 9, 13, 110))
-            g.setColorAt(0.7, QColor(7, 9, 13, 245))
-            g.setColorAt(1, QColor(7, 9, 13, 255))
-            p.fillRect(self.rect(), g)
+            p.fillRect(self.rect(), QColor(9, 9, 11, 150 if self.info.get("backdrop") else 195))   # a stretched poster is rough
+            for g, stops in ((QLinearGradient(self.width(), 0, self.width() * 0.15, 0), ((0, 235), (0.55, 200), (1, 0))),
+                             (QLinearGradient(0, self.height(), 0, self.height() * 0.3), ((0, 255), (1, 0)))):
+                for at, al in stops:
+                    g.setColorAt(at, QColor(9, 9, 11, al))
+                p.fillRect(self.rect(), g)
 
     def open(self, item):
         self.item = item
@@ -2382,8 +2606,8 @@ class DetailPage(QWidget):
         p.end()
         self.poster.setPixmap(out)
 
-    def image_loaded(self, url):
-        if self.item and url in (self.info.get("poster"), self.info.get("backdrop"), self.item.logo):
+    def images_loaded(self, urls):
+        if self.item and urls & {self.info.get("poster"), self.info.get("backdrop"), self.item.logo}:
             self._poster()
             self.update()
 
@@ -2693,7 +2917,7 @@ class MVCell(QFrame):
             self.player = Player()
             self.player.attach(self.video)
             self.player.state.connect(self._state)
-        return self.player.ok
+        return not self.player.error
 
     def set_channel(self, item):
         self.item = item
@@ -2741,7 +2965,9 @@ class MVCell(QFrame):
             b.setVisible(has)
 
     def _state(self, st):
-        if st == "playing":
+        if st == "novlc":
+            self.video.msg.setText(self.player.error)
+        elif st == "playing":
             self.retries = 0
             self.video.msg.setText("")
             for ms in (300, 1000, 2500):   # audio tracks appear a moment after playback starts
@@ -2903,8 +3129,16 @@ class AccountPage(QWidget):
         body.addWidget(self._stack, 1)
         outer.addLayout(body, 1)
         lay_app = self._page("المظهر")
+        lay_home = self._page("الرئيسية")
         lay_play = self._page("التشغيل")
+        lay_sound = self._page("الصوت والترجمة")
+        lay_net = self._page("الاتصال")
         lay = self._page("الحساب")
+        self.lay_log = self._page("سجل المشاكل")
+        self._home_card(lay_home)
+        self._sound_card(lay_sound)
+        self._net_card(lay_net)
+        self._log_card(self.lay_log)
 
         card = QFrame()
         card.setObjectName("card")
@@ -2919,9 +3153,10 @@ class AccountPage(QWidget):
         b1 = QPushButton("  تحديث القوائم")
         b1.setIcon(icon("refresh", TXT, size=18))
         b1.clicked.connect(win.reload_all)
-        b2 = QPushButton("  تغيير الاشتراك")
+        b2 = QPushButton("  تسجيل الخروج")
         b2.setIcon(icon("logout", TXT, size=18))
-        b2.clicked.connect(win.logout)
+        b2.clicked.connect(lambda: ask(win, "تسجّل خروج؟", "بنرجع لشاشة الدخول، واشتراكك يبقى محفوظ فيها.", "سجّل خروج", "رجوع")
+                           and win.logout())
         for b in (b1, b2):
             b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b)
@@ -2940,11 +3175,11 @@ class AccountPage(QWidget):
         ac = QVBoxLayout(self.acc_card)
         ac.setContentsMargins(24, 20, 24, 20)
         ac.setSpacing(10)
-        ac.addWidget(label("الحسابات المحفوظة", "h2"))
+        ac.addWidget(label("إدارة الاشتراكات", "h2"))
         self.acc_rows = QVBoxLayout()
         self.acc_rows.setSpacing(8)
         ac.addLayout(self.acc_rows)
-        add = QPushButton("  إضافة حساب")
+        add = QPushButton("  إضافة اشتراك")
         add.setIcon(icon("plus", TXT, size=16))
         add.setCursor(Qt.PointingHandCursor)
         add.clicked.connect(win.logout)
@@ -2979,6 +3214,11 @@ class AccountPage(QWidget):
         r0.addWidget(self.fsize)
         r0.addStretch(1)
         ca.addLayout(r0)
+        self.cb_motion = self._check(ca, "تقليل الحركة: الصور والقوائم تتبدّل بدون حركة", "reduce_motion", False)
+        c2.addWidget(self._row("يفتح التطبيق على", lambda: dict(self.STARTS).get(win.start_page()),
+                               lambda: self._pick_one("يفتح التطبيق على", self.STARTS, "start_page", win.start_page())))
+        c2.addWidget(self._row("ترتيب القنوات", lambda: "الرياضية العربية أولاً" if win.settings.get("sports_first") else "مثل الاشتراك",
+                               self._flip_order))
         r = QHBoxLayout()
         r.addWidget(label("التخزين المؤقت (لو القنوات تقطّع كبّره):"))
         self.buffer = QComboBox()
@@ -3076,6 +3316,182 @@ class AccountPage(QWidget):
         self._layouts.append(l)
         return l
 
+    STARTS = [("home", "الرئيسية"), ("live", "مباشر"), ("follow", "تابِع")]
+    LANGS = [("ar", "العربية"), ("en", "English")]
+
+    # ---- V3 rows: the name, what it is set to, a click changes it
+    def _row(self, name, value, run=None):
+        b = QPushButton()
+        b.setObjectName("setrow")
+        b.setMinimumHeight(px(46))
+        h = QHBoxLayout(b)
+        h.setContentsMargins(16, 6, 16, 6)
+        n, v = label(name), label("", "muted", elide=True)
+        v.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter)
+        for w in (n, v):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        h.addWidget(n)
+        h.addWidget(v, 1)
+        b.setAccessibleName(name)
+
+        def show():
+            v.setText(str(value() or "—"))
+        show()
+        self.__dict__.setdefault("_shows", []).append(show)
+        if run:
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda: (run(), self.show_rows()))
+        else:
+            b.setFocusPolicy(Qt.NoFocus)
+        return b
+
+    def show_rows(self):
+        for f in self._shows:
+            f()
+
+    def _card(self, lay, title, note=""):
+        f = QFrame()
+        f.setObjectName("card")
+        c = QVBoxLayout(f)
+        c.setContentsMargins(24, 20, 24, 20)
+        c.setSpacing(8)
+        c.addWidget(label(title, "h2"))
+        lay.addWidget(f)
+        return c
+
+    def _check(self, lay, text, key, default, then=None):
+        cb = QCheckBox(text)
+        cb.setChecked(bool(self.win.settings.get(key, default)))
+
+        def go(on):
+            self.win.settings[key] = bool(on)
+            self.win.save()
+            if then:
+                then()
+        cb.toggled.connect(go)
+        lay.addWidget(cb)
+        return cb
+
+    def _pick_one(self, title, options, key, cur, then=None):
+        d = PickerDialog(self.win, title, options, [cur])
+        if d.exec() == QDialog.Accepted:
+            self.win.settings[key] = next(iter(d.chosen))
+            self.win.save()
+            if then:
+                then()
+
+    def _home_card(self, lay):
+        w = self.win
+        c = self._card(lay, "الرئيسية")
+        c.addWidget(self._row("مدينة مواقيت الصلاة", lambda: today.city(w.settings.get("prayer_city", "riyadh")).name,
+                              lambda: w.home.prayers.choose()))
+        c.addWidget(self._row("البطولات اللي تتابعها",
+                              lambda: f"{len(w.settings.get('follow_picks', today.DEFAULT_PICKS))} من {len(today.PICKS)}", self._picks))
+        self.cb_scenes = self._check(c, "صور معالم المملكة خلف الرئيسية", "scenes", True, lambda: w.home.show_today() or w.home.update())
+        c.addWidget(label("مواقيت الصلاة بتقويم أم القرى، تنحسب في جهازك بدون إنترنت. «أهم مباريات اليوم» تعرض البطولات اللي تختارها، "
+                          "السعودية أول.", "dim", wrap=True))
+
+    def _picks(self):
+        w = self.win
+        d = PickerDialog(w, "البطولات اللي تتابعها", [(k, n) for k, n, _l in today.PICKS],
+                         w.settings.get("follow_picks", today.DEFAULT_PICKS), multi=True)
+        if d.exec() == QDialog.Accepted:
+            w.settings["follow_picks"] = [k for k, _n, _l in today.PICKS if k in d.chosen]
+            w.save()
+
+    def refresh_home(self):
+        self.show_rows()
+
+    def _flip_order(self):
+        w = self.win
+        w.settings["sports_first"] = not w.settings.get("sports_first", False)
+        w.save()
+        w.rebuild_live()
+
+    def _sound_card(self, lay):
+        s = self.win.settings
+        c = self._card(lay, "الصوت")
+        langs = self.LANGS + [("", "لغة البث الأصلية")]
+        c.addWidget(self._row("اللغة المفضّلة", lambda: dict(langs).get(s.get("audio_lang", "ar")),
+                              lambda: self._pick_one("لغة الصوت المفضّلة", langs, "audio_lang", s.get("audio_lang", "ar"), self._restart_check)))
+        c.addWidget(label("لو البث فيه أكثر من صوت يختار هذي اللغة أول. وتقدر تغيّرها من المشغّل.", "dim", wrap=True))
+        c = self._card(lay, "الترجمة")
+        self.cb_subs = self._check(c, "إظهار الترجمة إذا كانت موجودة", "subs_on", False, self._restart_check)
+        c.addWidget(self._row("لغة الترجمة", lambda: dict(self.LANGS).get(s.get("subs_lang", "ar")),
+                              lambda: self._pick_one("لغة الترجمة", self.LANGS, "subs_lang", s.get("subs_lang", "ar"), self._restart_check)))
+        c.addWidget(label("أغلب القنوات المباشرة ما فيها ترجمة.", "dim"))
+        self.restart_note2 = label("يطبّق التغيير بعد ما تقفل البرنامج وتفتحه.", "dim")
+        self.restart_note2.setStyleSheet(f"color:{HI};")
+        self.restart_note2.hide()
+        lay.addWidget(self.restart_note2)
+
+    def _restart_check(self):
+        on = vlc_options(self.win.settings) != _VLC.get("opts")
+        self.restart_note.setVisible(on)
+        self.restart_note2.setVisible(on)
+
+    def _net_card(self, lay):
+        w = self.win
+        self._probe = "اضغط للفحص"
+        c = self._card(lay, "الاتصال")
+        c.addWidget(self._row("حالة الاتصال بالسيرفر", lambda: "متصل" if w.client else "غير متصل"))
+        c.addWidget(self._row("آخر تحديث للقوائم", lambda: self._when(w.settings.get("lists_at"))))
+        c.addWidget(self._row("فحص الاتصال", lambda: self._probe, self._check_net))
+        c.addWidget(self._row("حدّث القوائم الحين", lambda: "نحدّث…" if w.loading else "اضغط للتحديث", w.reload_all))
+
+    @staticmethod
+    def _when(ts):
+        return f"{day_label(ts)} {hhmm(ts)}" if ts else "—"
+
+    def _check_net(self):
+        client = self.win.client
+        if client is None or self._probe == "نفحص…":
+            return
+        self._probe, t0 = "نفحص…", time.monotonic()
+
+        def done(_info, err):
+            self._probe = f"ما ردّ: {core.human_error(err)}" if err else f"متصل  ·  {int((time.monotonic() - t0) * 1000)} ms"
+            self.show_rows()
+        run_async(client.auth, done)
+
+    def _log_card(self, lay):
+        c = self._card(lay, "سجل المشاكل")
+        c.addWidget(label(f"يحفظ آخر {core.LOG_MAX} مشكلة في جهازك: الأخطاء، والقنوات والقوائم اللي ما اشتغلت، بدون روابط ولا بيانات اشتراكك.", "dim", wrap=True))
+        self.log_rows = QVBoxLayout()
+        self.log_rows.setSpacing(6)
+        c.addLayout(self.log_rows)
+        h = QHBoxLayout()
+        self.b_copy, self.b_clear = QPushButton("نسخ السجل"), QPushButton("مسح السجل")
+        self.b_copy.clicked.connect(lambda: (QApplication.clipboard().setText("\n\n".join(core.problems())), self.b_copy.setText("تم النسخ")))
+        self.b_clear.clicked.connect(lambda: ask(self.win, "تمسح السجل؟", "تنشال كل المشاكل المحفوظة من هذا الجهاز.", "مسح", "رجوع")
+                                     and (core.clear_problems(), self._show_log()))
+        for b in (self.b_copy, self.b_clear):
+            b.setCursor(Qt.PointingHandCursor)
+            h.addWidget(b)
+        h.addStretch(1)
+        c.addLayout(h)
+
+    def _show_log(self):
+        while self.log_rows.count():
+            x = self.log_rows.takeAt(0).widget()
+            if x:
+                x.hide()
+                x.deleteLater()
+        l = core.problems()
+        for e in l:
+            t = label(e, wrap=True)
+            t.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.log_rows.addWidget(t)
+        if not l:
+            self.log_rows.addWidget(label("ما فيه مشاكل محفوظة.", "muted"))
+        self.b_copy.setText("نسخ السجل")
+        for b in (self.b_copy, self.b_clear):
+            b.setVisible(bool(l))
+
+    def enter(self):
+        self.show_rows()
+        self._show_log()
+
     def _fsize(self):
         self.win.settings["ui_scale"] = self.fsize.currentData()
         self.win.save()
@@ -3119,22 +3535,45 @@ class AccountPage(QWidget):
         clear(self.acc_rows)
         cur = account_key(self.win.settings) if self.win.settings.get("mode") else None
         for acc in self.win.settings.get("accounts", []):
+            on = account_key(acc) == cur
+            name = acc.get("name") or account_name(acc)
             r = QHBoxLayout()
-            r.addWidget(label(acc.get("name") or account_name(acc)))
-            if account_key(acc) == cur:
-                t = label("الحالي", "badge")
+            r.setSpacing(10)
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            col.addWidget(label(iso(name), elide=True))
+            exp, seen = core.num(acc.get("exp")), core.num(acc.get("seen"))
+            bits = ["رابط M3U" if acc.get("mode") == "m3u" else
+                    f"{'انتهى' if exp < time.time() else 'ينتهي'} في {time.strftime('%Y-%m-%d', time.localtime(exp))}" if exp else
+                    "تاريخ الانتهاء غير معروف"]
+            if seen:
+                bits.append(f"آخر دخول {time.strftime('%Y-%m-%d', time.localtime(seen))}")
+            col.addWidget(label("   ·   ".join(bits), "dim", elide=True))
+            r.addLayout(col, 1)
+            t = label("نشط  ✓" if on else "غير نشط", "badge")
+            if on:
                 t.setStyleSheet(f"color:{HI}; font-weight:700;")
-                r.addWidget(t)
-            r.addStretch(1)
-            if account_key(acc) != cur:
-                b = QPushButton("تبديل")
+            r.addWidget(t)
+            acts = [("تعديل البيانات", lambda a=acc: self.win.edit_account(a)), ("إزالة", lambda a=acc, o=on, n=name: self._remove(a, o, n))]
+            if not on:
+                acts.insert(0, ("تفعيل", lambda a=acc, n=name: ask(self.win, "تبدّل الاشتراك؟", f"بنشغّل «{iso(n)}» بدل الحالي.", "تفعيل")
+                                and self.win.switch_account(a)))
+            for text, fn in acts:
+                b = QPushButton(text)
                 b.setCursor(Qt.PointingHandCursor)
-                b.clicked.connect(lambda _=False, a=acc: self.win.switch_account(a))
+                b.clicked.connect(lambda _=False, fn=fn: fn())
                 r.addWidget(b)
-            d = ghost("close", "حذف من القائمة", 16, MUTED)
-            d.clicked.connect(lambda _=False, a=acc: self.win.forget_account(a))
-            r.addWidget(d)
             self.acc_rows.addLayout(r)
+
+    def _remove(self, acc, on, name):
+        if on:
+            if ask(self.win, "تزيل الاشتراك النشط؟", "بنرجع لشاشة الدخول، وتقدر تضيفه مرة ثانية.", "إزالة"):
+                for k in ("mode", "xtream", "m3u"):
+                    self.win.settings.pop(k, None)
+                self.win.forget_account(acc)
+                self.win.logout()
+        elif ask(self.win, f"تزيل «{iso(name)}»؟", "ينشال من القائمة، وتقدر تضيفه مرة ثانية.", "إزالة"):
+            self.win.forget_account(acc)
 
     def refresh(self, info):
         while self.rows.count():
@@ -3274,6 +3713,21 @@ class LoginPage(QWidget):
         outer.addStretch(1)
         self.refresh_saved()
 
+    editing = None
+
+    def edit(self, acc):
+        """«تعديل البيانات»: the saved details, ready to change."""
+        m3u = acc.get("mode") == "m3u"
+        (self.b_m3 if m3u else self.b_xt).setChecked(True)
+        self.stack.setCurrentIndex(1 if m3u else 0)
+        if m3u:
+            self.m3u.setText(acc.get("m3u", ""))
+        else:
+            x = acc.get("xtream") or {}
+            for f, k in ((self.server, "server"), (self.user, "username"), (self.pwd, "password")):
+                f.setText(x.get(k, ""))
+        self.editing = acc
+
     def refresh_saved(self):
         while self.saved_rows.count():
             w = self.saved_rows.takeAt(0).widget()
@@ -3284,7 +3738,7 @@ class LoginPage(QWidget):
             b = QPushButton(acc.get("name") or account_name(acc))
             b.setIcon(icon("user", MUTED, size=16))
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, a=acc: self.win.login(a))
+            b.clicked.connect(lambda _=False, a=acc: (setattr(self, "editing", None), self.win.login(a)))
             self.saved_rows.addWidget(b)
         self.saved_box.setVisible(bool(accs))
 
@@ -3380,6 +3834,28 @@ class Toggle(QPushButton):
             p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), h / 2 + 3, h / 2 + 3)
 
 
+def paint_badge(p, r, lg, font):
+    """A competition's badge, drawn: its colour and a short name (no logos are shipped)."""
+    g = QLinearGradient(r.topLeft(), r.bottomLeft())
+    c = QColor(lg.color)
+    g.setColorAt(0, c.lighter(125)); g.setColorAt(1, c)
+    path = QPainterPath(); path.addRoundedRect(r, r.width() * 0.28, r.width() * 0.28)
+    p.fillPath(path, g)
+    p.setPen(QColor(255, 255, 255, 70)); p.drawPath(path)
+    text = lg.badge
+    if not text:                                   # «other matches»: a plain ball
+        p.setPen(QPen(QColor(255, 255, 255, 220), max(1.5, r.width() * 0.06)))
+        p.drawEllipse(r.center(), r.width() * 0.26, r.width() * 0.26)
+        return
+    f = QFont(font)
+    f.setBold(True)
+    size = r.height() * (0.42 if len(text) <= 3 else 0.30 if len(text) <= 5 else 0.22)
+    f.setPixelSize(max(7, int(size)))
+    p.setFont(f)
+    p.setPen(QColor("#FFFFFF"))
+    p.drawText(r, Qt.AlignCenter, text)
+
+
 class LeagueBadge(QWidget):
     """A competition's badge, drawn: its colour and a short name (no logos are shipped)."""
 
@@ -3391,25 +3867,7 @@ class LeagueBadge(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        g = QLinearGradient(r.topLeft(), r.bottomLeft())
-        c = QColor(self.lg.color)
-        g.setColorAt(0, c.lighter(125)); g.setColorAt(1, c)
-        path = QPainterPath(); path.addRoundedRect(r, r.width() * 0.28, r.width() * 0.28)
-        p.fillPath(path, g)
-        p.setPen(QColor(255, 255, 255, 70)); p.drawPath(path)
-        text = self.lg.badge
-        if not text:                                   # «other matches»: a plain ball
-            p.setPen(QPen(QColor(255, 255, 255, 220), max(1.5, r.width() * 0.06)))
-            p.drawEllipse(r.center(), r.width() * 0.26, r.width() * 0.26)
-            return
-        f = QFont(self.font())
-        f.setBold(True)
-        size = r.height() * (0.42 if len(text) <= 3 else 0.30 if len(text) <= 5 else 0.22)
-        f.setPixelSize(max(7, int(size)))
-        p.setFont(f)
-        p.setPen(QColor("#FFFFFF"))
-        p.drawText(r, Qt.AlignCenter, text)
+        paint_badge(p, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), self.lg, self.font())
 
 
 class LeagueHead(QWidget):
@@ -3604,10 +4062,23 @@ class FollowPage(QWidget):
         side = QFrame()
         side.setObjectName("panel")
         side.setFixedWidth(px(290))
+        self.side = side
         sl = QVBoxLayout(side)
         sl.setContentsMargins(18, 20, 18, 18)
         sl.setSpacing(10)
         # V3: today's leagues first; one picks its matches, «كل الدوريات» shows them all again
+        tall, lists = QScrollArea(), QWidget()
+        tall.setWidgetResizable(True)
+        tall.setFrameShape(QFrame.NoFrame)
+        tall.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tall.setStyleSheet("QScrollArea { background: transparent; }")
+        lists.setObjectName("followside")
+        lists.setStyleSheet("QWidget#followside { background: transparent; }")
+        tall.setWidget(lists)
+        sl.addWidget(tall, 1)
+        box, sl = sl, QVBoxLayout(lists)
+        sl.setContentsMargins(0, 0, 4, 0)
+        sl.setSpacing(10)
         sl.addWidget(label("دوريات اليوم", "h2"))
         self.league_box = QVBoxLayout()
         self.league_box.setSpacing(4)
@@ -3631,14 +4102,31 @@ class FollowPage(QWidget):
         il.addWidget(t)
         il.addWidget(label("قبل الموعد بخمس دقائق تطلع لك بطاقة صغيرة. إذا ما ألغيتها، ينقلك البرنامج للقناة "
                            "أول ما يبدأ. وإذا كنت تسجّل، ما ينقلك عشان ما يوقف التسجيل.", "muted", wrap=True))
-        sl.addWidget(info)
+        box.addWidget(info)
+        self.tip = info
         outer.addWidget(side)
         self.refresh_follows()
+
+    def resizeEvent(self, e):
+        small = self.width() < px(1050)            # a small window: the matches need the room
+        self.side.setFixedWidth(px(228 if small else 290))
+        self.tip.setVisible(not small)
+        super().resizeEvent(e)
 
     # ---- state
     def enter(self):
         self.win.refresh_sports()
-        self.show_results()
+        if self.terms() or self._pending or self._sig() != getattr(self, "_drawn", None):
+            self.show_results()
+        else:
+            self.set_status()                    # the same table is still there
+
+    def _sig(self):
+        """What the day's table is made of."""
+        now = time.time()
+        return ([(g["a"], g["b"], g["start"], g["start"] <= now, len(g["rows"])) for g in self.win.todays_games()],
+                [(k, v.get("auto")) for k, v in self.win.reminders.items()], self._only_league,
+                set(getattr(self, "_expanded", ())), self.win.sport_loading, UI["scale"])
 
     def games_changed(self, final=False):
         """New sports schedules came in: redraw the table, at most every 2 s while they arrive."""
@@ -3707,6 +4195,7 @@ class FollowPage(QWidget):
     def show_results(self):
         self.set_status()
         self._pending = []
+        self._drawn = None if self.terms() else self._sig()
         self.inner.setUpdatesEnabled(False)
         while self.rows.count() > 1:
             it = self.rows.takeAt(0)
@@ -3845,7 +4334,7 @@ class FollowPage(QWidget):
         w = self.win
         src = w.sport_guide or w.guide
         cmap = w.sport_map or w.guide_map
-        sport = {eid for eid, it in cmap.items() if SPORT_RE.search(f"{it.cat} {it.name}")}
+        sport = {eid for eid, it in cmap.items() if core.is_sport(it.cat, it.name)}
         with_guide = [eid for eid in sport if src.get(eid)]
         if not sport:
             return ("ما لقينا قنوات رياضية في قائمتك.\n"
@@ -4064,6 +4553,8 @@ class Carousel(QWidget):
         if not self.items:
             return
         self.index = max(0, min(index, len(self.items) - 1))
+        if self.win.settings.get("reduce_motion"):
+            self.pos = float(self.index)
         self._anim.start()
 
     def _step(self):
@@ -4302,12 +4793,12 @@ class Switcher(QWidget):
         live = self.win.live
         q = core.search_norm(self.search.text())
         if q:
-            if live._norm_of is not live.items:
-                live._norm, live._norm_of = [(core.search_norm(i.name), i) for i in live.items or []], live.items
-            digits = q.isdigit()
-            res = [i for n, i in live._norm if q in n or (digits and str(i.num or "") == q)]
-            if digits:                         # the channel with exactly that number comes first
-                res.sort(key=lambda i: str(i.num or "") != q)
+            res = live.find_names(q, self.refilter)
+            if res is None:
+                return
+            if q.isdigit():                    # the channel with exactly that number comes first
+                n = int(q)
+                res = [i for i in live.items or () if n and i.num == n] + [i for i in res if i.num != n]
         else:
             res = live.special_items(self.source)
         self.items = res
@@ -4410,6 +4901,1131 @@ class Switcher(QWidget):
         p.end()
 
 
+# ------------------------------------------------------------------ V3: home, favourites, programme guide
+class Favs(dict):
+    """Favourite keys in your order, used like a set."""
+
+    def __init__(self, keys=()):
+        super().__init__(dict.fromkeys(keys))
+
+    def add(self, k):
+        self.setdefault(k)
+
+    def discard(self, k):
+        self.pop(k, None)
+
+
+def asset_dir():
+    """The scenes of the Kingdom: beside the built program, or shared with the TV app in the source tree."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(here, "ksa"), os.path.join(here, "android", "app", "src", "main", "assets", "ksa")):
+        if os.path.isdir(d):
+            return d
+    return ""
+
+
+class AskDialog(DarkDialog):
+    """V3 question over the window: a title, a line, what to do and the way back."""
+
+    def __init__(self, win, title, text, yes, no="إلغاء"):
+        super().__init__(win)
+        self.setWindowTitle(APP_NAME)
+        self.setMinimumWidth(px(400))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 22)
+        lay.setSpacing(10)
+        lay.addWidget(label("\u200f" + title, "h2", wrap=True))
+        lay.addWidget(label("\u200f" + text, "muted", wrap=True))      # right-to-left even when a Latin name comes first
+        lay.addSpacing(8)
+        row = QHBoxLayout()
+        b = QPushButton(yes)
+        b.setObjectName("primary")
+        b.clicked.connect(self.accept)
+        c = QPushButton(no)
+        c.clicked.connect(self.reject)
+        for x in (b, c):
+            x.setCursor(Qt.PointingHandCursor)
+            row.addWidget(x)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+
+def ask(win, title, text, yes, no="إلغاء"):
+    return AskDialog(win, title, text, yes, no).exec() == QDialog.Accepted
+
+
+class PickerDialog(DarkDialog):
+    """A list to choose from: one (a click chooses), or several with a check each."""
+
+    def __init__(self, win, title, options, chosen, multi=False):
+        super().__init__(win)
+        self.setWindowTitle(title)
+        self.resize(px(430), px(560))
+        self.chosen, self.multi = set(chosen), multi
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        lay.addWidget(label(title, "h2"))
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("بحث…")
+        self.find.setVisible(len(options) > 15)
+        self.find.textChanged.connect(self._filter)
+        lay.addWidget(self.find)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        inner = QWidget()
+        inner.setObjectName("pickinner")
+        inner.setStyleSheet("QWidget#pickinner { background: transparent; }"
+                            f"QPushButton#sidebtn:checked {{ background: {SURF2}; color: {TXT}; border: 1px solid {HI}; }}")
+        scroll.setWidget(inner)
+        col = QVBoxLayout(inner)
+        col.setContentsMargins(0, 0, 6, 0)
+        col.setSpacing(6)
+        self.btns = []
+        for key, name in options:
+            b = QPushButton(name)
+            b.setObjectName("sidebtn")
+            b.setCheckable(True)
+            b.setChecked(key in self.chosen)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda on, k=key: self._pick(k, on))
+            col.addWidget(b)
+            self.btns.append(b)
+        col.addStretch(1)
+        lay.addWidget(scroll, 1)
+        if multi:
+            ok = QPushButton("تم")
+            ok.setObjectName("primary")
+            ok.setCursor(Qt.PointingHandCursor)
+            ok.clicked.connect(self.accept)
+            lay.addWidget(ok)
+        at = next((b for b in self.btns if b.isChecked()), None)
+        if at:
+            QTimer.singleShot(0, lambda: scroll.ensureWidgetVisible(at))
+
+    def _filter(self, text):
+        q = core.search_norm(text)
+        for b in self.btns:
+            b.setVisible(q in core.search_norm(b.text()))
+
+    def _pick(self, key, on):
+        if self.multi:
+            (self.chosen.add if on else self.chosen.discard)(key)
+        else:
+            self.chosen = {key}
+            self.accept()
+
+
+class CardDelegate(QStyledItemDelegate):
+    """A 16:9 card: a channel's logo in the middle or a film's picture across, the name inside at the bottom."""
+
+    def __init__(self, win, w=184, h=104):
+        super().__init__()
+        self.win, self.w, self.h = win, w, h
+        self.moving = False
+
+    def sizeHint(self, opt, idx):
+        return QSize(px(self.w) + 14, px(self.h) + 14)
+
+    def paint(self, p, opt, idx):
+        it = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = px(self.w), px(self.h)
+        r = QRect(opt.rect.center().x() - w // 2, opt.rect.center().y() - h // 2, w, h)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(r), 14, 14)
+        p.fillPath(path, QColor(SURF2))
+        p.setClipPath(path)
+        live = it.kind == "live"
+        box = r.adjusted(w // 4, h // 8, -w // 4, -h // 3) if live else r
+        pm = self.win.images.get(it.logo, box.width(), box.height(), fill=not live)
+        if pm:
+            sz = pm.deviceIndependentSize()
+            # a poster is taller than the card: keep its upper part, where the faces are
+            p.drawPixmap(int(box.center().x() - sz.width() / 2), int(box.top() - (sz.height() - box.height()) * (0.5 if live else 0.2)), pm)
+        elif live:
+            n = px(34)
+            p.drawPixmap(box.center().x() - n // 2, box.center().y() - n // 2, svg_pixmap("tv", DIM, n))
+        g = QLinearGradient(0, r.bottom() - h * 0.55, 0, r.bottom())
+        g.setColorAt(0, QColor(9, 9, 11, 0))
+        g.setColorAt(1, QColor(9, 9, 11, 217))
+        p.fillRect(r, g)
+        f = _font(opt.font, bold=True)
+        p.setFont(f)
+        p.setPen(QColor(TXT))
+        name = core.clean_name(it.name) if live else it.name
+        p.drawText(r.adjusted(12, 0, -12, -9), Qt.AlignBottom | Qt.AlignRight | Qt.AlignAbsolute if opt.direction == Qt.RightToLeft
+                   else Qt.AlignBottom | Qt.AlignLeft, elide(QFontMetrics(f), name, w - 24))
+        pos = self.win.positions.get(it.key)
+        if pos:
+            done = QRect(r.left(), r.bottom() - 3, max(4, int(w * min(1, pos[0] / max(pos[1], 1)))), 4)
+            if opt.direction == Qt.RightToLeft:
+                done.moveRight(r.right())
+            p.fillRect(done, QColor(ACC))
+        p.setClipping(False)
+        chosen = self.moving and bool(opt.state & QStyle.State_Selected)
+        if chosen or opt.state & (QStyle.State_MouseOver | (QStyle.State_Selected if opt.state & QStyle.State_HasFocus else QStyle.State_None)):
+            p.setPen(QPen(QColor(HI if chosen else ACC), 2.6))
+            p.drawPath(path)
+        p.restore()
+
+
+class MatchDelegate(QStyledItemDelegate):
+    """«أهم مباريات اليوم»: the competition's badge, the two sides, when and where, and what a click does."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def sizeHint(self, opt, idx):
+        return QSize(px(330) + 12, px(92) + 10)
+
+    def paint(self, p, opt, idx):
+        g = idx.data(Qt.UserRole)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(6, 5, -6, -5)
+        hot = bool(opt.state & QStyle.State_MouseOver) or bool(opt.state & QStyle.State_Selected and opt.state & QStyle.State_HasFocus)
+        _rounded(p, r, 16, ACC if hot else "#e016171c")
+        fg, sub = (ON_ACC, "#45474f") if hot else (TXT, MUTED)
+        box = _Box(r, opt.direction == Qt.RightToLeft)
+        b = px(44)
+        paint_badge(p, QRectF(box(14, (r.height() - b) // 2, b, b)), g["league"], opt.font)
+        live = g["start"] <= time.time()
+        it, e, eid = g["rows"][0]
+        small = _font(opt.font, 0.85, True)
+        act = "شاهد الآن" if live else "✓ محفوظ" if f"{eid}|{e[0]}" in self.win.reminders else "ذكّرني"
+        aw = QFontMetrics(small).horizontalAdvance(act) + 24
+        ar = box(r.width() - aw - 12, (r.height() - px(28)) // 2, aw, px(28))
+        _rounded(p, ar, px(14), ON_ACC if hot else ACC)
+        p.setFont(small)
+        p.setPen(QColor(ACC if hot else ON_ACC))
+        p.drawText(ar, Qt.AlignCenter, act)
+        x = 14 + b + 12
+        tw = r.width() - x - aw - 22
+        bold = _font(opt.font, 1.02, True)
+        p.setFont(bold)
+        p.setPen(QColor(fg))
+        mid = r.height() // 2
+        fm = QFontMetrics(bold)
+        both = f"{g['a']}  ×  {g['b']}"
+        if fm.horizontalAdvance(both) > tw:         # two long names: each on its own line
+            lines = [elide(fm, g["a"], tw), elide(fm, g["b"], tw)]
+        else:
+            lines = [f"{iso(g['a'])}  ×  {iso(g['b'])}"]
+        lh = fm.height()
+        top = mid - (len(lines) * lh + QFontMetrics(small).height()) // 2
+        for i, t in enumerate(lines):
+            p.drawText(box(x, top + i * lh, tw, lh), box.lead() | Qt.AlignVCenter, t)
+        f2 = _font(opt.font, 0.85)
+        p.setFont(f2)
+        p.setPen(QColor("#b3202a" if live and hot else RED if live else sub))
+        when = "● مباشر" if live else f"{hhmm(g['start'])}" + ("" if day_label(g["start"]) == "اليوم" else f" {day_label(g['start'])}")
+        when += "  ·  "
+        p.drawText(box(x, top + len(lines) * lh, tw, QFontMetrics(f2).height() + 2), box.lead() | Qt.AlignVCenter,
+                   when + elide(QFontMetrics(f2), core.clean_name(it.name), max(20, tw - QFontMetrics(f2).horizontalAdvance(when) - 12)))
+        p.restore()
+
+
+class RowView(QListView):
+    """A row that moves sideways with its arrows or a sideways wheel; the ordinary wheel moves the page."""
+
+    def wheelEvent(self, e):
+        d = e.angleDelta()
+        if abs(d.x()) > abs(d.y()) or e.modifiers() & Qt.ShiftModifier:
+            self.slide(-(d.x() or d.y()) * (-1 if self.layoutDirection() == Qt.RightToLeft else 1))
+            e.accept()
+        else:
+            e.ignore()
+
+    def slide(self, dx):
+        b = self.horizontalScrollBar()
+        b.setValue(b.value() + dx)
+
+
+class HomeRow(QWidget):
+    """A titled row of cards on the home page."""
+
+    def __init__(self, title, delegate, items, opened, rested):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        head = QHBoxLayout()
+        head.addWidget(label(title, "h2"))
+        head.addStretch(1)
+        self.prev, self.next = ghost("chevr", "السابق", 18), ghost("chevl", "التالي", 18)
+        head.addWidget(self.prev)
+        head.addWidget(self.next)
+        lay.addLayout(head)
+        v = self.view = RowView()
+        v.setItemDelegate(delegate)
+        v.setMouseTracking(True)
+        v.setFlow(QListView.LeftToRight)
+        v.setWrapping(False)
+        v.setHorizontalScrollMode(QListView.ScrollPerPixel)
+        v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        v.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        v.setSelectionMode(QListView.SingleSelection)
+        v.setCursor(Qt.PointingHandCursor)
+        v.setAccessibleName(title)
+        self.model = ListModel()
+        v.setModel(self.model)
+        self.model.set_items(items)
+        v.setFixedHeight(delegate.sizeHint(None, None).height() + 4)
+        v.clicked.connect(lambda i: opened(i.data(Qt.UserRole)))
+        v.activated.connect(lambda i: opened(i.data(Qt.UserRole)) if v.hasFocus() and not v.underMouse() else None)
+        v.entered.connect(lambda i: rested(i.data(Qt.UserRole)))
+        v.viewport().installEventFilter(self)
+        self._rested = rested
+        lay.addWidget(v)
+        step = lambda d: v.slide(d * int(v.viewport().width() * 0.8))  # noqa: E731
+        self.prev.clicked.connect(lambda: step(-1))
+        self.next.clicked.connect(lambda: step(1))
+        v.horizontalScrollBar().rangeChanged.connect(lambda *_: self._arrows())
+        v.horizontalScrollBar().valueChanged.connect(lambda *_: self._arrows())
+        self._arrows()
+
+    def _arrows(self):
+        b = self.view.horizontalScrollBar()
+        for w, on in ((self.prev, b.value() > b.minimum()), (self.next, b.value() < b.maximum())):
+            w.setVisible(b.maximum() > b.minimum())
+            w.setEnabled(on)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Leave:
+            self._rested(None)
+        return False
+
+
+class PrayerCard(QFrame):
+    """The city's prayers, the next one marked with how long until it. A click chooses the city."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("praycard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedWidth(px(330))
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName("مواقيت الصلاة")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 13, 16, 13)
+        lay.setSpacing(5)
+        self.title = label("", "muted")
+        self.next = label("", "h2")
+        self.hint = label("", "dim")
+        lay.addWidget(self.title)
+        lay.addWidget(self.next)
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self.cells = []
+        for i in range(6):
+            f = QFrame()
+            f.setObjectName("praycell")
+            h = QHBoxLayout(f)
+            h.setContentsMargins(10, 4, 10, 4)
+            n, t = label("", "prayname"), label("", "praytime")
+            h.addWidget(n)
+            h.addStretch(1)
+            h.addWidget(t)
+            grid.addWidget(f, i // 2, i % 2)
+            self.cells.append((f, n, t))
+        lay.addLayout(grid)
+        lay.addWidget(self.hint)
+        self.refresh()
+
+    def refresh(self):
+        c = today.city(self.win.settings.get("prayer_city", "riyadh"))
+        now = time.time()
+        nx = today.next_prayer(c, now)
+        mins = max(0, int((nx.at - now) // 60))
+        h, m = divmod(mins, 60)
+        left = " و".join(x for x in ({1: "ساعة", 2: "ساعتين"}.get(h, f"{h} {'ساعات' if h <= 10 else 'ساعة'}") if h else "",
+                                     ar_minutes(m) if m else "") if x)
+        self.title.setText(f"مواقيت الصلاة  ·  {c.name}")
+        self.next.setText(f"{nx.name} بعد {left}" if mins else f"{nx.name} الآن")
+        self.hint.setText("" if self.win.settings.get("prayer_city") else "اضغط هنا لاختيار مدينتك")
+        self.hint.setVisible(bool(self.hint.text()))
+        for (f, n, t), p in zip(self.cells, today.prayers(c)):
+            on = p.name == nx.name and p.at == nx.at
+            n.setText(p.name)
+            t.setText(today.city_hhmm(c, p.at))
+            for w in (f, n, t):
+                if w.property("on") != on:
+                    w.setProperty("on", on)
+                    repolish(w)
+
+    def choose(self):
+        s = self.win.settings
+        d = PickerDialog(self.win, "مدينة مواقيت الصلاة", [(c.key, c.name) for c in today.CITIES], [s.get("prayer_city", "riyadh")])
+        if d.exec() == QDialog.Accepted:
+            s["prayer_city"] = next(iter(d.chosen))
+            self.win.save()
+            self.refresh()
+            self.win.account.refresh_home()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.choose()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.choose()
+        else:
+            super().keyPressEvent(e)
+
+
+class HomePage(QWidget):
+    """«الرئيسية» (V3): today over a scene of the Kingdom — the date, a greeting, the prayer times — then the
+    day's big matches and rows to pick up from. Resting on a card shows it large; a click opens it."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.scene = int(time.time() // 86400) % len(today.SCENES)
+        self._scene_pic, self._scene_wait = ((None, None), None), False    # ((file, size), picture ready to draw)
+        self._dark = (None, None)           # the same for a film's picture
+        self._film = None                   # the film the mouse rests on: its picture behind
+        self._from, self._fade = None, 1.0
+        self._anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=250)
+        self._anim.valueChanged.connect(self._fading)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(34, 20, 34, 10)
+        outer.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(24)
+        col = QVBoxLayout()
+        col.setSpacing(6)
+        self.kicker = label("", "muted")
+        self.title = label("", "hero", elide=True)
+        self.meta = label("", "muted", elide=True)
+        col.addWidget(self.kicker)
+        col.addWidget(self.title)
+        col.addWidget(self.meta)
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        for text, ic, key in (("مباشر", "live", "live"), ("المفضلة", "star", "fav"), ("دليل البرامج", "list", "guide")):
+            b = QPushButton("  " + text)
+            b.setObjectName("primary" if key == "live" else "")
+            b.setIcon(icon(ic, ON_ACC if key == "live" else TXT, size=17))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: win.show_section(k))
+            btns.addWidget(b)
+        btns.addStretch(1)
+        col.addSpacing(8)
+        col.addLayout(btns)
+        self.status = label("", "muted", wrap=True)
+        col.addWidget(self.status)
+        self.retry = QPushButton("حاول مرة ثانية")
+        self.retry.setCursor(Qt.PointingHandCursor)
+        self.retry.clicked.connect(lambda: (win.load_section("live"), self.refresh()))
+        self.retry.hide()
+        col.addWidget(self.retry, 0, Qt.AlignLeft)
+        col.addStretch(1)
+        top.addLayout(col, 1)
+        self.prayers = PrayerCard(win)
+        top.addWidget(self.prayers, 0, Qt.AlignTop)
+        outer.addLayout(top)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        inner = QWidget()
+        inner.setObjectName("homeinner")
+        inner.setStyleSheet("QWidget#homeinner { background: transparent; }")
+        self.rows = QVBoxLayout(inner)
+        self.rows.setContentsMargins(0, 0, 6, 0)
+        self.rows.setSpacing(12)
+        self.rows.addStretch(1)
+        self.scroll.setWidget(inner)
+        outer.addWidget(self.scroll, 1)
+        self._sig = None
+        self._resting = None
+        self._rest = QTimer(self, singleShot=True, interval=350, timeout=self._rested)
+        self._scene_t = QTimer(self, interval=20000, timeout=self._next_scene)
+        self._pray_t = QTimer(self, interval=30000, timeout=self._minute)
+        self._games_t = QTimer(self, singleShot=True, interval=1500, timeout=self.refresh)
+        self.show_today()
+
+    # ---- the large part
+    def show_today(self):
+        self.kicker.setText(today.date_line())
+        self.title.setText(today.greeting())
+        sc = today.SCENES[self.scene]
+        self.meta.setText(f"{sc[1]}  ·  {sc[2]}" if self.win.settings.get("scenes", True) else "")
+        self._picture(None)
+
+    def _rest_on(self, x):
+        self._resting = x
+        self._rest.start()
+
+    def _rested(self):
+        x = self._resting
+        if x is None:
+            self.show_today()
+        elif isinstance(x, dict):
+            live = x["start"] <= time.time()
+            self.kicker.setText(x["league"].name)
+            self.title.setText(f"{iso(x['a'])}  ×  {iso(x['b'])}")
+            n = len(x["rows"])
+            self.meta.setText(("● مباشر الحين" if live else f"يبدأ {hhmm(x['start'])}") + "   ·   " + iso(core.clean_name(x["rows"][0][0].name))
+                              + (f"   ·   {n} {'قنوات' if n <= 10 else 'قناة'}" if n > 1 else ""))
+            self._picture(None)
+        else:
+            live = x.kind == "live"
+            e = self.win.epg_now(x) if live else None
+            pos = self.win.positions.get(x.key)
+            self.kicker.setText(iso(core.category_display(x.cat)))
+            self.title.setText(iso(core.clean_name(x.name) if live else x.name))
+            self.meta.setText(f"الحين: {iso(e['title'])}" if e else "قناة مباشرة" if live else
+                              "   ·   ".join(t for t in (x.year, f"وقفت عند {fmt_ms(pos[0])}" if pos else "") if t))
+            self._picture(None if live else x.logo)
+
+    def _minute(self):
+        if self.isVisible():
+            self.prayers.refresh()
+            if self._resting is None:
+                self.show_today()
+
+    def _next_scene(self):
+        s = self.win.settings
+        if self.isVisible() and self._resting is None and s.get("scenes", True) and not s.get("reduce_motion") and not self.win.isMinimized():
+            self.scene = (self.scene + 1) % len(today.SCENES)
+            self.show_today()
+            self.update()                          # asks for the new one; it fades in when it is ready
+
+    def _picture(self, url):
+        if url != self._film:
+            before = self._current()
+            self._film = url
+            self._cross(before)
+
+    def _cross(self, before):
+        self._from = before
+        self._anim.stop()
+        if before is None or self.win.settings.get("reduce_motion") or not self.isVisible():
+            self._from, self._fade = None, 1.0
+            self.update()
+        else:
+            self._anim.start()
+
+    def _fading(self, v):
+        self._fade = float(v)
+        if v >= 1.0:
+            self._from = None
+        self.update()
+
+    @staticmethod
+    def _darken(img, w, h):
+        """Dark under the rows, on the text's side and at the top."""
+        p = QPainter(img)
+        for g, stops in ((QLinearGradient(0, h, 0, h * 0.25), ((0, 255), (0.55, 215), (1, 60))),
+                         (QLinearGradient(w, 0, w * 0.3, 0), ((0, 215), (1, 0))),
+                         (QLinearGradient(0, 0, 0, h * 0.25), ((0, 150), (1, 0)))):
+            for at, al in stops:
+                g.setColorAt(at, QColor(9, 9, 11, al))
+            p.fillRect(QRect(0, 0, w, h), g)
+        p.end()
+
+    def _current(self):
+        size = (self.width(), self.height())
+        if self._film:
+            pm = self.win.images.get(self._film, *size, fill=True)
+            if pm:
+                if self._dark[0] != (self._film, size):
+                    out = QPixmap(pm.size())
+                    out.setDevicePixelRatio(pm.devicePixelRatio())
+                    out.fill(QColor(BG))
+                    p = QPainter(out); p.drawPixmap(0, 0, pm); p.end()
+                    self._darken(out, *size)
+                    self._dark = (self._film, size), out
+                return self._dark[1]
+        if not self.win.settings.get("scenes", True):
+            return None
+        f = today.SCENES[self.scene][0]
+        if (f, size) != self._scene_pic[0] and not self._scene_wait and min(size) > 0:
+            self._scene_wait = True
+            dpr, d = self.devicePixelRatioF(), asset_dir()
+
+            def work():
+                r = QImageReader(os.path.join(d or "", f))
+                tw, th, src = int(size[0] * dpr), int(size[1] * dpr), r.size()
+                if not d or not src.isValid():
+                    return None
+                k = max(tw / src.width(), th / src.height())
+                sw, sh = max(tw, round(src.width() * k)), max(th, round(src.height() * k))
+                if k < 1:
+                    r.setScaledSize(QSize(sw, sh))
+                img = r.read()
+                if img.isNull():
+                    return None
+                if k >= 1:
+                    img = img.scaled(sw, sh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                img = img.copy((sw - tw) // 2, (sh - th) // 2, tw, th).convertToFormat(QImage.Format_RGB32)
+                img.setDevicePixelRatio(dpr)
+                self._darken(img, *size)
+                return img
+
+            def ready(img, _err):
+                self._scene_wait = False
+                before, was = self._scene_pic[1], self._scene_pic[0]
+                self._scene_pic = (f, size), QPixmap.fromImage(img) if img is not None else None
+                if self._film is None and before is not None and was[1] == size:
+                    self._cross(before)
+                else:
+                    self.update()
+            run_async(work, ready)
+        return self._scene_pic[1]                  # the one before, until the new one is ready
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        p.fillRect(self.rect(), QColor(BG))
+        for x, o in ((self._from, 1.0), (self._current(), self._fade)):
+            if x is not None:
+                sz = x.deviceIndependentSize()
+                p.setOpacity(o)
+                p.drawPixmap(int((w - sz.width()) / 2), int((h - sz.height()) / 2), x)
+
+    # ---- the rows
+    def enter(self):
+        w = self.win
+        self._resting = None
+        self.prayers.refresh()
+        self.show_today()
+        self._scene_t.start()
+        self._pray_t.start()
+        self.refresh()
+        if w.client is None:                        # still signing in: filled when the channels arrive
+            return
+        if "live" not in w.data:
+            w.load_section("live")
+        elif w.client_kind() == "xtream":
+            w.refresh_sports()
+            if w.positions and "vod" not in w.data:
+                w.load_section("vod")               # only when there is a film half watched to show
+
+    def later(self):
+        """Something it shows has changed: redraw soon, once however many changes arrive."""
+        if self.isVisible() and not self._games_t.isActive():
+            self._games_t.start()
+
+    def refresh(self):
+        w = self.win
+        err = w.load_errors.get("live")
+        loading = "live" in w.loading or ("live" not in w.data and not err)
+        self.status.setText("نحمّل قائمة القنوات من مزوّدك…" if loading else f"ما قدرنا نحمّل القنوات: {err}" if err else "")
+        self.status.setVisible(bool(self.status.text()))
+        self.retry.setVisible(bool(err) and not loading)
+        idx = w.live_index()
+        picks = w.settings.get("follow_picks", today.DEFAULT_PICKS)
+        games = today.big_matches(w.todays_games(), picks)
+        cont = []
+        if "vod" in w.data and w.positions:
+            films = w.vod.index
+            cont = [films[k] for k in reversed(list(w.positions)) if k in films][:20]
+        favs = w.fav_list("live")[:30]
+        seen = {i.key for i in favs}
+        recent = [idx[k] for k in w.recent if k in idx and k not in seen][:20]
+        rows = [("أهم مباريات اليوم", games), ("أكمل المشاهدة", cont), ("قنواتك المفضلة", favs),
+                ("آخر القنوات" if favs else "شاهدتها مؤخراً", recent), ("أفلامك المفضلة", w.fav_list("vod")[:30]),
+                ("مسلسلاتك المفضلة", w.fav_list("series")[:30])]
+        now = time.time()
+        sig = [(t, [(x["a"], x["b"], x["start"], x["start"] <= now, len(x["rows"])) if isinstance(x, dict) else x.key for x in l]) for t, l in rows]
+        if sig == self._sig:
+            for r in self.findChildren(HomeRow):
+                r.view.viewport().update()
+            return
+        self._sig = sig
+        bar = self.scroll.verticalScrollBar()
+        keep = bar.value()
+        while self.rows.count() > 1:
+            x = self.rows.takeAt(1).widget()
+            if x:
+                x.hide()
+                x.deleteLater()
+        for t, l in rows:
+            if l:
+                d = MatchDelegate(w) if isinstance(l[0], dict) else CardDelegate(w)
+                r = HomeRow(t, d, l, self.open, self._rest_on)
+                d.setParent(r)
+                self.rows.addWidget(r)
+        QTimer.singleShot(0, lambda: bar.setValue(keep))
+
+    def open(self, x):
+        w = self.win
+        if not isinstance(x, dict):
+            w.watch(x) if x.kind == "live" else w.open_detail(x)
+            return
+        it, e, eid = x["rows"][0]
+        if x["start"] <= time.time():
+            if len(x["rows"]) == 1:
+                w.watch(it)
+                return
+            m = QMenu(self)                        # V3: a match on several channels asks which
+            menu_header(m, "اختر القناة الناقلة")
+            for c, _e, _id in x["rows"][:20]:
+                m.addAction(icon("play", TXT, size=14), core.clean_name(c.name), lambda c=c: w.watch(c))
+            m.exec(QCursor.pos())
+        else:
+            rid = f"{eid}|{e[0]}"
+            w.set_reminder(rid, it, e, rid not in w.reminders, False)
+            self.status.setText("✓  بننبهك قبلها بخمس دقائق" if rid in w.reminders else "شلناها من تنبيهاتك")
+            self.status.show()
+            for r in self.findChildren(HomeRow):
+                r.view.viewport().update()
+
+
+class FavPage(QWidget):
+    """«المفضلة» (V3): channels, films and series you starred, in your order."""
+    TABS = (("live", "القنوات"), ("vod", "الأفلام"), ("series", "المسلسلات"))
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.kind, self.mode = "live", ""          # mode: "" opens, "move" reorders, "remove" takes out
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(30, 22, 30, 18)
+        lay.setSpacing(12)
+        lay.addWidget(label("المفضلة", "h1"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.tabs = QButtonGroup(self)
+        for k, t in self.TABS:
+            b = QPushButton(t)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setChecked(k == self.kind)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=k: self.show_kind(k))
+            self.tabs.addButton(b)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.delegate, self.posters = CardDelegate(win, 232, 132), PosterDelegate(win)
+        self.view = make_list(self.delegate, grid=True)
+        self.view.setSpacing(0)
+        self.model = ListModel()
+        self.view.setModel(self.model)
+        self.view.clicked.connect(lambda i: self._click(i.row()))
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._menu)
+        self.view.installEventFilter(self)
+        lay.addWidget(self.view, 1)
+        self.empty = EmptyState()
+        lay.addWidget(self.empty, 1)
+        self.note = label("", "muted")
+        lay.addWidget(self.note)
+        self.actions = QWidget()
+        al = QHBoxLayout(self.actions)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(10)
+        self.b_remove = QPushButton("إزالة من المفضلة")
+        self.b_move = QPushButton("تغيير الترتيب")
+        self.b_before, self.b_after = QPushButton("قدّمها"), QPushButton("أخّرها")
+        for b, fn in ((self.b_remove, lambda: self.set_mode("" if self.mode == "remove" else "remove")),
+                      (self.b_move, lambda: self.set_mode("" if self.mode == "move" else "move")),
+                      (self.b_before, lambda: self.move(-1)), (self.b_after, lambda: self.move(1))):
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            al.addWidget(b)
+        al.addStretch(1)
+        lay.addWidget(self.actions)
+
+    def enter(self):
+        if "live" not in self.win.data:
+            self.win.load_section("live")
+        self.set_mode("")
+        self.refresh()
+
+    def show_kind(self, k):
+        self.kind = k
+        self.tabs.buttons()[[t[0] for t in self.TABS].index(k)].setChecked(True)
+        self.view.setItemDelegate(self.delegate if k == "live" else self.posters)
+        self.set_mode("")
+        self.refresh()
+
+    def set_mode(self, mode):
+        self.mode = mode
+        self.delegate.moving = mode == "move"
+        self.b_remove.setVisible(mode != "move")
+        self.b_move.setVisible(mode != "remove")
+        self.b_remove.setText("تم" if mode == "remove" else "إزالة من المفضلة")
+        self.b_move.setText("تم" if mode == "move" else "تغيير الترتيب")
+        self.b_before.setVisible(mode == "move")
+        self.b_after.setVisible(mode == "move")
+        self.note.setText({"move": "اختر بطاقة، وانقلها بالأسهم أو بالأزرار", "remove": "اضغط على اللي تبي تشيله"}.get(mode, ""))
+        if mode == "move" and self.model.rowCount() and not self.view.currentIndex().isValid():
+            self.view.setCurrentIndex(self.model.index(0))
+        if mode == "move":
+            self.view.setFocus()
+        self.view.viewport().update()
+
+    def refresh(self):
+        items = self.win.fav_list(self.kind)
+        cur = self.view.currentIndex().row()
+        self.model.set_items(items)
+        if 0 <= cur < len(items):
+            self.view.setCurrentIndex(self.model.index(cur))
+        self.view.setVisible(bool(items))
+        self.empty.setVisible(not items)
+        self.actions.setVisible(bool(items))
+        self.b_move.setEnabled(len(items) > 1)
+        if items:
+            return
+        if self.kind == "live" and "live" in self.win.loading:
+            self.empty.setText("جاري التحميل…")
+            return
+        what, where = {"live": ("شغّل أي قناة واضغط نجمة المفضلة تحت الصورة عشان تلقاها هنا.", "تصفّح القنوات"),
+                       "vod": ("افتح أي فيلم واضغط «أضف للمفضلة» عشان يطلع هنا.", "تصفّح الأفلام"),
+                       "series": ("افتح أي مسلسل واضغط «أضف للمفضلة» عشان يطلع هنا.", "تصفّح المسلسلات")}[self.kind]
+        self.empty.setText("المفضلة فارغة\n\n" + what)
+        self.empty.show_action(where, lambda k=self.kind: self.win.show_section(k))
+
+    def _click(self, row):
+        it = self.model.items[row]
+        if self.mode == "remove":
+            self.remove(it)
+        elif not self.mode:
+            self.win.watch(it) if it.kind == "live" else self.win.open_detail(it)
+
+    def _menu(self, pos):
+        i = self.view.indexAt(pos)
+        if not i.isValid():
+            return
+        it = i.data(Qt.UserRole)
+        m = QMenu(self)
+        m.addAction("إزالة من المفضلة", lambda: self.remove(it))
+        m.addAction("تغيير الترتيب", lambda: (self.view.setCurrentIndex(i), self.set_mode("move")))
+        m.exec(self.view.viewport().mapToGlobal(pos))
+
+    def remove(self, it):
+        what = {"live": "القناة", "vod": "الفيلم"}.get(it.kind, "المسلسل")
+        name = core.clean_name(it.name) if it.kind == "live" else it.name
+        if ask(self.win, f"إزالة {what} من المفضلة؟", f"«{iso(name)}» بيبقى موجود في {'كل القنوات' if it.kind == 'live' else 'المكتبة'}.", "إزالة"):
+            self.win.toggle_fav(it)
+            self.refresh()
+            if not self.model.rowCount():
+                self.set_mode("")
+
+    def move(self, d):
+        i = self.view.currentIndex().row()
+        items = self.model.items
+        d = max(-i, min(d, len(items) - 1 - i))
+        if self.mode != "move" or i < 0 or not d:
+            return
+        items = list(items)
+        items.insert(i + d, items.pop(i))
+        self.win.reorder_favs([x.key for x in items])
+        self.model.set_items(items)
+        self.view.setCurrentIndex(self.model.index(i + d))
+
+    def eventFilter(self, obj, ev):
+        if obj is self.view and ev.type() == QEvent.KeyPress:
+            k = ev.key()
+            if self.mode == "move":
+                cols = max(1, self.view.viewport().width() // self.view.itemDelegate().sizeHint(None, None).width())
+                d = {Qt.Key_Right: -1, Qt.Key_Left: 1, Qt.Key_Up: -cols, Qt.Key_Down: cols}.get(k)
+                if d:
+                    self.move(d)
+                    return True
+                if k in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+                    self.set_mode("")
+                    return True
+            elif k in (Qt.Key_Return, Qt.Key_Enter) and self.view.currentIndex().isValid():
+                self._click(self.view.currentIndex().row())
+                return True
+        return False
+
+
+class GuideDelegate(QStyledItemDelegate):
+    """A channel's line in the programme guide: its name, then each programme as wide as it is long."""
+    GAP = 6
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+
+    @staticmethod
+    def name_w():
+        return px(210)
+
+    def sizeHint(self, opt, idx):
+        return QSize(200, px(50) + self.GAP)
+
+    def cells(self, rect, it, rtl):
+        """[(rect, programme)] of the shown hours; also used to know what a click is on."""
+        pg = self.page
+        x0 = self.name_w() + self.GAP
+        box, room = _Box(rect, rtl), rect.width() - x0
+        out = []
+        for e in pg.progs.get(it.key) or ():
+            a, b = max(e[0], pg.start), min(e[1], pg.start + pg.SPAN)
+            if b > a:
+                x = x0 + int((a - pg.start) * room / pg.SPAN)
+                w = int((b - a) * room / pg.SPAN) - self.GAP
+                if w > 3:
+                    out.append((box(x, 0, w, rect.height() - self.GAP), e))
+        return out
+
+    def paint(self, p, opt, idx):
+        it = idx.data(Qt.UserRole)
+        pg = self.page
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        rtl = opt.direction == Qt.RightToLeft
+        box = _Box(opt.rect, rtl)
+        h = opt.rect.height() - self.GAP
+        nr = box(0, 0, self.name_w(), h)
+        _rounded(p, nr, 12, SURF2 if pg.hover == (idx.row(), None) else SURF)
+        f = _font(opt.font, bold=True)
+        p.setFont(f)
+        p.setPen(QColor(TXT))
+        p.drawText(nr.adjusted(14, 0, -14, 0), box.lead() | Qt.AlignVCenter, elide(QFontMetrics(f), core.clean_name(it.name), nr.width() - 28))
+        cells = self.cells(opt.rect, it, rtl)
+        now = time.time()
+        fm = QFontMetrics(opt.font)
+        p.setFont(opt.font)
+        for r, e in cells:
+            on = e[0] <= now < e[1]
+            hot = pg.hover == (idx.row(), e[0])
+            _rounded(p, r, 12, ACC if hot else "#2b2e38" if on else SURF2)
+            p.setPen(QColor(ON_ACC if hot else TXT if on else MUTED))
+            saved = pg.rid(it, e) in pg.win.reminders
+            if r.width() > 30:
+                p.drawText(r.adjusted(11, 0, -11, 0), box.lead() | Qt.AlignVCenter, elide(fm, ("✓ " if saved else "") + e[2], r.width() - 22))
+        if not cells:
+            r = box(self.name_w() + self.GAP, 0, opt.rect.width() - self.name_w() - self.GAP, h)
+            _rounded(p, r, 12, SURF)
+            p.setPen(QColor(DIM))
+            p.drawText(r.adjusted(14, 0, -14, 0), box.lead() | Qt.AlignVCenter, "لا يوجد جدول" if it.key in pg.progs else "…")
+        p.restore()
+
+
+class GuideTimes(QWidget):
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.setFixedHeight(px(28))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        pg = self.page
+        box = _Box(pg.view.viewport().rect() if pg.view.isVisible() else self.rect(), self.layoutDirection() == Qt.RightToLeft)
+        x0 = GuideDelegate.name_w() + GuideDelegate.GAP
+        room = box.r.width() - x0
+        p.setPen(QColor(MUTED))
+        p.setFont(_font(self.font(), bold=True))
+        p.drawText(box(14, 0, x0, self.height()), box.lead() | Qt.AlignVCenter, day_name(pg.start))
+        n = pg.SPAN // 1800
+        for i in range(n):
+            p.drawText(box(x0 + room * i // n + 11, 0, room // n - 11, self.height()), box.lead() | Qt.AlignVCenter, hhmm(pg.start + i * 1800))
+
+
+class GuidePage(QWidget):
+    """«دليل البرامج» (V3): channels down the side, two and a half hours across. A click on what is on plays it,
+    on a later programme saves a reminder. Schedules are fetched only for the rows on screen."""
+    SPAN = 9000
+    AHEAD = 36 * 3600
+    _got = Signal(object, object, object)
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.progs, self.hover = {}, None
+        self.start = 0
+        self.asked, self.queue, self.active, self.gen = {}, [], 0, 0
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(30, 22, 30, 16)
+        lay.setSpacing(10)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(label("دليل البرامج", "h1"))
+        row.addStretch(1)
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("ابحث عن قناة…")
+        self.find.addAction(icon("search", DIM, size=18), QLineEdit.LeadingPosition)
+        self.find.setClearButtonEnabled(True)
+        self.find.setFixedWidth(px(260))
+        self._find_t = QTimer(self, singleShot=True, interval=220, timeout=self.fill)
+        self.find.textChanged.connect(lambda *_: self._find_t.start())
+        row.addWidget(self.find)
+        self.b_back, self.b_now, self.b_fwd = ghost("chevr", "أقدم", 18), QPushButton("الآن"), ghost("chevl", "بعدها", 18)
+        self.b_now.setCursor(Qt.PointingHandCursor)
+        self.b_back.clicked.connect(lambda: self.shift(-3600))
+        self.b_now.clicked.connect(lambda: self.shift(0))
+        self.b_fwd.clicked.connect(lambda: self.shift(3600))
+        for b in (self.b_back, self.b_now, self.b_fwd):
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.times = GuideTimes(self)
+        lay.addWidget(self.times)
+        self.delegate = GuideDelegate(self)
+        self.view = make_list(self.delegate)
+        self.model = ListModel(page=600)
+        self.view.setModel(self.model)
+        more_ahead(self.view, self.model)
+        self.view.viewport().installEventFilter(self)
+        self._want_t = QTimer(self, singleShot=True, interval=90, timeout=self.want)
+        self.view.verticalScrollBar().valueChanged.connect(lambda *_: self._want_t.start())
+        self.view.activated.connect(lambda i: win.watch(i.data(Qt.UserRole)) if self.view.hasFocus() and not self.view.underMouse() else None)
+        lay.addWidget(self.view, 1)
+        self.empty = EmptyState()
+        lay.addWidget(self.empty, 1)
+        self.line = label("", "muted", elide=True)
+        lay.addWidget(self.line)
+        self._got.connect(self._arrived, Qt.QueuedConnection)
+
+    @staticmethod
+    def rid(it, e):
+        return f"{MainWindow._epg_ids(it)[0] if MainWindow._epg_ids(it) else it.key}|{e[0]}"
+
+    def reset(self):
+        """Another account: its channels have schedules of their own."""
+        self.gen += 1
+        self.progs, self.asked, self.queue, self.active = {}, {}, [], 0
+        self.model.set_items([])
+
+    def enter(self):
+        if "live" not in self.win.data and self.win.client:
+            self.win.load_section("live")
+        self.shift(0)
+        self.fill()
+
+    def shift(self, d):
+        base = int(time.time()) // 1800 * 1800
+        self.start = min(base + self.AHEAD - self.SPAN, max(base, self.start + d)) if d else base
+        self.b_back.setEnabled(self.start > base)
+        self.b_fwd.setEnabled(self.start < base + self.AHEAD - self.SPAN)
+        self.times.update()
+        self.view.viewport().update()
+
+    def fill(self):
+        w = self.win
+        text = ""
+        if w.client_kind() != "xtream":
+            items, text = [], "دليل البرامج يحتاج اشتراك Xtream"
+        elif "live" not in w.data:
+            err = w.load_errors.get("live")
+            items, text = [], f"ما قدرنا نحمّل القنوات: {err}" if err else "جاري تحميل القنوات…"
+        else:
+            q = core.search_norm(self.find.text())
+            favs = w.fav_list("live")                      # your channels first, then the usual order
+            seen = {id(i) for i in favs}
+            items = favs + [i for i in w.with_epg if id(i) not in seen]
+            if q:
+                items = [i for i in items if q in core.search_norm(i.name)]
+            if not items:
+                text = no_results(self.find.text().strip()) if q else "قنواتك ما فيها جداول برامج"
+        self.model.set_items(items)
+        self.view.setVisible(bool(items))
+        self.times.setVisible(bool(items))
+        self.empty.setVisible(not items)
+        self.empty.setText(text)
+        self._want_t.start()
+
+    def want(self):
+        """Ask for the rows on screen; rows scrolled past before their turn are left out."""
+        if not self.isVisible() or not self.model.rowCount():
+            return
+        vp = self.view.viewport().rect()
+        a, b = self.view.indexAt(QPoint(vp.center().x(), 2)), self.view.indexAt(QPoint(vp.center().x(), vp.bottom() - 2))
+        rows = range(max(0, a.row()), (b.row() if b.isValid() else self.model.rowCount() - 1) + 1)
+        now = time.time()
+        self.queue = [it for it in (self.model.items[r] for r in rows) if now - self.asked.get(it.key, 0) > 3600]
+        self._pump()
+
+    def _pump(self):
+        client, gen = self.win.client, self.gen
+        while self.active < 3 and self.queue:
+            it = self.queue.pop(0)
+            self.asked[it.key] = time.time()
+            self.active += 1
+            target = next((v for v in it.extra.get("variants") or [it] if v.extra.get("epg")), None) or self.win.resolve(it)
+
+            def work(it=it, target=target):
+                try:
+                    now = time.time()
+                    l = [(e["start"], e["stop"], e["title"]) for e in client.epg_table(target) if now < e["stop"] and e["start"] < now + self.AHEAD]
+                except Exception:  # noqa: BLE001 - a channel without an answer shows «لا يوجد جدول», asked again later
+                    l = None
+                try:
+                    self._got.emit(gen, it, l)
+                except RuntimeError:                # the window closed meanwhile
+                    pass
+            threading.Thread(target=work, daemon=True).start()
+
+    def _arrived(self, gen, it, l):
+        if gen != self.gen:
+            return
+        self.active -= 1
+        self.progs[it.key] = l or []
+        while len(self.progs) > 400:                       # far behind: asked again when scrolled back to
+            k = next(iter(self.progs))
+            del self.progs[k]
+            self.asked.pop(k, None)
+        if l is None:
+            self.asked[it.key] = time.time() - 3540        # a minute from now, not an hour
+        self.view.viewport().update()
+        self._pump()
+
+    def _at(self, pos):
+        i = self.view.indexAt(pos)
+        if not i.isValid():
+            return None, None
+        it = i.data(Qt.UserRole)
+        r = self.view.visualRect(i)
+        rtl = self.view.layoutDirection() == Qt.RightToLeft
+        for c, e in self.delegate.cells(r, it, rtl):
+            if c.contains(pos):
+                return i, e
+        name = _Box(r, rtl)(0, 0, GuideDelegate.name_w(), r.height()).contains(pos)
+        return (i, None) if name else (None, None)
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.MouseMove:
+            i, e = self._at(ev.position().toPoint())
+            hover = (i.row(), e[0] if e else None) if i else None
+            if hover != self.hover:
+                self.hover = hover
+                self.line.setText(self.describe(i.data(Qt.UserRole), e) if i else "")
+                self.view.viewport().update()
+        elif t == QEvent.Leave:
+            self.hover = None
+            self.line.setText("")
+            self.view.viewport().update()
+        elif t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+            i, e = self._at(ev.position().toPoint())
+            if i:
+                self.pick(i.data(Qt.UserRole), e)
+        elif t == QEvent.Resize:
+            self.times.update()
+            self._want_t.start()
+        return False
+
+    def describe(self, it, e):
+        name = iso(core.clean_name(it.name))
+        if e is None:
+            return f"{name}   ·   اضغط للمشاهدة"
+        on = e[0] <= time.time() < e[1]
+        return f"{iso(e[2])}   ·   {name}   ·   " + ("يُعرض الآن، اضغط للمشاهدة" if on else f"{hhmm(e[0])} – {hhmm(e[1])}، اضغط للتنبيه")
+
+    def pick(self, it, e):
+        if e is None or e[0] <= time.time() < e[1]:
+            self.win.watch(it)
+        elif e[0] > time.time():
+            rid = self.rid(it, e)
+            self.win.set_reminder(rid, it, e, rid not in self.win.reminders, False)
+            self.line.setText(f"✓  بننبهك قبل «{iso(e[2])}» بخمس دقائق" if rid in self.win.reminders else "شلنا التنبيه")
+            self.view.viewport().update()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -4417,13 +6033,19 @@ class MainWindow(QMainWindow):
         self.resize(1360, 820)
         self.setMinimumSize(1000, 620)
         self.settings = core.load_settings()
-        self.favs = set(self.settings.get("favorites", []))
+        if "reduce_motion" not in self.settings and (core.memory_gb() < 4.5 or (os.cpu_count() or 4) <= 2):
+            self.settings["reduce_motion"] = True     # a small computer: no moving pictures, until asked for
+        self.favs = Favs(self.settings.get("favorites", []))
         self.recent = list(self.settings.get("recent", []))
         self.positions = OrderedDict((k, tuple(v)) for k, v in self.settings.get("positions", {}).items())
         self.client = None
         self.account_info = {}
         self.data = {}
+        self.load_errors = {}
         self.loading = set()
+        self._login_gen = 0
+        self._arranging, self._list_gen, self._early = False, {}, None
+        self._live_gen = self._sport_gen = 0         # counts the requests: late answers to older ones are dropped
         self.recording = None
         self.rec_started = 0
         self.retries = 0
@@ -4453,6 +6075,7 @@ class MainWindow(QMainWindow):
         # the sports channels' own schedules, asked channel by channel: the matches table fills in
         # seconds, without the provider's full guide (hundreds of MB, only fetched for a search)
         self.sport_guide, self.sport_games, self.sport_map = {}, {}, {}
+        self.sports, self.with_epg = [], []           # channels worth asking for matches; those with a schedule
         self.sport_loading, self.sport_at, self.sport_progress = False, 0, (0, 0)
         self.guide_at, self.guide_loading, self.guide_error = 0, False, ""
         self.reminders = {k: v for k, v in (self.settings.get("reminders") or {}).items()
@@ -4494,7 +6117,7 @@ class MainWindow(QMainWindow):
         pl.setSpacing(2)
         self.nav_group = QButtonGroup(self)
         self.nav_btns = {}
-        for key, ic, text in (("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات"),
+        for key, ic, text in (("home", "grid", "الرئيسية"), ("live", "live", "مباشر"), ("vod", "movie", "أفلام"), ("series", "series", "مسلسلات"),
                               ("follow", "clock", "تابِع"), ("multi", "multi", "متعدد")):
             pl.addWidget(self._nav_btn(key, ic, text))
         self.btn_switch = QToolButton()
@@ -4523,13 +6146,20 @@ class MainWindow(QMainWindow):
         self.account = AccountPage(self)
         self.multi = MultiViewPage(self)
         self.follow = FollowPage(self)
-        for p in (self.live, self.vod, self.series, self.detail, self.account, self.multi, self.follow):
+        self.home = HomePage(self)
+        self.fav = FavPage(self)
+        self.progs = GuidePage(self)
+        for p in (self.live, self.vod, self.series, self.detail, self.account, self.multi, self.follow,
+                  self.home, self.fav, self.progs):
             self.pages.addWidget(p)
         sl.addWidget(self.pages, 1)
         self.root.addWidget(self.shell)
         self.switcher = None
 
-        self.images.loaded.connect(self._image_loaded)
+        self._save_t = QTimer(self, singleShot=True, interval=1500, timeout=self.save)
+        self._new_pics = set()               # pictures come in bursts: one repaint for those of a moment
+        self._pics_t = QTimer(self, singleShot=True, interval=60, timeout=self._images_loaded)
+        self.images.loaded.connect(lambda u: (self._new_pics.add(u), self._pics_t.isActive() or self._pics_t.start()))
         self.live.video.msg.setText(self.player.error or "اختر قناة من القائمة")
 
         self._tick = QTimer(self, interval=500, timeout=self._on_tick)
@@ -4581,7 +6211,7 @@ class MainWindow(QMainWindow):
         return b
 
     def save(self):
-        self.settings["favorites"] = sorted(self.favs)
+        self.settings["favorites"] = list(self.favs)
         self.settings["recent"] = self.recent[:40]
         while len(self.positions) > 300:
             self.positions.popitem(last=False)
@@ -4657,23 +6287,45 @@ class MainWindow(QMainWindow):
             client = core.M3UClient(acc["m3u"])
         if startup:
             self.root.setCurrentWidget(self.shell)
-            self.show_section("live", load=False)
+            self.show_section(self.start_page(), load=False)
             self.live.set_loading("جاري الاتصال بالسيرفر…")
+            if client.kind == "xtream":            # the saved channels are read while the server answers
+                path, got = self._acct_path("list-live", client), []
+
+                def read():
+                    with core._NoGC():
+                        got.append(core.load_list(path, "live", client))
+                th = threading.Thread(target=read, daemon=True)
+                th.start()
+                self._early = path, lambda: (th.join(), got.pop() if got else None)[1]
         else:
             self.login_page.set_busy(True)
-        run_async(client.auth, lambda info, err: self._logged_in(acc, client, info, err))
+        self._login_gen += 1
+        gen = self._login_gen                      # only the last account asked for counts, whichever answers first
+        run_async(client.auth, lambda info, err: self._logged_in(acc, client, info, err) if gen == self._login_gen else None)
 
     def _logged_in(self, acc, client, info, err):
         if err:
-            self.login_page.set_busy(False, f"تعذر الدخول: {core.human_error(err)}")
+            text = core.human_error(err)
+            core.log_problem("الاتصال", text)
+            self.login_page.set_busy(False, text if "منتهي" in text else f"تعذر الدخول: {text}")
             self.root.setCurrentWidget(self.login_page)
             return
         self.login_page.set_busy(False)
         self.settings.update({k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")})
         self.save()
+        edited, self.login_page.editing = self.login_page.editing, None
+        if edited:                                # «تعديل البيانات»: the new details take the old ones' place
+            self.settings["accounts"] = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(edited)]
         self.client = client
         self.account_info = info or {}
+        self._list_gen.clear()
+        self.loading.clear()                 # what the account before was still loading is dropped when it comes
+        self._sport_gen += 1
+        self.sport_loading = self.guide_loading = False
         self.data.clear()
+        self.load_errors.clear()
+        self.progs.reset()
         self.epg.clear()
         self.guide, self.guide_map, self.guide_index, self.guide_at, self.guide_error = {}, {}, {}, 0, ""
         self.guide_games = {}
@@ -4681,6 +6333,8 @@ class MainWindow(QMainWindow):
         self.sport_at, self.sport_progress = 0, (0, 0)
         saved = {k: v for k, v in acc.items() if k in ("mode", "xtream", "m3u")}
         saved["name"] = account_name(saved)
+        saved["exp"] = core.num((self.account_info.get("user_info") or {}).get("exp_date"))
+        saved["seen"] = int(time.time())
         accs = [a for a in self.settings.get("accounts", []) if account_key(a) != account_key(saved)]
         self.settings["accounts"] = [saved] + accs
         self.save()
@@ -4688,9 +6342,21 @@ class MainWindow(QMainWindow):
         self.account.refresh_accounts()
         self.multi.stop_all()
         self.root.setCurrentWidget(self.shell)
-        self.show_section("live")
+        self.show_section(self.start_page())
+        if "live" not in self.data:
+            self.load_section("live")
+
+    def start_page(self):
+        k = self.settings.get("start_page", "home")
+        return k if k in ("home", "live", "follow") else "home"
+
+    def edit_account(self, acc):
+        self.logout()
+        self.login_page.edit(acc)
 
     def logout(self):
+        self._login_gen += 1
+        self.login_page.editing = None
         self.stop_playback()
         self.multi.stop_all()
         self.client = None
@@ -4716,93 +6382,178 @@ class MainWindow(QMainWindow):
         self.login_page.refresh_saved()
 
     def reload_all(self):
+        """The channels again, and the film lists that are in use (the others load when they are opened)."""
         if not self.client:
             return
         if self.client.kind == "m3u":
             self.client._items = None
+        kinds = ["live"] + [k for k in ("vod", "series") if k in self.data or self._page(k).isVisible()]
         self.data.clear()
         self.epg.clear()
-        for k in ("live", "vod", "series"):
-            self.load_section(k)
-        run_async(self.client.auth, lambda info, err: None if err else self.account.refresh(info))
+        self.progs.reset()
+        for k in kinds:
+            self.loading.discard(k)
+            self.load_section(k, fresh=True)
+        client = self.client
+        run_async(client.auth, lambda info, err: self.account.refresh(info) if not err and client is self.client else None)
 
-    def load_section(self, kind):
+    def _arrange_args(self, kind):
+        """What core.arrange needs, copied: it runs in another thread."""
+        s = self.settings
+        opts = (s.get("merge", True), s.get("merge_cats", True), s.get("sports_first", False))
+        return opts, dict(self.quality), set(self.favs), set(self.favs) | set(self.positions)
+
+    LIST_TTL = 12 * 3600         # a saved list older than this is still shown at once, and a new one fetched behind it
+
+    def load_section(self, kind, fresh=False, behind=False):
+        """`fresh`: from the provider, not the copy on disk. `behind`: while the saved one is on show."""
         if not self.client or kind in self.loading:
             return
-        self.loading.add(kind)
-        page = self._page(kind)
-        page.set_loading("جاري تحميل القائمة…")
-        client = self.client
+        if not behind:
+            self.loading.add(kind)
+            self.load_errors.pop(kind, None)
+            self._page(kind).set_loading("جاري تحميل القائمة…")
+        client, args = self.client, self._arrange_args(kind)
+        path = self._acct_path(f"list-{kind}") if client.kind == "xtream" else None
+        gen = self._list_gen[kind] = self._list_gen.get(kind, 0) + 1
+
+        early, self._early = self._early, None
+        early = early[1] if early and kind == "live" and early[0] == path and not fresh else None
 
         def work():
-            res = client.section(kind)
-            if kind == "live":
-                # the name work behind merging copies is cached: do it here, so the window only
-                # finds answers when it builds the list (cold, it was ~1 s on the GUI thread)
-                order, items = res
-                for c in order:
-                    core.category_key(c); core.category_display(c)
-                for it in items:
-                    core.base_key(it.name); core.category_key(it.cat); core.clean_name(it.name)
-            return res
-        run_async(work, lambda res, err: self._section_loaded(client, kind, res, err))
+            (order, items), arr, at, saved = core.load_section(client, kind, path, fresh, args, early)
+            if path and not saved and items:
+                threading.Thread(target=core.save_list, args=(path, kind, order, items, (client.username, client.password)),
+                                 daemon=True).start()
+            return (order, items), arr, at
+        run_async(work, lambda res, err: self._section_loaded(client, kind, res, err, gen, behind))
 
     def _page(self, kind):
         return {"live": self.live, "vod": self.vod, "series": self.series}[kind]
 
-    def _section_loaded(self, client, kind, res, err):
-        self.loading.discard(kind)
-        if client is not self.client:
+    def _section_loaded(self, client, kind, res, err, gen, behind):
+        if client is not self.client or gen != self._list_gen.get(kind):
             return
+        if behind and err:                          # the saved list stays
+            return
+        self.loading.discard(kind)
         page = self._page(kind)
         if err:
+            self.load_errors[kind] = core.human_error(err)
+            core.log_problem("تحميل القوائم", f"{kind}: {self.load_errors[kind]}")
+            self._list_changed(kind)
             page.set_loading(f"تعذر تحميل القائمة\n{core.human_error(err)}")
             page.empty.show_retry(lambda k=kind: self.load_section(k))
             return
-        self.data[kind] = res
+        self.data[kind], arr, at = res
+        self.settings["lists_at"] = int(at)
+        if time.time() - at > self.LIST_TTL:
+            QTimer.singleShot(4000, lambda: self.load_section(kind, fresh=True, behind=True)
+                              if client is self.client and gen == self._list_gen.get(kind) else None)
         settle_gc()
         if kind == "live":
-            self.rebuild_live()
+            self._live_gen += 1
+            self._show_live(arr, behind)
+            if arr.opts != self._arrange_args("live")[0]:      # a choice changed while it was loading
+                self.rebuild_live()
             # «تابِع» with "remind me of every airing": refresh the guide twice a day in the background
             if any(f.get("all") for f in self.settings.get("follows") or ()) and \
                     time.time() - float(self.settings.get("guide_at") or 0) > 12 * 3600:
                 self.refresh_guide()
             else:
                 # «تابِع» is ready when you open it: today's matches without asking
-                QTimer.singleShot(0 if self.pages.currentWidget() is self.follow else 6000,
+                QTimer.singleShot(0 if self.pages.currentWidget() in (self.follow, self.home) else 6000,
                                   lambda c=client: c is self.client and self.refresh_sports())
         else:
-            page.set_data(*res)
+            for it in (self.detail.item, self.current):        # starred or half watched while the list was loading
+                if it is not None and it.kind == kind:
+                    arr.index.setdefault(it.key, it)
+            page.set_data(arr.order, arr.items, arr.cat_map, arr, behind)
+            self._keep_films(kind)
+        self._list_changed(kind)
+
+    def _list_changed(self, kind):
+        """Pages made of several lists: fill them in as each one arrives."""
+        cur = self.pages.currentWidget()
+        if cur is self.home:
+            self.home.refresh()
+        elif cur is self.fav:
+            self.fav.refresh()
+        elif cur is self.progs and kind == "live":
+            self.progs.fill()
+
+    # -------------------------------------------------- favourites in your order
+    def live_index(self):
+        return self.live.index if self.live.items is not None else {}
+
+    def _acct(self):
+        return hashlib.sha256(account_key(self.settings).encode()).hexdigest()[:16] if self.settings.get("mode") else ""
+
+    def _keep_films(self, kind):
+        """A small record of each starred film, so the favourites show without loading the library."""
+        recs = self.settings.setdefault("fav_films", {})
+        acct, changed = self._acct(), False
+        for k, i in self._page(kind).index.items():
+            if k in self.favs and k not in recs:
+                recs[k] = dict(core.fav_record(i), acct=acct)
+                changed = True
+        if changed:
+            self.save()
+
+    def fav_list(self, kind):
+        if kind == "live":
+            idx = self.live_index()
+            return [idx[k] for k in self.favs if k in idx]
+        if kind in self.data:
+            idx = self._page(kind).index
+            return [idx[k] for k in self.favs if k in idx]
+        if self.client_kind() != "xtream":
+            return []
+        recs, acct = self.settings.get("fav_films") or {}, self._acct()
+        out = [self.client.film(recs[k]) for k in self.favs if k in recs and recs[k].get("kind") == kind and recs[k].get("acct") == acct]
+        return [i for i in out if i is not None]
+
+    def reorder_favs(self, keys):
+        """These favourites in this order; the others keep their places."""
+        want, mine = iter(keys), set(keys)
+        self.favs = Favs(next(want) if k in mine else k for k in self.favs)
+        self.save()
+        self.live.refresh_cats()
+        if self.live.current_special() == "FAV":
+            self.live.apply_filter()
 
     # -------------------------------------------------- quality / channel copies
     def rebuild_live(self):
+        """Arrange the channels again after a choice in the settings (the work is done in the background)."""
         if "live" not in self.data:
             return
         order, items = self.data["live"]
-        cat_map = {}
-        if self.settings.get("merge_cats", True):   # "X ᴮᴱ", "X F", "X ⁸ᴷ" ... -> one category "X"
-            order, cat_map = core.merge_categories(order)
-        if self.settings.get("merge", True):
-            groups = core.merge_variants(items, self.quality)
-            self.group_of = {}
-            for g in groups:
-                if g.extra.get("variants"):
-                    old = "grp:" + str(g.id)[4:].split("/", 1)[-1]   # group key used by earlier versions
-                    if old in self.favs:
-                        self.favs.add(g.key)
-                for v in g.extra.get("variants", []):
-                    self.group_of[v.key] = g
-                    if v.key in self.favs:          # keep favourites made before merging
-                        self.favs.add(g.key)
-            self.live.set_data(order, groups, cat_map)
-        else:
-            self.group_of = {}
-            self.live.set_data(order, items, cat_map)
+        self._live_gen += 1
+        if self._arranging:                    # one at a time: this choice is looked at when it ends
+            return
+        self._arranging = True
+        gen, args = self._live_gen, self._arrange_args("live")
+
+        def done(arr, err):
+            self._arranging = False
+            if gen != self._live_gen:
+                self.rebuild_live()
+            elif arr is not None:
+                self._show_live(arr)
+        run_async(lambda: core.arrange("live", order, items, *args), done)
+
+    def _show_live(self, arr, keep=False):
+        for k in arr.new_favs:
+            self.favs.add(k)
+        self.group_of, self.sports, self.with_epg = arr.group_of, arr.sports, arr.epg
+        self.live.set_data(arr.order, arr.items, arr.cat_map, arr, keep)
 
     def apply_live_format(self):
         if isinstance(self.client, core.XtreamClient):
             self.client.live_ext = self.settings.get("live_format", "ts")
             self.stop_playback()
+            self.loading.clear()
+            self.client = core.XtreamClient(self.client.server, self.client.username, self.client.password, self.settings.get("live_format", "ts"))
             self.data.pop("live", None)
             self.load_section("live")
 
@@ -4925,7 +6676,7 @@ class MainWindow(QMainWindow):
     def _measure(self):
         if not (self.current and self.current.kind == "live" and self.variant and self.player.ok):
             return
-        if self.player.mp.get_state() != vlc.State.Playing:
+        if not self.player.playing():
             return
         q = self.player.video_info()
         if not q["h"]:
@@ -4959,13 +6710,15 @@ class MainWindow(QMainWindow):
         if self.theater:
             self.toggle_theater()
         page = {"live": self.live, "vod": self.vod, "series": self.series, "account": self.account,
-                "multi": self.multi, "follow": self.follow}[key]
+                "multi": self.multi, "follow": self.follow, "home": self.home, "fav": self.fav, "guide": self.progs}[key]
         cur_page = self.pages.currentWidget()
+        if page is not cur_page:
+            self.images.drop_queue()
         leaving_live = cur_page is self.live and page is not self.live
         if cur_page is self.multi and page is not self.multi:
             self.multi.leave()
         self.pages.setCurrentWidget(page)
-        self.nav_btns[key].setChecked(True)
+        self.nav_btns["home" if key in ("fav", "guide") else key].setChecked(True)      # opened from the home page
         if leaving_live and self.current and self.current.kind == "live":
             if self.recording:
                 self.stop_record()
@@ -4984,15 +6737,22 @@ class MainWindow(QMainWindow):
             if "live" not in self.data:
                 self.load_section("live")
             self.follow.enter()
+        elif page in (self.home, self.fav, self.progs):
+            page.enter()
+        elif page is self.account:
+            self.account.enter()
 
     def open_detail(self, item):
         self.back_page = self.pages.currentWidget()
+        self.images.drop_queue()
         self.detail.open(item)
         self.pages.setCurrentWidget(self.detail)
 
     def go_back(self):
         if self.pages.currentWidget() is self.detail:
             self.pages.setCurrentWidget(self.back_page or self.vod)
+            if self.back_page in (self.home, self.fav):
+                self.back_page.refresh()
 
     def escape(self):
         if self.pages.currentWidget() is self.multi and self.multi.expanded is not None:
@@ -5001,6 +6761,10 @@ class MainWindow(QMainWindow):
             self.toggle_theater()
         elif self.pages.currentWidget() is self.detail:
             self.go_back()
+        elif self.pages.currentWidget() is self.fav and self.fav.mode:
+            self.fav.set_mode("")
+        elif self.pages.currentWidget() in (self.fav, self.progs):
+            self.show_section("home")
         elif isinstance(self.focusWidget(), QLineEdit):
             self.focusWidget().clear()
 
@@ -5013,8 +6777,8 @@ class MainWindow(QMainWindow):
     SPORT_MAX = 600              # sports channel schedules asked for, at most (one request each)
     SPORT_TTL = 3600             # kept on disk this long
 
-    def _acct_path(self, name):
-        client = self.client
+    def _acct_path(self, name, client=None):
+        client = client or self.client
         acct = hashlib.sha256(f"{getattr(client, 'server', '')}|{getattr(client, 'username', '')}".encode()).hexdigest()[:16]
         return os.path.join(core.app_dir("cache"), f"{name}-{acct}.bin")
 
@@ -5025,48 +6789,60 @@ class MainWindow(QMainWindow):
             return
         if self.sport_guide and not force and time.time() - self.sport_at < self.SPORT_TTL:
             return
-        picks, smap = [], {}
-        favs, recent = self.favs, set(self.recent[:40])
-        for it in self.live.items:
-            if not SPORT_RE.search(f"{it.cat} {it.name}"):
-                continue
-            streams = it.extra.get("variants") or [it]
-            for v in streams:
-                eid = v.extra.get("epg")
-                if eid and eid not in smap:
-                    smap[eid] = it
-                    arabic = bool(re.search(r"[\u0600-\u06FF]|\b(?:AR|SA|KSA|ARAB)\b", f"{it.cat} {it.name}", re.I))
-                    rank = 0 if it.key in favs else 1 if it.key in recent else 2 if arabic else 3
-                    picks.append((rank, it.num or 0, eid, v))
-        if not picks:
-            self.sport_guide, self.sport_at = {}, time.time()
-            self.follow.set_status()
-            return
-        picks.sort(key=lambda p: (p[0], p[1]))
-        picks = picks[:self.SPORT_MAX]
-        self.sport_map = smap
-        client, path = self.client, self._acct_path("sports")
-        if not force:
-            hit = core.load_guide(path)
-            if hit and time.time() - float(hit[1].get("at") or 0) < self.SPORT_TTL:
-                g = {eid: list(p) for eid, p in hit[0].items()}
-                self._sports_batch(client, g)
-                self.sport_at = float(hit[1]["at"])
-                self.follow.set_status()
-                return
-        self.sport_loading, self.sport_progress = True, (0, len(picks))
-        self.sport_guide, self.sport_games = {}, {}
+        client, path, items = self.client, self._acct_path("sports2"), self.sports
+        favs, recent = set(self.favs), set(self.recent[:40])
+        self._sport_gen += 1
+        gen = self._sport_gen
+        mine = lambda: gen == self._sport_gen  # noqa: E731 - still the account and the request we work for
+        self.sport_loading, self.sport_progress = True, (0, 0)
         self.follow.set_status()
         bus = _Batches()
         self._sport_bus = bus
-        bus.batch.connect(lambda b, c=client: self._sports_batch(c, b), Qt.QueuedConnection)
-        bus.done.connect(lambda all_, c=client, p=path: self._sports_done(c, all_, p), Qt.QueuedConnection)
+        bus.batch.connect(lambda b: self._sports_batch(b) if mine() else None, Qt.QueuedConnection)
+        bus.done.connect(lambda at: self._sports_done(at) if mine() else None, Qt.QueuedConnection)
+
+        def choose():
+            picks, smap = [], {}
+            for it in items:
+                arabic = None
+                for v in it.extra.get("variants") or [it]:
+                    eid = v.extra.get("epg")
+                    if eid and eid not in smap:
+                        smap[eid] = it
+                        if arabic is None:
+                            arabic = bool(re.search(r"[\u0600-\u06FF]|\b(?:AR|SA|KSA|ARAB)\b", f"{it.cat} {it.name}", re.I))
+                        rank = 0 if it.key in favs else 1 if it.key in recent else 2 if arabic else 3
+                        picks.append((rank, it.num or 0, eid, v))
+            picks.sort(key=lambda p: (p[0], p[1]))
+            return picks[:self.SPORT_MAX], smap
+
+        had = [0, 0]                       # channels that told (more than four came back, or the day had more); those cut
+        had_lock = threading.Lock()
 
         def one(eid, v):
-            try:
-                lst = client.short_epg(v, limit=48)
-            except Exception:  # noqa: BLE001 - one channel failing is not the table failing
-                return eid, []
+            # many providers answer the short schedule with what is on and next only, whatever was asked:
+            # then the channel's whole day. Once every channel turns out so, the short one is not asked for.
+            with had_lock:
+                capped = had[1] >= 5 and had[0] == had[1]
+            lst = []
+            if not capped:
+                try:
+                    lst = client.short_epg(v, limit=48)
+                except Exception:  # noqa: BLE001 - one channel failing is not the table failing
+                    pass
+            cut = False
+            if len(lst) <= 4:
+                try:
+                    now = time.time()
+                    full = [e for e in client.epg_table(v) if e["stop"] > now and e["start"] < now + 3 * 86400]
+                    if len(full) > len(lst):
+                        lst, cut = full, True
+                except Exception:  # noqa: BLE001
+                    pass
+            if cut or len(lst) > 4:
+                with had_lock:
+                    had[0] += 1
+                    had[1] += cut
             out = []
             for e in lst:
                 t = core.match_in_desc(e["title"], e.get("desc") or "") or e["title"]
@@ -5074,70 +6850,102 @@ class MainWindow(QMainWindow):
             out.sort()
             return eid, out
 
+        def parts(guide, known={}):
+            """The titles of these schedules that read as matches."""
+            out = {}
+            for lst in guide.values():
+                for _a, _b, t in lst:
+                    if t not in known:
+                        m = known[t] = out[t] = core.match_parts(t)
+                        if m:                         # remembered: the window only finds the answers
+                            leagues.league_of(m[0], m[1], m[2], t)
+                            core.team_key(m[0]); core.team_key(m[1])
+            return out
+
         def work():
             from concurrent.futures import ThreadPoolExecutor, as_completed
-            allg, part, last = {}, {}, time.monotonic()
+            picks, smap = choose()
+            hit = None if force else core.load_guide(path)
+            if hit and time.time() - float(hit[1].get("at") or 0) < self.SPORT_TTL:
+                g = {eid: list(p) for eid, p in hit[0].items()}
+                bus.batch.emit({"map": smap, "guide": g, "games": parts(g, {}), "n": 0, "of": 0})
+                bus.done.emit(float(hit[1]["at"]))
+                return
+            bus.batch.emit({"map": smap, "guide": {}, "games": {}, "n": 0, "of": len(picks)})
+            allg, part, n, last, known = {}, {}, 0, time.monotonic(), {}
+
+            def send():
+                bus.batch.emit({"guide": part, "games": parts(part, known), "n": n})
             with ThreadPoolExecutor(max_workers=6) as ex:
-                futs = [ex.submit(one, eid, v) for _r, _n, eid, v in picks]
+                futs = [ex.submit(lambda e=eid, c=v: one(e, c) if mine() else (e, [])) for _r, _n, eid, v in picks]
                 for f in as_completed(futs):
                     eid, out = f.result()
+                    n += 1
                     if out:
                         allg[eid] = part[eid] = out
-                    part.setdefault("\0n", 0)
-                    part["\0n"] += 1
                     if time.monotonic() - last > 1.0:
-                        bus.batch.emit(part)
-                        part, last = {}, time.monotonic()
-            if part:
-                bus.batch.emit(part)
-            bus.done.emit(allg)
+                        send()
+                        part, n, last = {}, 0, time.monotonic()
+            if not mine():
+                return
+            send()
+            at = time.time()
+            if allg:
+                self._keep_sports(path, allg, at)
+            bus.done.emit(at)
 
-        threading.Thread(target=work, daemon=True).start()
+        def run():
+            try:
+                work()
+            except RuntimeError:               # the window closed meanwhile
+                pass
+            except Exception as e:  # noqa: BLE001
+                core.log_problem("المباريات", f"{type(e).__name__}: {e}")
+                bus.done.emit(time.time())
+        threading.Thread(target=run, daemon=True).start()
 
-    def _sports_batch(self, client, part):
-        if client is not self.client:
-            return
-        n = part.pop("\0n", 0)
-        if n:
-            d, t = self.sport_progress
-            self.sport_progress = (d + n, t)
-        for eid, lst in part.items():
-            self.sport_guide[eid] = lst
-            for _st, _sp, title in lst:
-                if title not in self.sport_games:
-                    self.sport_games[title] = core.match_parts(title)
+    def _sports_batch(self, b):
+        if "map" in b:                          # the first one: a new table
+            self.sport_map, self.sport_guide, self.sport_games = b["map"], {}, {}
+            self.sport_progress = (0, b["of"])
+        d, t = self.sport_progress
+        self.sport_progress = (d + b["n"], t)
+        self.sport_guide.update(b["guide"])
+        self.sport_games.update(b["games"])
         self._games_cache = (None,)
+        self._sports_changed(False)
+
+    def _sports_changed(self, final):
         if self.pages.currentWidget() is self.follow:
-            self.follow.games_changed()
+            self.follow.games_changed(final=final)
+        elif self.pages.currentWidget() is self.home:
+            self.home.later()
         else:
             self.follow.set_status()
 
-    def _sports_done(self, client, allg, path):
-        if client is not self.client:
-            return
-        self.sport_loading, self.sport_at = False, time.time()
+    @staticmethod
+    def _keep_sports(path, allg, at):
+        tlist, idx, packed = [], {}, {}
+        from array import array
+        for eid, lst in allg.items():
+            ti = array("I")
+            for _a, _b, t in lst:
+                n = idx.get(t)
+                if n is None:
+                    n = idx[t] = len(tlist)
+                    tlist.append(t)
+                ti.append(n)
+            packed[eid] = core.Progs(array("q", (e[0] for e in lst)), array("q", (e[1] for e in lst)), ti, tlist)
         try:
-            if allg:
-                tlist, idx, packed = [], {}, {}
-                from array import array
-                for eid, lst in allg.items():
-                    ti = array("I")
-                    for _a, _b, t in lst:
-                        n = idx.get(t)
-                        if n is None:
-                            n = idx[t] = len(tlist)
-                            tlist.append(t)
-                        ti.append(n)
-                    packed[eid] = core.Progs(array("q", (e[0] for e in lst)), array("q", (e[1] for e in lst)), ti, tlist)
-                core.save_guide(path, packed, {"at": self.sport_at})
+            core.save_guide(path, packed, {"at": at})
         except OSError:
             pass
+
+    def _sports_done(self, at):
+        self.sport_loading, self.sport_at = False, at
         settle_gc()
         self._games_cache = (None,)
-        if self.pages.currentWidget() is self.follow:
-            self.follow.games_changed(final=True)
-        else:
-            self.follow.set_status()
+        self._sports_changed(True)
 
     def refresh_guide(self, force=False):
         if self.client_kind() != "xtream" or self.guide_loading:
@@ -5157,7 +6965,7 @@ class MainWindow(QMainWindow):
         self.guide_loading, self.guide_error = True, ""
         self.follow.set_status()
         client = self.client
-        sport = {eid for eid, it in gmap.items() if SPORT_RE.search(f"{it.cat} {it.name}")}
+        sport = {eid for eid, it in gmap.items() if core.is_sport(it.cat, it.name)}
         # the parsed guide is kept on disk for 6 hours: opening the app again does not download it again
         acct = hashlib.sha256(f"{getattr(client, 'server', '')}|{getattr(client, 'username', '')}".encode()).hexdigest()[:16]
         path = os.path.join(core.app_dir("cache"), f"guide-{acct}.bin")
@@ -5196,9 +7004,9 @@ class MainWindow(QMainWindow):
         run_async(work, lambda res, err: self._guide_loaded(client, gmap, res, err))
 
     def _guide_loaded(self, client, gmap, res, err):
-        self.guide_loading = False
         if client is not self.client:
             return
+        self.guide_loading = False
         if err:
             self.guide_error = core.human_error(err)
         else:
@@ -5269,7 +7077,7 @@ class MainWindow(QMainWindow):
                 if not m[3]:                               # «A - B» counts only on a sports channel
                     s = sport.get(it.key)
                     if s is None:
-                        s = sport[it.key] = bool(SPORT_RE.search(f"{it.cat} {it.name}"))
+                        s = sport[it.key] = core.is_sport(it.cat, it.name)
                     if not s:
                         continue
                 found.append((e[0], it, e, eid, m))
@@ -5278,7 +7086,7 @@ class MainWindow(QMainWindow):
         for start, it, e, eid, m in found:
             k = keys.get(m)
             if k is None:
-                k = keys[m] = tuple(sorted((core.search_norm(m[0]), core.search_norm(m[1]))))
+                k = keys[m] = tuple(sorted((core.team_key(m[0]), core.team_key(m[1]))))
             g = open_.get(k)
             if g is None or start - g["start"] > 1800:     # the same pairing hours later is another match
                 g = open_[k] = {"a": m[0], "b": m[1], "comp": m[2], "start": start, "stop": e[1], "rows": [],
@@ -5345,11 +7153,7 @@ class MainWindow(QMainWindow):
         self.save()
 
     def find_live(self, key):
-        for it in self.live.items or ():
-            if it.key == key:
-                return it
-        g = self.group_of.get(key)
-        return g
+        return self.live_index().get(key) or self.group_of.get(key)
 
     def watch(self, it):
         if self.pages.currentWidget() is not self.live:
@@ -5412,6 +7216,9 @@ class MainWindow(QMainWindow):
         if isinstance(page, SectionPage):
             page.search.setFocus()
             page.search.selectAll()
+        elif page is self.progs:
+            page.find.setFocus()
+            page.find.selectAll()
 
     # -------------------------------------------------- playback
     def play(self, item, start_ms=0, record=True, record_to=None, reconnect=False, variant=None):
@@ -5446,7 +7253,7 @@ class MainWindow(QMainWindow):
                 if item.key in self.recent:
                     self.recent.remove(item.key)
                 self.recent.insert(0, item.key)
-                self.save()
+                self._save_t.start()                 # written a moment later: changing channels is instant
                 self.live.refresh_cats()
             self._load_epg(item)
             self.live.view.viewport().update()
@@ -5583,6 +7390,8 @@ class MainWindow(QMainWindow):
         self.positions.pop(it.key, None)
         if 60000 < t < length - 90000:
             self.positions[it.key] = (t, length)
+            if it.kind == "vod":
+                self.vod.index[it.key] = it
         self.save()
 
     def _load_epg(self, item):
@@ -5596,6 +7405,8 @@ class MainWindow(QMainWindow):
         def done(res, err, it=item):
             wait.discard(it.key)
             self.epg[it.key] = res or []
+            while len(self.epg) > 300:
+                del self.epg[next(iter(self.epg))]
             if self.current is it:
                 self.live.info.show_epg(it)
                 self._update_sub()
@@ -5614,15 +7425,16 @@ class MainWindow(QMainWindow):
 
     def step(self, d):
         page = self.live
-        n = page.model.rowCount()
+        n = len(page.model.items)
         if not n or (self.current and self.current.kind != "live"):
             return
         items = page.model.items
         base = self._step_target or self.current
         i = next((k for k, it in enumerate(items) if base and it.key == base.key), -1)
         i = (i + d) % n if i >= 0 else 0
-        page.view.setCurrentIndex(page.model.index(i))
-        page.view.scrollTo(page.model.index(i))
+        at = page.model.reach(i)
+        page.view.setCurrentIndex(at)
+        page.view.scrollTo(at)
         if self._step_timer.isActive() or self._step_target is not None:
             self._step_target = items[i]
             self.live.controls.title.setText(iso(core.clean_name(items[i].name)))
@@ -5673,10 +7485,15 @@ class MainWindow(QMainWindow):
         item = item or self.current
         if not item:
             return
+        recs = self.settings.setdefault("fav_films", {})
         if item.key in self.favs:
             self.favs.discard(item.key)
+            recs.pop(item.key, None)
         else:
             self.favs.add(item.key)
+            if item.kind in ("vod", "series"):
+                self._page(item.kind).index[item.key] = item
+                recs[item.key] = dict(core.fav_record(item), acct=self._acct())
         self.save()
         self.live.controls.update_fav(self.current)
         for page in (self.live, self.vod, self.series):
@@ -5692,7 +7509,7 @@ class MainWindow(QMainWindow):
             return
 
         def done(info, err):
-            if client is not self.client or self.current is not cur or (self.player.ok and self.player.mp.is_playing()):
+            if client is not self.client or self.current is not cur or (self.player.playing()):
                 return
             if err:
                 text = core.human_error(err)
@@ -5709,7 +7526,9 @@ class MainWindow(QMainWindow):
 
     def _player_state(self, st):
         msg = self.live.video.msg
-        if st == "playing":
+        if st == "novlc":
+            msg.setText(self.player.error)
+        elif st == "playing":
             self.retries = 0
             msg.setText("")
             self.live.controls.set_playing(True)
@@ -5737,11 +7556,13 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(2000, lambda: self.current is cur and self.play(
                     cur, record=False, record_to=self.recording, reconnect=True))
             else:
+                core.log_problem("تشغيل", core.clean_name(self.current.name))
                 msg.setText("تعذر التشغيل — جرّب قناة ثانية أو كبّر التخزين المؤقت من صفحة الحساب")
                 self.live.controls.sub.setText("تعذر التشغيل")
                 self.live.controls.set_playing(False)
                 self._explain_failure()
         elif st == "error":
+            core.log_problem("تشغيل", self.current.name if self.current else "")
             msg.setText("تعذر التشغيل — الملف غير متوفر حالياً")
             self.live.controls.sub.setText("تعذر التشغيل")
             self.live.controls.set_playing(False)
@@ -5840,15 +7661,24 @@ class MainWindow(QMainWindow):
         if self.theater and not self.live.controls.underMouse():
             self.live.controls.hide()
 
-    def _image_loaded(self, url):
+    def _images_loaded(self):
+        urls, self._new_pics = self._new_pics, set()
         for v in (self.live.view, self.vod.view, self.series.view, self.detail.ep_view, self.live.shelf.view):
             v.viewport().update()
         if self.switcher is not None and self.switcher.isVisible():
             self.switcher.carousel.update()
-        if self.current and self.current.logo == url and self.current.kind == "live":
+        if self.current and self.current.logo in urls and self.current.kind == "live":
             self.live.info.show_item(self.current)
-        if self.pages.currentWidget() is self.detail:
-            self.detail.image_loaded(url)
+        cur = self.pages.currentWidget()
+        if cur is self.detail:
+            self.detail.images_loaded(urls)
+        elif cur is self.fav:
+            self.fav.view.viewport().update()
+        elif cur is self.home:
+            for h in self.home.findChildren(HomeRow):
+                h.view.viewport().update()
+            if self.home._film in urls:
+                self.home.update()
 
     def apply_scale(self, scale):
         apply_scale(QApplication.instance(), scale)
@@ -5868,8 +7698,18 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self._save_position()
         self.save()
+        self.client = None                     # background work still out stops here
+        self._sport_gen += 1
+        self.hide()
         self.player.stop()
         self.multi.stop_all()
+        # let VLC close the connection (the provider counts it), but not for longer than a server that
+        # does not answer deserves
+        players = [self.player] + [c.player for c in self.multi.cells if c.player is not None]
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not all(p.idle() for p in players):
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents, 30)
+            time.sleep(0.01)
         super().closeEvent(e)
 
 
@@ -5895,7 +7735,32 @@ def apply_scale(app, scale):
     app.setStyleSheet(make_qss(scale))
 
 
+def log_errors():
+    """Errors nobody caught go to «سجل المشاكل» (and to the console as before)."""
+    import traceback
+    shown = sys.excepthook
+
+    def note(tp, e, tb):
+        try:
+            where = "\n".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in traceback.extract_tb(tb)[-6:])
+            core.log_problem("خطأ", f"{tp.__name__}: {e}\n{where}")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def hook(tp, e, tb):
+        note(tp, e, tb)
+        shown(tp, e, tb)
+    sys.excepthook = hook
+    threaded = threading.excepthook
+
+    def thook(a):
+        note(a.exc_type, a.exc_value, a.exc_traceback)
+        threaded(a)
+    threading.excepthook = thook
+
+
 def main():
+    log_errors()
     if sys.platform.startswith("win"):
         try:
             import ctypes
@@ -5913,7 +7778,15 @@ def main():
     dark_frame(w)
     w.show()
     QTimer.singleShot(0, w.init_player)
-    sys.exit(app.exec())
+    QTimer.singleShot(15000, lambda: threading.Thread(target=index_vlc, daemon=True).start())
+    code = app.exec()
+    import multiprocessing
+    for p in multiprocessing.active_children():       # the guide reader, if it is at work
+        p.terminate()
+    # everything is saved by now. Ending here, not through Python's and Qt's own clean-up, which can meet
+    # a thread still inside VLC and crash or hang on the way out
+    sys.stdout and sys.stdout.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":

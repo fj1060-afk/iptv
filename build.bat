@@ -5,7 +5,7 @@ set VLC_VERSION=3.0.24
 cd /d "%~dp0"
 
 python -m pip install --upgrade pyinstaller -r requirements.txt || goto :err
-python -m PyInstaller --noconfirm --windowed --name LiteIPTV --add-data "fonts;fonts" app.py || goto :err
+python -m PyInstaller --noconfirm --windowed --name LiteIPTV --add-data "fonts;fonts" --add-data "android/app/src/main/assets/ksa;ksa" app.py || goto :err
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop';" ^
@@ -14,7 +14,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Expand-Archive vlc.zip -DestinationPath vlc_tmp;" ^
   "$s=(Get-ChildItem vlc_tmp -Directory)[0].FullName; $d='dist/LiteIPTV/vlc';" ^
   "New-Item -ItemType Directory -Force $d | Out-Null;" ^
-  "Copy-Item \"$s/libvlc.dll\",\"$s/libvlccore.dll\" $d; Copy-Item \"$s/plugins\" $d -Recurse -Force;" ^
+  "Copy-Item \"$s/libvlc.dll\",\"$s/libvlccore.dll\",\"$s/vlc-cache-gen.exe\" $d; Copy-Item \"$s/plugins\" $d -Recurse -Force;" ^
   "Remove-Item \"$d/plugins/gui\",\"$d/plugins/visualization\" -Recurse -Force -ErrorAction SilentlyContinue;" ^
   "Remove-Item vlc.zip, vlc_tmp -Recurse -Force" || goto :err
 

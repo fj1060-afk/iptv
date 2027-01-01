@@ -26,7 +26,7 @@ jobs:
         run: pip install pyinstaller -r requirements.txt
 
       - name: Build exe
-        run: pyinstaller --noconfirm --windowed --name LiteIPTV app.py
+        run: pyinstaller --noconfirm --windowed --name LiteIPTV --add-data "fonts;fonts" --add-data "android/app/src/main/assets/ksa;ksa" app.py
 
       - name: Bundle VLC (no separate install needed)
         shell: pwsh
@@ -37,7 +37,7 @@ jobs:
           $src = Get-ChildItem vlc_tmp -Directory | Select-Object -First 1
           $dst = "dist/LiteIPTV/vlc"
           New-Item -ItemType Directory -Force $dst | Out-Null
-          Copy-Item "$($src.FullName)/libvlc.dll", "$($src.FullName)/libvlccore.dll" $dst
+          Copy-Item "$($src.FullName)/libvlc.dll", "$($src.FullName)/libvlccore.dll", "$($src.FullName)/vlc-cache-gen.exe" $dst
           Copy-Item "$($src.FullName)/plugins" $dst -Recurse
           # not needed when VLC is embedded
           Remove-Item "$dst/plugins/gui", "$dst/plugins/visualization" -Recurse -Force -ErrorAction SilentlyContinue

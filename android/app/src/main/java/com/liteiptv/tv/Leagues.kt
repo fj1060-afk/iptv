@@ -8,11 +8,27 @@ package com.liteiptv.tv
 class League(val key: String, val name: String, val badge: String, val color: Int, names: String, teams: String) {
     var order = 0
     private val rx = if (names.isNotEmpty()) Regex(names, RegexOption.IGNORE_CASE) else null
-    val teams: Set<String> = if (teams.isEmpty()) emptySet() else teams.split("|").filter { it.isNotEmpty() }.map { Names.norm(it) }.toSet()
+    val teams: Set<String> = if (teams.isEmpty()) emptySet() else teams.split("|").filter { it.isNotEmpty() }.map { Leagues.teamKey(it) }.toSet()
     fun namedIn(text: String) = rx != null && text.isNotEmpty() && rx.containsMatchIn(text)
 }
 
 object Leagues {
+    private val MARKS = Regex("\\p{M}+")
+    private val DASHES = Regex("[-–—'’`.\\s]+")
+    private val EXTRA = Regex("^(?:al|fc|sc|cf|afc)\\s+(?=\\S)|\\s+(?:fc|sc|cf|afc|club)$")
+
+    /** One form for the ways guides write a team: "Al-Hilal", "Al Hilal", "Hilal SC" -> "hilal" (as iptv_core.team_key). */
+    fun teamKey(name: String): String {
+        var t = java.text.Normalizer.normalize(Names.norm(name), java.text.Normalizer.Form.NFKD).replace(MARKS, "").replace(DASHES, " ").trim()
+        while (true) {
+            val s = EXTRA.replaceFirst(t, "")
+            if (s == t || s.length < 3) return t
+            t = s
+        }
+    }
+
+    fun knownTeam(name: String): Boolean { val n = teamKey(name); return all.any { n in it.teams } }
+
     private fun L(key: String, name: String, badge: String, color: Int, names: String, teams: String) = League(key, name, badge, color, names, teams)
 
     val all: List<League> = listOf(
@@ -20,13 +36,13 @@ object Leagues {
             "روشن|الدوري السعودي|دوري المحترفين السعودي|دوري المحترفين|saudi pro league|saudi league|roshn|\\bspl\\b",
             "الهلال|al hilal|hilal|النصر|al nassr|nassr|الاتحاد|al ittihad|ittihad|الأهلي السعودي|al ahli saudi|الشباب|al shabab|الاتفاق|al ettifaq|ettifaq|التعاون|al taawoun|taawoun|الفتح|al fateh|fateh|الفيحاء|al fayha|fayha|الرائد|al raed|الخليج|al khaleej|khaleej|الرياض|al riyadh|ضمك|damac|الأخدود|al okhdood|okhdood|القادسية|al qadsiah|qadsiah|العروبة|al orobah|orobah|الخلود|al kholood|kholood|النجمة|al najma|الحزم|al hazem|hazem|الوحدة السعودي|al wehda"),
         L("sa_cup", "كأس الملك", "كأس", 0xFF0B6E4F.toInt(),
-            "كأس الملك|كأس خادم الحرمين|king cup|king's cup|kings cup",
+            "كأس الملك|كأس خادم الحرمين|(?<!jean )king cup|(?<!jean )king's cup|kings cup",
             ""),
         L("ucl", "دوري أبطال أوروبا", "أبطال", 0xFF1B2A6B.toInt(),
-            "دوري أبطال أوروبا|أبطال أوروبا|champions league|\\bucl\\b",
+            "^(?!.*(?:\\bafc\\b|\\bcaf\\b|concacaf|آسيا|فريقيا)).*(?:دوري أبطال أوروبا|أبطال أوروبا|champions league|\\bucl\\b)",
             ""),
         L("epl", "الدوري الإنجليزي", "EPL", 0xFF4A1A6B.toInt(),
-            "الدوري الإنجليزي|البريميرليغ|البريميرليج|premier league|\\bepl\\b",
+            "^(?!.*\\b(?:indian|ipl|russian|egypt\\w*|scottish|ukrain\\w*|welsh|kuwait\\w*|singapore|canadian|nigeria\\w*|ghana\\w*|kazakh\\w*|ethiopia\\w*|iraq\\w*|jordan\\w*|bahrain\\w*|cricket|darts|snooker)\\b).*(?:الدوري الإنجليزي|البريميرليغ|البريميرليج|premier league|\\bepl\\b)",
             "أرسنال|آرسنال|arsenal|تشيلسي|chelsea|ليفربول|liverpool|مانشستر سيتي|man city|manchester city|مانشستر يونايتد|man united|man utd|manchester united|توتنهام|tottenham|spurs|نيوكاسل|newcastle|أستون فيلا|aston villa|برايتون|brighton|وست هام|west ham|إيفرتون|everton|فولهام|fulham|برينتفورد|brentford|كريستال بالاس|crystal palace|وولفرهامبتون|wolverhampton|wolves|بورنموث|bournemouth|نوتنغهام فورست|nottingham forest|ليستر|leicester|ساوثهامبتون|southampton|إيبسويتش|ipswich|ليدز|leeds|بيرنلي|burnley|سندرلاند|sunderland"),
         L("laliga", "الدوري الإسباني", "LIGA", 0xFFC8102E.toInt(),
             "الدوري الإسباني|الليغا|الليجا|laliga|la liga",
@@ -45,6 +61,9 @@ object Leagues {
             ""),
         L("afc", "دوري أبطال آسيا", "آسيا", 0xFF8A1538.toInt(),
             "أبطال آسيا|afc champions|acl elite|\\bacl\\b",
+            ""),
+        L("caf", "دوري أبطال أفريقيا", "أفريقيا", 0xFF1E7B4F.toInt(),
+            "أبطال (?:أفريقيا|إفريقيا|افريقيا)|caf (?:women's )?champions",
             ""),
         L("qa", "دوري نجوم قطر", "قطر", 0xFF7A1E3A.toInt(),
             "دوري نجوم قطر|الدوري القطري|qatar stars|qsl",
@@ -66,7 +85,7 @@ object Leagues {
 
     fun of(a: String, b: String, comp: String, title: String = ""): League {
         for (text in listOf(comp, title)) all.firstOrNull { it.namedIn(text) }?.let { return it }
-        val na = Names.norm(a); val nb = Names.norm(b)
+        val na = teamKey(a); val nb = teamKey(b)
         val la = all.filter { na in it.teams }; val lb = all.filter { nb in it.teams }
         la.firstOrNull { it in lb }?.let { return it }
         val one = la.ifEmpty { lb }

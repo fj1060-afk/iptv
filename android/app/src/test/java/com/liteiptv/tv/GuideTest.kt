@@ -58,4 +58,47 @@ class GuideTest {
         assertTrue("the same match on six channels is one game", games.size == 2)
         assertTrue("the report says what was found", report.contains("مباريات تعرّفنا عليها: 2") && report.contains("أخذنا اليوم كامل: 6"))
     }
+
+    private fun sides(t: String) = Guide.match(t)?.let { it.a to it.b }
+
+    @Test
+    fun titlesThatAreMatches() {
+        for ((t, want) in listOf(
+            "Baltimore Ravens @ Cicinnati Bengals - NFL -National Football League - 2026/27" to ("Baltimore Ravens" to "Cicinnati Bengals"),
+            "San Francisco 49ers at Kansas City Chiefs - NFL 2026/27" to ("San Francisco 49ers" to "Kansas City Chiefs"),
+            "Al Nassr-Al Hilal" to ("Al Nassr" to "Al Hilal"),
+            "Nogomet - Saudijska liga: Nassr - Hilal" to ("Nassr" to "Hilal"),
+            "Al Nassr Club (KSA) vs Al Wasl FC (UAE) - AFC Champions League Elite 2026/2027 - MD 3" to ("Al Nassr Club" to "Al Wasl FC"),
+        )) assertTrue("$t: ${sides(t)}", sides(t) == want)
+    }
+
+    @Test
+    fun titlesThatAreNot() {
+        for (t in listOf("Dog Park S1 - E2", "EPL Netbusters - 2026/2027 EP 17", "Special Interview - 1/01/27", "Kiku at the Home",
+            "NFL Giants @ Lions Highlights", "Formula Regional: Race 1 - Zandvoort", "Paris Saint-Germain",
+            "Ski skokovi: Svetski kup (4 skakaonice) - Oberstdorf (M): HS137")) assertTrue("$t: ${sides(t)}", sides(t) == null)
+    }
+
+    @Test
+    fun leaguesAndTeams() {
+        fun lg(t: String) = Guide.match(t)!!.let { Leagues.of(it.a, it.b, it.comp, t).key }
+        assertTrue(lg("Al Ittihad vs Al Ain - AFC Champions League Elite 2026/2027 - MD 4") == "afc")
+        assertTrue(lg("Pyramids (EGY) vs MAS De Fes (MAR) - CAF Champions League 2026/27 MD1") == "caf")
+        assertTrue(lg("Arsenal vs Inter - UEFA Champions League") == "ucl")
+        assertTrue(lg("TATA Indian Premier League 2026: M03: Rajasthan Royals vs Chennai Super Kings") != "epl")
+        assertTrue(lg("Al-Hilal vs Al-Nassr") == "sa")
+        assertTrue(Leagues.teamKey("Al-Hilal") == Leagues.teamKey("Al Hilal FC"))
+        fun ch(n: String) = Item("live", n, n, "http://x/$n", "AR | BEIN", "", 0, "", "", "", HashMap())
+        assertTrue(Guide.isSport(ch("beIN SPORTS 1 HD")) && !Guide.isSport(ch("beIN MOVIES 1 HD")))
+    }
+
+    @Test
+    fun aMatchShownAgainIsOneTile() {
+        fun g(a: String, b: String, start: Long, n: Int) = Game(a, b, "", start, start + 7200).apply {
+            repeat(n) { rows.add(Item("live", "$it", "c$it", "http://x/$it", "AR", "", 0, "", "", "", HashMap()) to Prog("$a × $b", "", start, start + 7200)) }
+        }
+        val now = 1_000_000L
+        val l = listOf(g("Al Nassr", "Al Hilal", now + 60, 1), g("Al-Hilal", "Al-Nassr", now + 3600, 3), g("Nassr", "Hilal", now + 30000, 1))
+        assertTrue(Today.bigMatches(l, setOf("sa"), now).map { it.start - now } == listOf(3600L))
+    }
 }

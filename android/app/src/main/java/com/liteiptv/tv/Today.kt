@@ -160,16 +160,20 @@ object Today {
         Pick("eng", "إنجلترا", setOf("epl")), Pick("esp", "إسبانيا", setOf("laliga")), Pick("ita", "إيطاليا", setOf("seriea")),
         Pick("ger", "ألمانيا", setOf("bund")), Pick("fra", "فرنسا", setOf("ligue1")),
         Pick("intl", "المنتخبات والبطولات الدولية", setOf("intl")), Pick("asia", "آسيا: دوري أبطال آسيا", setOf("afc")),
+        Pick("africa", "أفريقيا: دوري أبطال أفريقيا", setOf("caf")),
         Pick("qa", "قطر", setOf("qa")), Pick("ae", "الإمارات", setOf("ae")), Pick("eg", "مصر", setOf("eg")),
     )
-    val defaultPicks = setOf("sa", "europe", "eng", "esp", "ita", "ger", "fra", "intl", "asia")
+    val defaultPicks = setOf("sa", "europe", "eng", "esp", "ita", "ger", "fra", "intl", "asia", "africa")
 
     /** Saudi first, then Europe, then the rest of what you follow (each: what is on now, then by time). */
-    private val rank = listOf("sa", "sa_cup", "ucl", "epl", "laliga", "seriea", "bund", "ligue1", "uel", "intl", "afc", "qa", "ae", "eg")
+    private val rank = listOf("sa", "sa_cup", "ucl", "epl", "laliga", "seriea", "bund", "ligue1", "uel", "intl", "afc", "caf", "qa", "ae", "eg")
 
     fun bigMatches(games: List<Game>, chosen: Set<String>, now: Long = System.currentTimeMillis() / 1000, max: Int = 10): List<Game> {
         val keys = picks.filter { it.key in chosen }.flatMap { it.leagues }.toSet()
         return games.filter { it.league.key in keys && it.rows.isNotEmpty() && it.start < now + 30 * 3600 }
+            // channels show a match again through the night: the real one is on the most channels, else the first
+            .groupBy { listOf(Leagues.teamKey(it.a), Leagues.teamKey(it.b)).sorted() }
+            .map { (_, l) -> l.sortedWith(compareBy({ -it.rows.size }, { it.start })).first() }
             .sortedWith(compareBy({ rank.indexOf(it.league.key).let { r -> if (r < 0) 99 else r } / 2 }, { if (it.start <= now) 0 else 1 }, { it.start }))
             .take(max)
     }

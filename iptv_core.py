@@ -1,15 +1,23 @@
 """Pure logic: Xtream Codes API, M3U parsing, settings. No GUI here."""
 import base64
+import bisect
+import codecs
 import functools
+import gc
+import gzip
 import hashlib
 import json
 import os
 import re
 import sys
+import threading
 import time
+import types
 import unicodedata
 import urllib.parse
 import urllib.request
+import zlib
+from array import array
 
 USER_AGENT = "VLC/3.0.21 LibVLC/3.0.21"
 UNCATEGORIZED = "بدون تصنيف"
@@ -94,7 +102,9 @@ _TASHKEEL = re.compile(r"[\u064b-\u065f\u0670]")
 
 def search_norm(text):
     """Lower-case, fold Arabic letter variants and drop diacritics so "قناة" finds "قناه"."""
-    t = unicodedata.normalize("NFKC", text or "").lower().translate(_AR_FOLD)
+    if not text or text.isascii():
+        return " ".join((text or "").lower().split())        # nothing to fold: several times faster
+    t = unicodedata.normalize("NFKC", text).lower().translate(_AR_FOLD)
     return " ".join(_TASHKEEL.sub("", t).split())
 
 
@@ -119,28 +129,54 @@ def url_key(url):
     return "u:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
 
 
+_NO_EXTRA = types.MappingProxyType({})      # shared by every item that has nothing more to say
+
+
+@functools.lru_cache(maxsize=4096)
+def _cat_text(v):
+    """A category's name, one string for all its items."""
+    return _clean(v, 200) or UNCATEGORIZED
+
+
 class Item:
-    """A channel, movie, series or episode."""
-    __slots__ = ("kind", "id", "name", "url", "cat", "logo", "num", "rating", "year", "extra", "_ku", "_kv")
+    """A channel, movie, series or episode. A big provider has 300,000 of them, so what many share is kept
+    once: `url` may be given as (start of the link, its ending) with the id between them, and is put
+    together when asked for."""
+    __slots__ = ("kind", "id", "name", "_u", "cat", "logo", "num", "rating", "year", "extra", "_ku", "_kv", "_b")
 
     def __init__(self, kind, name, url="", cat="", logo="", id=None, num=0, rating="", year="", extra=None):
         self.kind = kind            # live | vod | series | episode
         self.id = id
-        url = _s(url).strip()
-        self.name = _clean(name, 300) or url
-        self.url = url
-        self.cat = _clean(cat, 200) or UNCATEGORIZED
+        self._u = url if type(url) is tuple else _s(url).strip()
+        self.name = _clean(name, 300) or self.url
+        self.cat = _cat_text(_s(cat))
         self.logo = _s(logo).strip()
         self.num = num if isinstance(num, int) and not isinstance(num, bool) and 0 <= num < 10 ** 7 else 0
-        self.rating = _s(rating)
-        self.year = _s(year)[:4]
-        self.extra = extra if isinstance(extra, dict) else {}
+        self.rating = sys.intern(_s(rating))
+        self.year = sys.intern(_s(year)[:4])
+        self.extra = extra if isinstance(extra, dict) and extra else _NO_EXTRA
         self._ku = self._kv = None
+        self._b = None                         # base_key of a channel's name, once worked out
+
+    @property
+    def url(self):
+        u = self._u
+        return u if type(u) is str else f"{u[0]}{self.id}{u[1]}"
+
+    @url.setter
+    def url(self, v):
+        self._u = v
 
     @property
     def key(self):
-        if not self.url:
+        if not self._u:
             return f"{self.kind}:{self.id}"
+        if self.kind == "vod":                 # not kept: 200,000 films, and only a few are ever asked
+            return url_key(self.url)
+        if type(self._u) is tuple:
+            if self._ku is not self._u:
+                self._ku, self._kv = self._u, url_key(self.url)
+            return self._kv
         if self._ku != self.url:
             self._ku, self._kv = self.url, url_key(self.url)
         return self._kv
@@ -156,8 +192,8 @@ class TooLarge(Exception):
     pass
 
 
-def _fetch(url, timeout=30, limit=MAX_DOWNLOAD):
-    """Download with a size cap and an overall deadline, so a broken or hostile server
+def _chunks(url, timeout=30, limit=MAX_DOWNLOAD):
+    """Download piece by piece with a size cap and an overall deadline, so a broken or hostile server
     (or a link that is really a live stream) can't eat all memory or hang forever."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     deadline = time.monotonic() + max(120, timeout * 5)
@@ -165,18 +201,79 @@ def _fetch(url, timeout=30, limit=MAX_DOWNLOAD):
         ctype = (r.headers.get("Content-Type") or "").lower()
         if ctype.startswith(("video/", "audio/")):
             raise TooLarge("الرابط بث مباشر وليس قائمة")
-        chunks, size = [], 0
+        size = 0
         while True:
-            b = r.read(1 << 20)
+            b = r.read(1 << 18)
             if not b:
-                break
+                return
             size += len(b)
             if size > limit:
                 raise TooLarge("الملف أكبر من المسموح")
             if time.monotonic() > deadline:
                 raise TooLarge("التحميل أخذ وقت طويل جداً")
-            chunks.append(b)
-        return b"".join(chunks)
+            yield b
+
+
+def _fetch(url, timeout=30, limit=MAX_DOWNLOAD):
+    return b"".join(_chunks(url, timeout, limit))
+
+
+_NOT_JSON = "السيرفر رجّع رد غير مفهوم"
+_WS = re.compile(r"[\s,]*")
+MAX_ROW = 16 << 20                     # one entry of a list is a few hundred bytes
+
+
+def json_rows(chunks):
+    """The entries of a JSON list one by one while it downloads. The whole answer is never in memory: a
+    library of 200,000 films is 80 MB of text and several times that once parsed, and the memory it
+    took was not given back."""
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    scan = json.JSONDecoder().raw_decode
+    buf, started = "", False
+    for b in chunks:
+        buf += dec.decode(b)
+        pos = 0
+        if not started:
+            buf = buf.lstrip("\ufeff \t\r\n")
+            if not buf:
+                continue
+            if buf[0] != "[":                     # an error message or null where a list was expected
+                rest = b"".join(chunks)
+                try:
+                    json.loads(buf + dec.decode(rest, True))
+                except ValueError:
+                    raise ValueError(_NOT_JSON) from None
+                return
+            started, pos = True, 1
+        while True:
+            pos = _WS.match(buf, pos).end()
+            if pos >= len(buf):
+                break
+            if buf[pos] == "]":
+                return
+            try:
+                row, pos = scan(buf, pos)
+            except ValueError:                    # the rest of this entry is in the next piece
+                if len(buf) - pos > MAX_ROW:
+                    raise ValueError(_NOT_JSON) from None
+                break
+            yield row
+        buf = buf[pos:]
+        time.sleep(0)                             # let the window have the interpreter between pieces
+    if started or buf:
+        raise ValueError(_NOT_JSON)
+
+
+def text_lines(chunks):
+    """The lines of a text file while it downloads."""
+    dec, rest = codecs.getincrementaldecoder("utf-8")("replace"), ""
+    for b in chunks:
+        parts = (rest + dec.decode(b)).splitlines(True)
+        rest = parts.pop() if parts and parts[-1][-1] not in "\r\n" else ""
+        yield from parts
+        time.sleep(0)
+    if rest:
+        yield rest
 
 
 def _json(url, timeout=60):
@@ -184,7 +281,7 @@ def _json(url, timeout=60):
     try:
         return json.loads(data.decode("utf-8", errors="replace") or "null")
     except ValueError:
-        raise ValueError("السيرفر رجّع رد غير مفهوم") from None
+        raise ValueError(_NOT_JSON) from None
 
 
 def _s(v):
@@ -259,6 +356,9 @@ _Q_PATTERNS = [
     (480, rf"{_B}(?:sd|480p?|576p?|lq){_E}|ˢᴰ"),
 ]
 _Q_RE = [(h, re.compile(p, re.I)) for h, p in _Q_PATTERNS]
+_Q_ANY = re.compile("|".join(p for _h, p in _Q_PATTERNS), re.I)
+# plain letters: no tags written in small raised letters and no symbols to look for, which is most names
+_PLAIN = re.compile("[\\x00-\\x5d\\x5f\\x61-\\x7f\u0621-\u063a\u0641-\u064a]*").fullmatch
 _NOISE_RE = re.compile(rf"{_B}(?:hevc|h\.?265|h\.?264|x265|\d{{2,3}}\s*fps|fps|raw|ᴿᴬᵂ|vip|backup|bk|multi[\s-]*audio){_E}", re.I)
 _PUNCT_RE = re.compile(r"[|:()\[\]{}\-_.•◉●★☆✦⭐#*/\\+]+")
 
@@ -293,8 +393,10 @@ def _is_tag_char(ch):
 
 def split_tags(name):
     """(name without superscript tags, tags in plain letters) — "THMANYAH ᴮᴱ ⱽᴵᴾ" -> ("THMANYAH  ", ["BE", "VIP"])."""
+    if not name or _PLAIN(name):
+        return name or "", []
     out, tags, cur = [], [], ""
-    for ch in name or "":
+    for ch in name:
         if _is_tag_char(ch):
             cur += unicodedata.normalize("NFKC", ch)
             continue
@@ -330,15 +432,18 @@ def _strip_trailing(text):
 
 
 def _no_symbols(text):
+    if _PLAIN(text):
+        return text
     return "".join(" " if unicodedata.category(ch) in ("So", "Sk", "Cs") or ch in "▸►▶" else ch for ch in text)
 
 
-@functools.lru_cache(maxsize=200000)
+# These keep only what is on screen or being worked on. With room for every name of a big list they
+# held over 100 MB.
+@functools.lru_cache(maxsize=4096)
 def clean_name(name):
     """Channel name without quality/codec/source tags, for display."""
     out, _ = split_tags(name or "")
-    for _, rx in _Q_RE:
-        out = rx.sub(" ", out)
+    out = _Q_ANY.sub(" ", out)
     out = _NOISE_RE.sub(" ", out)
     out = re.sub(r"[\(\[]\s*[\)\]]", " ", out)
     out, _ = _strip_trailing(re.sub(r"\s+", " ", out))
@@ -346,7 +451,6 @@ def clean_name(name):
     return out or (name or "").strip()
 
 
-@functools.lru_cache(maxsize=200000)
 def base_key(name):
     """Normalised name used to recognise copies of the same channel."""
     k = _no_symbols(clean_name(name)).strip()
@@ -366,14 +470,14 @@ def source_tags(name):
     return seen
 
 
-@functools.lru_cache(maxsize=200000)
+@functools.lru_cache(maxsize=4096)
 def category_display(name):
     rest, _ = split_tags(name or "")
     rest, _ = _strip_trailing(re.sub(r"\s+", " ", rest))
     return re.sub(r"\s*[&+|\-]+\s*$", "", rest).strip() or (name or "").strip()
 
 
-@functools.lru_cache(maxsize=200000)
+@functools.lru_cache(maxsize=4096)
 def category_key(name):
     """Categories that differ only by source/quality tags share this key ("AR| THMANYAH ᴮᴱ" ~ "◉ AR| THMANYAH F")."""
     rest, _ = split_tags(name or "")
@@ -408,9 +512,14 @@ def merge_categories(order):
 
 def claimed_of(item):
     """Resolution a copy promises, from its name or its category's tags (e.g. category "SPORT ⁸ᴷ & ⁴ᴷ")."""
-    q = claimed_quality(item.name)
+    return _claimed(item.name, item.cat)
+
+
+@functools.lru_cache(maxsize=4096)                   # asked for every row each time the list is painted
+def _claimed(name, cat):
+    q = claimed_quality(name)
     if not q:
-        tags = " ".join(source_tags(item.name) + source_tags(item.cat))
+        tags = " ".join(source_tags(name) + source_tags(cat))
         q = claimed_quality(tags)
     return q
 
@@ -431,7 +540,9 @@ def merge_variants(items, measured=None):
     measured = measured or {}
     groups, order = {}, []
     for it in items:
-        k = base_key(it.name)
+        k = it._b
+        if k is None:
+            k = it._b = base_key(it.name)
         k = category_key(it.cat) + "/" + k if k else it.key
         if k not in groups:
             groups[k] = []
@@ -534,8 +645,9 @@ class XtreamClient:
         cat_action, list_action = actions[kind]
         cats = self._cats(cat_action)
         names = dict(cats)
-        rows = _l(self._api(timeout=120, action=list_action))
-        items = []
+        rows = json_rows(_chunks(f"{self.server}/player_api.php?{self._q}&action={list_action}", 120))
+        items, same = [], {}
+        one = lambda v: same.setdefault(v, v)  # noqa: E731 - the same picture or ending on many items: kept once
         for i, s in enumerate(rows):
             if not isinstance(s, dict):
                 continue
@@ -545,16 +657,16 @@ class XtreamClient:
                 if sid is None:
                     continue
                 archive = str(s.get("tv_archive") or "0") == "1"
-                items.append(Item("live", s.get("name"), f"{self.server}/live/{self._u}/{self._p}/{sid}.{self.live_ext}",
-                                  cat, s.get("stream_icon"), sid, num(s.get("num")) or i + 1,
+                items.append(Item("live", s.get("name"), one((f"{self.server}/live/{self._u}/{self._p}/", f".{self.live_ext}")),
+                                  cat, one(_s(s.get("stream_icon"))), sid, num(s.get("num")) or i + 1,
                                   extra={"archive": archive, "archive_days": _int(s.get("tv_archive_duration"))
-                                         if archive else 0, "epg": _clean(s.get("epg_channel_id"), 120)}))
+                                         if archive else 0, "epg": one(_clean(s.get("epg_channel_id"), 120))}))
             elif kind == "vod":
                 sid = _sid(s.get("stream_id"))
                 if sid is None:
                     continue
                 ext = _ext(s.get("container_extension"), "mp4")
-                items.append(Item("vod", s.get("name"), f"{self.server}/movie/{self._u}/{self._p}/{sid}.{ext}",
+                items.append(Item("vod", s.get("name"), one((f"{self.server}/movie/{self._u}/{self._p}/", f".{ext}")),
                                   cat, s.get("stream_icon"), sid, rating=_rating(s.get("rating")),
                                   year=_s(s.get("year"))))
             else:
@@ -564,7 +676,7 @@ class XtreamClient:
                 year = (_s(s.get("releaseDate")) or _s(s.get("release_date")))[:4]
                 items.append(Item("series", s.get("name"), "", cat, s.get("cover"), sid,
                                   rating=_rating(s.get("rating")), year=year,
-                                  extra={"plot": _s(s.get("plot")), "genre": _s(s.get("genre"))}))
+                                  extra={"genre": one(_s(s.get("genre")))}))   # the story comes with its page
         order = [n for _, n in cats]
         return order, items
 
@@ -644,6 +756,15 @@ class XtreamClient:
                         "start": start, "stop": stop})
         return out
 
+
+    def film(self, rec):
+        """A starred film or series from its small saved record (fav_record), its library not loaded."""
+        sid, ext = _sid(rec.get("id")), _ext(rec.get("ext"), "mp4")
+        if sid is None or rec.get("kind") not in ("vod", "series"):
+            return None
+        url = f"{self.server}/movie/{self._u}/{self._p}/{sid}.{ext}" if rec["kind"] == "vod" else ""
+        return Item(rec["kind"], rec.get("name"), url, rec.get("cat"), rec.get("logo"), sid,
+                    rating=_rating(rec.get("rating")), year=_s(rec.get("year")))
 
     def guide_url(self):
         return f"{self.server}/xmltv.php?username={self._u}&password={self._p}"
@@ -822,8 +943,6 @@ def parse_guide(stream, ids, days=2, now=None, sport_ids=()):
                             kept += 1
             el.clear()
 
-    import gc
-    from array import array
     gc_was = gc.isenabled()
     gc.disable()          # a full collection over a million new objects stalls every thread for half a second
     try:
@@ -885,7 +1004,6 @@ def save_guide(path, guide, meta):
 def load_guide(path):
     """-> (guide, meta), or None when the file is missing or not ours."""
     import struct
-    from array import array
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -977,14 +1095,26 @@ def guide_matches(guide, terms, now=None, index=None):
 
 # ---------------------------------------------------------------- matches in the guide
 _REPLAY_RE = re.compile(r"(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|"
-                        r"\(r\)|\bre-?air|recorded|best of|goals)", re.I)
+                        r"\(r\)|\bre-?air|recorded|best of|goals|\barhiva\b|archiw|"
+                        r"\d{1,2}\.\d{1,2}\.(?:19|20)\d\d)", re.I)      # a full date in the title: an old one shown again
 _LIVE_RE = re.compile(r"^\s*(?:\(?\s*(?:live(?![a-z])|مباشر|بث مباشر|ᴸᴵⱽᴱ)\s*\)?\s*[:|\-–—]?\s*)+|"
                       r"\s*[\(\[]\s*(?:live|مباشر|hd|fhd|4k)\s*[\)\]]\s*$", re.I)
 _STRONG_SEP = re.compile(r"\s+(?:vs\.?|v\.?|x|×|ضد)\s+", re.I)
 _WEAK_SEP = re.compile(r"\s+[-–—]\s+")
-_CUT_RE = re.compile(r"\s+[-–—|]\s+|\s*[\(\[]|\s*[:|]\s*")
+# «A @ B» and «A at B», the American way; "at" only where the title names one of those leagues
+# ("Kiku at the Home" is a cartoon)
+_AT_SEP = re.compile(r"\s+@\s+")
+_AT_WORD = re.compile(r"\s+at\s+", re.I)
+_US_RE = re.compile(r"\b(NFL|NBA|WNBA|NHL|MLB|MLS|NCAA)\b")
+_US_LEAD = re.compile(r"^(?:NFL|NBA|WNBA|NHL|MLB|MLS|NCAA)\s+")
+# "Dog Park S1 - E2", "EP 17", «الحلقة 5»: an episode, never a match
+_EPISODE_RE = re.compile(r"\b[Ss]\d{1,2}\b|\bE\d{1,3}\b|\b(?:EP|Ep|ep|Episode)\.?\s?\d{1,3}\b|الحلق[ةه]|الموسم")
+_TAIL_RE = re.compile(r"(?:\s*\([^()]*\))+\s*$")       # "Al Nassr (KSA) vs …": the country is not the team
+_DATE_RE = re.compile(r"\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?")
+_CUT_RE = re.compile(r"\s+[-–—|]\s+|\s*[\(\[]|\s*[:|]\s*|\s*[,،]\s+")
 _NOT_TEAM = re.compile(r"(دوري|كأس|بطولة|استوديو|ستوديو|تحليل|برنامج|أخبار|نشرة|موجز|league|cup|studio|"
-                       r"show|news|magazine|preview|review|round|week|jornada|journée)", re.I)
+                       r"show|news|magazine|preview|review|round|week|jornada|journée|interview|report|summary|qualifying|"
+                       r"practice|grand prix|podsumowanie|\bliga\b|bundesliga|\brace\b|\bsprint\b|\bkup\b|world cup|tour de)", re.I)
 
 
 def _side(t, keep_end):
@@ -1000,19 +1130,33 @@ def match_parts(title):
     """'دوري روشن: الهلال × النصر (مباشر)' -> ('الهلال', 'النصر', 'دوري روشن', strong).
     None when the title is not a live match between two sides. `strong` is False for the
     ambiguous 'A - B' form, which the caller should trust only on sports channels."""
-    if not title or len(title) > 160 or _REPLAY_RE.search(title):
+    if not title or len(title) > 160 or _REPLAY_RE.search(title) or _EPISODE_RE.search(title):
         return None
     t = _LIVE_RE.sub("", title).strip()
     t = _LIVE_RE.sub("", t).strip()
     m = _STRONG_SEP.search(t)
     strong = m is not None
+    lead = ""
     if not strong:
+        m = _AT_SEP.search(t) or (_AT_WORD.search(t) if _US_RE.search(t) else None)
+    if m is None:
         ms = list(_WEAK_SEP.finditer(t))
-        if len(ms) != 1:
+        if len(ms) > 1:
+            # "Nogomet - Saudijska liga: Nassr - Hilal": the two sides come after the last colon
+            i = t.rfind(": ")
+            lead, t = (t[:i], t[i + 2:]) if i > 0 else ("", t)
+            ms = list(_WEAK_SEP.finditer(t))
+        if not ms:
+            return _joined_teams(t)
+        if len(ms) != 1 or t.count("(", 0, ms[0].start()) > t.count(")", 0, ms[0].start()):
             return None
         m = ms[0]
-    left, right = t[:m.start()], t[m.end():]
+    left, right = _TAIL_RE.sub("", t[:m.start()]), t[m.end():]
     a, b = _side(left, True), _side(right, False)
+    if not strong:
+        a = _US_LEAD.sub("", a)
+        if _DATE_RE.fullmatch(a) or _DATE_RE.fullmatch(b):
+            return None
     if not a or not b or search_norm(a) == search_norm(b):
         return None
     if not strong and (_NOT_TEAM.search(a) or _NOT_TEAM.search(b) or len(a.split()) > 3 or len(b.split()) > 3):
@@ -1020,15 +1164,321 @@ def match_parts(title):
     # what is left around the two names is usually the competition
     comp = ""
     i = left.rfind(a)
-    rest = (left[:i] if i > 0 else "").strip(" .-–—:|")
+    rest = (left[:i] if i > 0 else lead).strip(" .-–—:|")
     j = right.find(b)
-    after = right[j + len(b):].strip(" .-–—:|()[]") if j >= 0 else ""
+    after = right[j + len(b):].strip(" .,،-–—:|()[]") if j >= 0 else ""
     for c in (rest, after):
         c = _LIVE_RE.sub("", c).strip(" .-–—:|()[]")
+        if c.count("(") > c.count(")"):
+            c += ")"
         if 2 <= len(c) <= 50 and not c.isdigit():
             comp = c
             break
     return a, b, comp, strong
+
+
+def _joined_teams(t):
+    """"Al Nassr-Al Hilal", no spaces around the dash: only when both sides are teams we know
+    (names like "Saint-Germain" have dashes of their own)."""
+    import leagues                                  # it imports this module
+    i = t.rfind(": ")
+    lead, t = (t[:i].strip(), t[i + 2:]) if i > 0 else ("", t)
+    for m in re.finditer(r"[-–—]", t):
+        a, b = t[:m.start()].strip(), t[m.end():].strip()
+        if leagues.known_team(a) and leagues.known_team(b) and team_key(a) != team_key(b):
+            return a, b, lead[:50], False
+    return None
+
+
+_TEAM_EXTRA = re.compile(r"^(?:al|fc|sc|cf|afc)\s+(?=\S)|\s+(?:fc|sc|cf|afc|club)$")
+
+
+@functools.lru_cache(maxsize=8192)
+def team_key(name):
+    """One form for the ways guides write a team: "Al-Hilal", "Al Hilal", "Hilal SC" -> "hilal"."""
+    t = unicodedata.normalize("NFKD", search_norm(name))
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = " ".join(re.sub(r"[-–—'’`.]", " ", t).split())
+    while True:
+        s = _TEAM_EXTRA.sub("", t)
+        if s == t or len(s) < 3:
+            return t
+        t = s
+
+
+SPORT_RE = re.compile(r"sport|رياض|bein|\bssc\b|ملاعب|كور[ةه]|koora|thmanyah|ثماني[ةه]|alkass|الكأس|dazn|espn|"
+                      r"arena|football|كرة|\bmatch\b|starz.?play", re.I)
+# beIN's other channels (children, films, series, cooking…) carry the name but no sport
+_NOT_SPORT_RE = re.compile(r"\bentertainment\b|ترفيه|\bbein\s+(?:baby|baraem|jeem|movies?|series?|drama|gourmet|food|hg|"
+                           r"nat\s*geo\w*|bbc|cartoon|travel|star|fox|fatafeat|box office|od)\b", re.I)
+
+
+@functools.lru_cache(maxsize=4096)
+def is_sport(cat, name):
+    """A channel whose schedule is worth asking for matches."""
+    t = f"{cat} {name}"
+    return bool(SPORT_RE.search(t)) and not _NOT_SPORT_RE.search(t)
+
+
+# ---------------------------------------------------------------- Arabic sports first (a choice in the settings)
+_BRANDS = [re.compile(x, re.I) for x in (
+    r"bein|بي ?ان|بي إن", r"thmanyah|thamanyah|thmanya|ثمانية|ثمانيه", r"\bssc\b|saudi sports company|الرياضية السعودية",
+    r"abu ?dhabi sports?|\bad sports?|ابوظبي الرياض|أبوظبي الرياض|أبو ظبي الرياض", r"dubai sports?|دبي الرياض", r"al ?kass|الكأس",
+    r"\bksa sports?|saudi sports?|sharjah sports?|oman sports?|bahrain sports?|kuwait sports?|qatar sports?|on ?time sports?|"
+    r"\bon sports?|nile sports?|jordan sports?|iraq sports?|alwan sports?|arryadia|الرياضية|الشارقة الرياض|عمان الرياض|"
+    r"البحرين الرياض|الكويت الرياض|أون تايم|اون تايم|starzplay sports?|shahid sports?|yas sports?")]
+_ANY_BRAND = re.compile("|".join(f"(?:{rx.pattern})" for rx in _BRANDS), re.I)
+_FOREIGN = re.compile(r"^\W*(fr|tr|uk|gb|en|es|de|it|us|pt|nl|be|pl|ru|in|id|my|th|ca|au|ir|pk|af|asia|latino|br)\b\W", re.I)
+_SPORT_CAT = re.compile(r"sport|رياض|bein|بي ?ان|ثماني|thmanyah|ssc|kass|الكأس", re.I)
+
+
+def _brand(name, cat):
+    """0 for beIN, 1 for Thmanyah, … ; -1 when the channel is not an Arabic sports channel."""
+    if not _ANY_BRAND.search(name):
+        return -1
+    if _FOREIGN.search(name) or _FOREIGN.search(cat) or _NOT_SPORT_RE.search(f"{cat} {name}"):
+        return -1
+    return next((i for i, rx in enumerate(_BRANDS) if rx.search(name)), -1)
+
+
+def sports_first(order, items, cat_map=None):
+    """Arabic sports channels first, by brand and then by number (1, 2, 3, MAX, the rest); their categories at
+    the top of the list. Everything else keeps the provider's order. As Sports.kt on the TV."""
+    cat_map = cat_map or {}
+    brand = {id(it): _brand(it.name, it.cat) for it in items}
+
+    def key(it):
+        r = brand[id(it)]
+        if r < 0:
+            return 10 ** 9
+        m = re.search(r"(\d{1,2})(?!\d)", clean_name(it.name))
+        n = int(m.group(1)) if m else None
+        extra = 100 if re.search(r"\bmax\b|ماكس", it.name, re.I) else \
+            200 if re.search(r"xtra|extra|premium|news|إخبار|اخبار", it.name, re.I) else 300 if n is None else 0
+        return r * 1000 + extra + (99 if n is None else n)
+    best, total, arabic = {}, {}, {}
+    for it in items:
+        c = cat_map.get(it.cat, it.cat)
+        total[c] = total.get(c, 0) + 1
+        r = brand[id(it)]
+        if r >= 0:
+            arabic[c] = arabic.get(c, 0) + 1
+            best[c] = min(best.get(c, r), r)
+
+    def score(c):
+        a = arabic.get(c, 0)
+        if not a or _FOREIGN.search(c) or (not _SPORT_CAT.search(c) and a * 2 < total[c]):
+            return 10 ** 9
+        return best[c]
+    return sorted(order, key=score), sorted(items, key=key)
+
+
+_gc_lock, _gc_users = threading.Lock(), [0]
+
+
+class _NoGC:
+    """While hundreds of thousands of items are made, Python's garbage collection would walk all of them
+    again and again, with every thread stopped (up to a second). None of them is garbage."""
+
+    def __enter__(self):
+        with _gc_lock:
+            _gc_users[0] += 1
+            gc.disable()
+
+    def __exit__(self, *_):
+        with _gc_lock:
+            _gc_users[0] -= 1
+            if not _gc_users[0]:
+                gc.enable()
+
+
+def load_section(client, kind, path, fresh, args, early=None):
+    """A section ready to show: (its channels as they came, arranged, when they were fetched, from disk?)."""
+    with _NoGC():
+        hit = None if fresh or not path else early() if early else load_list(path, kind, client)
+        order, items, at = hit or (*client.section(kind), time.time())
+        return (order, items), arrange(kind, order, items, *args), at, bool(hit)
+
+
+# ---------------------------------------------------------------- lists kept on disk
+# Opening the app again shows them at once; the provider takes from ten seconds to a minute to send them.
+# No link is written (links carry the password): the id and the ending are enough to make it again.
+_LIST_V = 1
+
+
+def save_list(path, kind, order, items, secrets=()):
+    """`secrets`: the user name and password; a picture's link that has one in it is left out."""
+    secrets = [s for s in secrets if s]
+    cats = {c: n for n, c in enumerate(dict.fromkeys(i.cat for i in items))}
+    tmp = f"{path}.{threading.get_ident()}.tmp"
+    try:
+        with gzip.open(tmp, "wb", compresslevel=1) as f:
+            f.write(json.dumps({"v": _LIST_V, "kind": kind, "at": time.time(), "order": order, "cats": list(cats), "n": len(items)}).encode() + b"\n")
+            out = []
+            for n, i in enumerate(items):
+                logo = "" if any(s in i.logo for s in secrets if len(s) > 3) else i.logo
+                row = [i.id, i.name, cats[i.cat], logo]
+                if kind == "live":
+                    x = i.extra
+                    row += [i.num, x.get("archive_days", 0) if x.get("archive") else -1, x.get("epg", ""), i._b]
+                else:
+                    row += [i.rating, i.year, i._u[1][1:] if kind == "vod" else i.extra.get("genre", "")]
+                out.append(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+                if len(out) == 2000:
+                    f.write("".join(out).encode())
+                    out = []
+            f.write("".join(out).encode())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def load_list(path, kind, client):
+    """-> (order, items, when it was saved), or None when there is no such file or it is damaged."""
+    pre = f"{client.server}/{'live' if kind == 'live' else 'movie'}/{client._u}/{client._p}/"
+    items, same = [], {}
+    one = lambda v: same.setdefault(v, v)  # noqa: E731
+    try:
+        # Read and unpacked in one go: each small read hands the turn to the window's thread, and waiting to
+        # get it back thousands of times made one second into twenty.
+        with open(path, "rb") as f:
+            data = gzip.decompress(f.read())
+        if data:
+            at = data.index(b"\n") + 1
+            head = json.loads(data[:at])
+            if head.get("v") != _LIST_V or head.get("kind") != kind:
+                return None
+            cats, live = head["cats"], one((pre, f".{client.live_ext}"))
+            while True:
+                end = data.find(b"\n", at + (1 << 17)) + 1 or len(data)
+                if end <= at:
+                    break
+                part, at = data[at:end].rstrip(b"\n").replace(b"\n", b","), end
+                for r in json.loads(b"[" + part + b"]"):
+                    i = Item.__new__(Item)               # cleaned and checked before it was written
+                    i.kind, i.id, i.name, i.cat, i.logo = kind, r[0], r[1], cats[r[2]], one(r[3])
+                    i._ku = i._kv = i._b = None
+                    if kind == "live":
+                        i._u, i.num, i.rating, i.year = live, r[4], "", ""
+                        i.extra = {"archive": r[5] >= 0, "archive_days": max(0, r[5]), "epg": one(r[6])}
+                        i._b = r[7]
+                    else:
+                        i.num, i.rating, i.year = 0, one(r[4]), one(r[5])
+                        if kind == "vod":
+                            i._u, i.extra = one((pre, "." + r[6])), _NO_EXTRA
+                        else:
+                            i._u, i.extra = "", {"genre": one(r[6])}
+                    items.append(i)
+                time.sleep(0)
+            if len(items) != head["n"] or not items:
+                return None
+            return [str(c) for c in head["order"]], items, float(head["at"])
+    except (OSError, EOFError, ValueError, KeyError, IndexError, TypeError, AttributeError, zlib.error):
+        return None
+
+
+class NameIndex:
+    """Search in a long list without walking it: every name in its search form, in one text."""
+
+    def __init__(self, items):
+        self.items, self.at, out, n = items, array("Q"), [], 0
+        for k, i in enumerate(items):
+            t = search_norm(i.name)
+            self.at.append(n)
+            out.append(t)
+            n += len(t) + 1
+            if not k % 2000:
+                time.sleep(0)
+        self.text = "\n".join(out)
+
+    def find(self, q):
+        """Items whose name contains q (already in its search form), in the list's order."""
+        res, at, text, p = [], self.at, self.text, 0
+        while True:
+            p = text.find(q, p)
+            if p < 0:
+                return res
+            k = bisect.bisect_right(at, p) - 1
+            res.append(self.items[k])
+            if k + 1 >= len(at):
+                return res
+            p = at[k + 1]
+
+
+class Arranged:
+    """A section ready to show. Made away from the window's thread."""
+    __slots__ = ("order", "items", "cat_map", "by_cat", "index", "group_of", "new_favs", "sports", "names", "opts", "epg")
+
+
+def arrange(kind, order, items, opts, quality, favs, want):
+    """Merge a channel's copies, order, split by category and index, all at once. `opts`: (merge, merge
+    categories, sports first). `want`: the film keys worth finding again (favourites, half watched)."""
+    a = Arranged()
+    a.opts, a.cat_map, a.group_of, a.new_favs, a.sports, a.names, a.epg = opts, {}, {}, [], [], None, []
+    if kind == "live":
+        merge, merge_cats, first = opts
+        if merge_cats:                             # "X ᴮᴱ", "X F", "X ⁸ᴷ" ... -> one category "X"
+            order, a.cat_map = merge_categories(order)
+        if merge:
+            items = merge_variants(items, quality)
+            for g in items:
+                vs = g.extra.get("variants")
+                if not vs:
+                    continue
+                if "grp:" + str(g.id)[4:].split("/", 1)[-1] in favs:      # the group key of earlier versions
+                    a.new_favs.append(g.key)
+                for v in vs:
+                    a.group_of[v.key] = g
+                    if v.key in favs:              # keep favourites made before merging
+                        a.new_favs.append(g.key)
+        time.sleep(0)
+        if first:
+            order, items = sports_first(order, items, a.cat_map)
+        a.index = {i.key: i for i in items}
+        a.sports = [i for i in items if is_sport(i.cat, i.name)]
+        a.epg = [i for i in items if i.extra.get("epg") or any(v.extra.get("epg") for v in i.extra.get("variants") or ())]
+        a.names = NameIndex(items)
+    else:
+        a.index = {}
+        for n, i in enumerate(items):
+            k = i.key
+            if k in want:
+                a.index[k] = i
+            if not n % 2000:
+                time.sleep(0)
+    a.order, a.items, a.by_cat = order, items, split_by_cat(items, a.cat_map)
+    return a
+
+
+def split_by_cat(items, cat_map):
+    out = {}
+    for it in items:
+        cats = it.extra.get("cats")
+        if not cats:
+            out.setdefault(cat_map.get(it.cat, it.cat), []).append(it)
+            continue
+        for c in dict.fromkeys(cat_map.get(c, c) for c in cats):
+            out.setdefault(c, []).append(it)
+    return out
+
+
+def memory_gb():
+    """The computer's memory (8 when it can't be told)."""
+    try:
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(x, ctypes.c_ulonglong) for x in "abcdefg"]
+        s = Status()
+        s.n = ctypes.sizeof(s)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
+            return s.a / (1 << 30)
+    except (AttributeError, OSError):
+        pass
+    return 8.0
 
 
 def match_index(index):
@@ -1048,10 +1498,11 @@ def follow_terms(text):
 
 # ---------------------------------------------------------------- M3U
 def parse_m3u(text):
-    """Return a list of Items. Movie/series links (Xtream m3u_plus style) are classified by URL."""
+    """Return a list of Items from the playlist's text or its lines. Movie/series links (Xtream m3u_plus
+    style) are classified by URL."""
     items = []
     info = None
-    for raw in text.splitlines():
+    for raw in text.splitlines() if isinstance(text, str) else text:
         line = raw.strip()
         if not line:
             continue
@@ -1079,6 +1530,13 @@ def parse_m3u(text):
     return items
 
 
+def fav_record(item):
+    """What the favourites page needs to show a film before its library is loaded. Never the link: it
+    carries the password."""
+    return {"kind": item.kind, "id": item.id, "name": item.name, "logo": item.logo, "cat": item.cat, "year": item.year,
+            "rating": item.rating, "ext": item.url.rsplit(".", 1)[-1][:5] if item.url else ""}
+
+
 class M3UClient:
     kind = "m3u"
 
@@ -1089,11 +1547,10 @@ class M3UClient:
     def _load(self):
         if self._items is None:
             if re.match(r"^https?://", self.source, re.I):
-                data = _fetch(self.source, timeout=120)
+                self._items = parse_m3u(text_lines(_chunks(self.source, timeout=120)))
             else:
                 with open(self.source, "rb") as f:
-                    data = f.read()
-            self._items = parse_m3u(data.decode("utf-8", errors="replace"))
+                    self._items = parse_m3u(text_lines(iter(lambda: f.read(1 << 18), b"")))
         return self._items
 
     def auth(self):
@@ -1118,6 +1575,45 @@ def app_dir(*sub):
     d = os.path.join(base, "LiteIPTV", *sub)
     os.makedirs(d, exist_ok=True)
     return d
+
+
+LOG_MAX = 40
+_log_lock = threading.Lock()
+_LOG_SEP = "\n\x1e\n"
+
+
+def _log_path():
+    return os.path.join(app_dir(), "problems-log.txt")
+
+
+def problems():
+    """The kept problems, newest first."""
+    try:
+        with open(_log_path(), encoding="utf-8") as f:
+            return [e for e in f.read().split(_LOG_SEP) if e.strip()]
+    except OSError:
+        return []
+
+
+def log_problem(kind, text):
+    """Keep a problem for «سجل المشاكل». Links are never written: they carry the subscription."""
+    text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://\S+", "(رابط)", str(text))
+    text = re.sub(r"(?i)\b(username|password|user|pass)=[^&\s]+", r"\1=…", text)[:1500]
+    e = f"{time.strftime('%Y-%m-%d %H:%M')} · {kind}\n{text}"
+    try:
+        with _log_lock:                          # background work can fail at the same moment
+            with open(_log_path() + ".tmp", "w", encoding="utf-8") as f:
+                f.write(_LOG_SEP.join(([e] + problems())[:LOG_MAX]))
+            os.replace(_log_path() + ".tmp", _log_path())
+    except OSError:
+        pass
+
+
+def clear_problems():
+    try:
+        os.remove(_log_path())
+    except OSError:
+        pass
 
 
 def _settings_path():

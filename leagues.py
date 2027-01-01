@@ -1,9 +1,10 @@
 """Which competition a match belongs to, for the «تابِع» table: by the competition named in the
 guide, else by the two teams. Each league has a short label and a colour for its badge (drawn by the
 app: no logos are shipped)."""
+import functools
 import re
 
-from iptv_core import search_norm
+from iptv_core import team_key
 
 # key, shown name, badge text, badge colour, words that name it, teams (Arabic and English names)
 _LEAGUES = [
@@ -13,10 +14,10 @@ _LEAGUES = [
      "الاتفاق|al ettifaq|ettifaq|التعاون|al taawoun|taawoun|الفتح|al fateh|fateh|الفيحاء|al fayha|fayha|الرائد|al raed|"
      "الخليج|al khaleej|khaleej|الرياض|al riyadh|ضمك|damac|الأخدود|al okhdood|okhdood|القادسية|al qadsiah|qadsiah|"
      "العروبة|al orobah|orobah|الخلود|al kholood|kholood|النجمة|al najma|الحزم|al hazem|hazem|الوحدة السعودي|al wehda"),
-    ("sa_cup", "كأس الملك", "كأس", "#0B6E4F", "كأس الملك|كأس خادم الحرمين|king cup|king's cup|kings cup", ""),
-    ("ucl", "دوري أبطال أوروبا", "أبطال", "#1B2A6B", "دوري أبطال أوروبا|أبطال أوروبا|champions league|\\bucl\\b", ""),
+    ("sa_cup", "كأس الملك", "كأس", "#0B6E4F", "كأس الملك|كأس خادم الحرمين|(?<!jean )king cup|(?<!jean )king's cup|kings cup", ""),
+    ("ucl", "دوري أبطال أوروبا", "أبطال", "#1B2A6B", "^(?!.*(?:\\bafc\\b|\\bcaf\\b|concacaf|آسيا|فريقيا)).*(?:دوري أبطال أوروبا|أبطال أوروبا|champions league|\\bucl\\b)", ""),
     ("epl", "الدوري الإنجليزي", "EPL", "#4A1A6B",
-     "الدوري الإنجليزي|البريميرليغ|البريميرليج|premier league|\\bepl\\b",
+     "^(?!.*\\b(?:indian|ipl|russian|egypt\\w*|scottish|ukrain\\w*|welsh|kuwait\\w*|singapore|canadian|nigeria\\w*|ghana\\w*|kazakh\\w*|ethiopia\\w*|iraq\\w*|jordan\\w*|bahrain\\w*|cricket|darts|snooker)\\b).*(?:الدوري الإنجليزي|البريميرليغ|البريميرليج|premier league|\\bepl\\b)",
      "أرسنال|آرسنال|arsenal|تشيلسي|chelsea|ليفربول|liverpool|مانشستر سيتي|man city|manchester city|مانشستر يونايتد|"
      "man united|man utd|manchester united|توتنهام|tottenham|spurs|نيوكاسل|newcastle|أستون فيلا|aston villa|برايتون|brighton|"
      "وست هام|west ham|إيفرتون|everton|فولهام|fulham|برينتفورد|brentford|كريستال بالاس|crystal palace|وولفرهامبتون|"
@@ -42,6 +43,7 @@ _LEAGUES = [
      "لانس|lens|رين|rennes"),
     ("uel", "الدوري الأوروبي", "UEL", "#E86F00", "الدوري الأوروبي|europa league|\\buel\\b|conference league|دوري المؤتمر", ""),
     ("afc", "دوري أبطال آسيا", "آسيا", "#8A1538", "أبطال آسيا|afc champions|acl elite|\\bacl\\b", ""),
+    ("caf", "دوري أبطال أفريقيا", "أفريقيا", "#1E7B4F", "أبطال (?:أفريقيا|إفريقيا|افريقيا)|caf (?:women's )?champions", ""),
     ("qa", "دوري نجوم قطر", "قطر", "#7A1E3A", "دوري نجوم قطر|الدوري القطري|qatar stars|qsl",
      "السد|al sadd|الدحيل|al duhail|الريان|al rayyan|الغرافة|al gharafa|العربي القطري|al arabi|الوكرة|al wakrah"),
     ("ae", "دوري أدنوك الإماراتي", "الإمارات", "#B5121B", "دوري أدنوك|الدوري الإماراتي|uae pro league|adnoc",
@@ -62,7 +64,7 @@ class League:
     def __init__(self, order, key, name, badge, color, names, teams):
         self.order, self.key, self.name, self.badge, self.color = order, key, name, badge, color
         self._rx = re.compile(names, re.I) if names else None
-        self.teams = {search_norm(t) for t in teams.split("|") if t} if teams else set()
+        self.teams = {team_key(t) for t in teams.split("|") if t} if teams else set()
 
     def named_in(self, text):
         return bool(self._rx and text and self._rx.search(text))
@@ -78,10 +80,15 @@ def by_key(k):
 
 
 def _team_leagues(name):
-    n = search_norm(name)
+    n = team_key(name)
     return [lg for lg in LEAGUES if n in lg.teams]
 
 
+def known_team(name):
+    return bool(_team_leagues(name))
+
+
+@functools.lru_cache(maxsize=8192)
 def league_of(a, b, comp, title=""):
     """The competition of «a × b». The guide's own words win; else the league both teams play in."""
     for text in (comp, title):

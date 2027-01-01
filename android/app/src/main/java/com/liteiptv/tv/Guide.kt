@@ -92,7 +92,7 @@ object Guide {
         class Pick(val rank: Int, val num: Int, val eid: String, val stream: Item, val chan: Item)
         val picks = ArrayList<Pick>(); val seen = HashSet<String>()
         for (it in live) {
-            if (!SPORT.containsMatchIn("${it.cat} ${it.name}")) continue
+            if (!isSport(it)) continue
             val arabic = Regex("[\\u0600-\\u06FF]|\\b(?:AR|SA|KSA|ARAB)\\b", RegexOption.IGNORE_CASE).containsMatchIn("${it.cat} ${it.name}")
             val rank = if (it.key in favs) 0 else if (it.key in recent) 1 else if (arabic) 2 else 3
             for (v in it.variants.ifEmpty { listOf(it) }) if (v.epg.isNotEmpty() && seen.add(v.epg)) picks.add(Pick(rank, it.num, v.epg, v, it))
@@ -118,10 +118,12 @@ object Guide {
             }
         }
         if (todo.isEmpty()) { main.post { loadedAt = System.currentTimeMillis(); onDone() }; return }
-        val stats = IntArray(4)            // answered, programmes, capped (≤ 4: the provider limits it), full day used
+        val stats = IntArray(5)            // answered, programmes, capped (≤ 4: the provider limits it), full day used, more than four in the end
         for (pk in todo) pool.execute {
             if (myGen != gen) { if (done.incrementAndGet() == todo.size) pool.shutdown(); return@execute }
-            var raw = runCatching { src.shortEpg(pk.stream, 48) }.getOrDefault(emptyList())
+            // once five channels came back capped and none came back whole, the short schedule is not worth asking for
+            val capped = synchronized(stats) { stats[3] >= 5 && stats[3] == stats[4] }
+            var raw = if (capped) emptyList() else runCatching { src.shortEpg(pk.stream, 48) }.getOrDefault(emptyList())
             // many providers answer the short schedule with only what is on and next, whatever was
             // asked: then the channel's whole day, so tonight's matches are not missed
             if (raw.size <= 4) {
@@ -130,7 +132,7 @@ object Guide {
                 val full = runCatching { src.schedule(pk.stream) }.getOrDefault(emptyList()).filter { it.stop > nowS }
                 if (full.size > raw.size) { raw = full; synchronized(stats) { stats[3]++ } }
             }
-            synchronized(stats) { if (raw.isNotEmpty()) stats[0]++; stats[1] += raw.size }
+            synchronized(stats) { if (raw.isNotEmpty()) stats[0]++; if (raw.size > 4) stats[4]++; stats[1] += raw.size }
             val l = raw.map { p -> matchInDesc(p.title, p.desc)?.let { t -> Prog(t, "", p.start, p.stop) } ?: p }
             val n = done.incrementAndGet()
             synchronized(lock) { if (l.isNotEmpty()) part[pk.eid] = l }
@@ -262,14 +264,42 @@ object Guide {
     // ------------------------------------------------------------------ matches
     class Parts(val a: String, val b: String, val comp: String, val strong: Boolean)
 
-    private val REPLAY = Regex("(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|\\(r\\)|\\bre-?air|recorded|best of|goals)", RegexOption.IGNORE_CASE)
+    private val REPLAY = Regex("(إعاد[ةه]|مسجل[ةه]?|ملخص|مقتطفات|أهداف|highlights?|replay|rerun|repeat|classic|delayed|\\(r\\)|\\bre-?air|recorded|best of|goals|\\barhiva\\b|archiw|\\d{1,2}\\.\\d{1,2}\\.(?:19|20)\\d\\d)", RegexOption.IGNORE_CASE)
     private val LIVE = Regex("^\\s*(?:\\(?\\s*(?:live(?![a-z])|مباشر|بث مباشر|ᴸᴵⱽᴱ)\\s*\\)?\\s*[:|\\-–—]?\\s*)+|\\s*[(\\[]\\s*(?:live|مباشر|hd|fhd|4k)\\s*[)\\]]\\s*$", RegexOption.IGNORE_CASE)
     private val STRONG = Regex("\\s+(?:vs\\.?|v\\.?|x|×|ضد)\\s+", RegexOption.IGNORE_CASE)
     private val WEAK = Regex("\\s+[-–—]\\s+")
-    private val CUT = Regex("\\s+[-–—|]\\s+|\\s*[(\\[]|\\s*[:|]\\s*")
-    private val NOT_TEAM = Regex("(دوري|كأس|بطولة|استوديو|ستوديو|تحليل|برنامج|أخبار|نشرة|موجز|league|cup|studio|show|news|magazine|preview|review|round|week|jornada|journée)", RegexOption.IGNORE_CASE)
+    // «A @ B» and «A at B», the American way; "at" only where the title names one of those leagues
+    private val AT_SEP = Regex("\\s+@\\s+")
+    private val AT_WORD = Regex("\\s+at\\s+", RegexOption.IGNORE_CASE)
+    private val US = Regex("\\b(NFL|NBA|WNBA|NHL|MLB|MLS|NCAA)\\b")
+    private val US_LEAD = Regex("^(?:NFL|NBA|WNBA|NHL|MLB|MLS|NCAA)\\s+")
+    // "Dog Park S1 - E2", "EP 17", «الحلقة 5»: an episode, never a match
+    private val EPISODE = Regex("\\b[Ss]\\d{1,2}\\b|\\bE\\d{1,3}\\b|\\b(?:EP|Ep|ep|Episode)\\.?\\s?\\d{1,3}\\b|الحلق[ةه]|الموسم")
+    private val TAIL = Regex("(?:\\s*\\([^()]*\\))+\\s*$")       // "Al Nassr (KSA) vs …": the country is not the team
+    private val DATE = Regex("\\d{1,2}[/.]\\d{1,2}(?:[/.]\\d{2,4})?")
+    private val DASH = Regex("[-–—]")
+    private val CUT = Regex("\\s+[-–—|]\\s+|\\s*[(\\[]|\\s*[:|]\\s*|\\s*[,،]\\s+")
+    private val NOT_TEAM = Regex("(دوري|كأس|بطولة|استوديو|ستوديو|تحليل|برنامج|أخبار|نشرة|موجز|league|cup|studio|show|news|magazine|preview|review|round|week|jornada|journée|interview|report|summary|qualifying|practice|grand prix|podsumowanie|\\bliga\\b|bundesliga|\\brace\\b|\\bsprint\\b|\\bkup\\b|world cup|tour de)", RegexOption.IGNORE_CASE)
     val SPORT = Regex("sport|رياض|bein|\\bssc\\b|ملاعب|كور[ةه]|koora|thmanyah|ثماني[ةه]|alkass|الكأس|dazn|espn|arena|football|كرة|\\bmatch\\b|starz.?play", RegexOption.IGNORE_CASE)
+    // beIN's other channels (children, films, series, cooking…) carry the name but no sport
+    private val NOT_SPORT = Regex("\\bentertainment\\b|ترفيه|\\bbein\\s+(?:baby|baraem|jeem|movies?|series?|drama|gourmet|food|hg|" +
+        "nat\\s*geo\\w*|bbc|cartoon|travel|star|fox|fatafeat|box office|od)\\b", RegexOption.IGNORE_CASE)
     private const val TRIM = " .-–—:|"
+
+    /** A channel whose schedule is worth asking for matches. */
+    fun isSport(it: Item): Boolean = "${it.cat} ${it.name}".let { t -> SPORT.containsMatchIn(t) && !NOT_SPORT.containsMatchIn(t) }
+
+    /** "Al Nassr-Al Hilal", no spaces around the dash: only when both sides are teams we know. */
+    private fun joinedTeams(t0: String): Parts? {
+        val i = t0.lastIndexOf(": ")
+        val lead = if (i > 0) t0.substring(0, i).trim() else ""
+        val t = if (i > 0) t0.substring(i + 2) else t0
+        for (m in DASH.findAll(t)) {
+            val a = t.substring(0, m.range.first).trim(); val b = t.substring(m.range.last + 1).trim()
+            if (Leagues.knownTeam(a) && Leagues.knownTeam(b) && Leagues.teamKey(a) != Leagues.teamKey(b)) return Parts(a, b, lead.take(50), false)
+        }
+        return null
+    }
 
     private fun side(t: String, keepEnd: Boolean): String {
         val parts = CUT.split(t).filter { it.isNotBlank() }
@@ -280,26 +310,41 @@ object Guide {
 
     /** "دوري روشن: الهلال × النصر (مباشر)" -> الهلال, النصر, دوري روشن. Null when not a live match. */
     fun match(title: String): Parts? {
-        if (title.isEmpty() || title.length > 160 || REPLAY.containsMatchIn(title)) return null
-        val t = LIVE.replace(LIVE.replace(title, "").trim(), "").trim()
+        if (title.isEmpty() || title.length > 160 || REPLAY.containsMatchIn(title) || EPISODE.containsMatchIn(title)) return null
+        var t = LIVE.replace(LIVE.replace(title, "").trim(), "").trim()
         var m = STRONG.find(t)
         val strong = m != null
+        var lead = ""
+        if (m == null) m = AT_SEP.find(t) ?: if (US.containsMatchIn(t)) AT_WORD.find(t) else null
         if (m == null) {
-            val ms = WEAK.findAll(t).toList()
-            if (ms.size != 1) return null
+            var ms = WEAK.findAll(t).toList()
+            if (ms.size > 1) {
+                // "Nogomet - Saudijska liga: Nassr - Hilal": the two sides come after the last colon
+                val i = t.lastIndexOf(": ")
+                if (i > 0) { lead = t.substring(0, i); t = t.substring(i + 2) }
+                ms = WEAK.findAll(t).toList()
+            }
+            if (ms.isEmpty()) return joinedTeams(t)
+            val before = t.substring(0, ms[0].range.first)
+            if (ms.size != 1 || before.count { it == '(' } > before.count { it == ')' }) return null
             m = ms[0]
         }
-        val left = t.substring(0, m.range.first); val right = t.substring(m.range.last + 1)
-        val a = side(left, true); val b = side(right, false)
+        val left = TAIL.replace(t.substring(0, m.range.first), ""); val right = t.substring(m.range.last + 1)
+        var a = side(left, true); val b = side(right, false)
+        if (!strong) {
+            a = US_LEAD.replace(a, "")
+            if (DATE.matches(a) || DATE.matches(b)) return null
+        }
         if (a.isEmpty() || b.isEmpty() || Names.norm(a) == Names.norm(b)) return null
         if (!strong && (NOT_TEAM.containsMatchIn(a) || NOT_TEAM.containsMatchIn(b) || a.split(" ").size > 3 || b.split(" ").size > 3)) return null
         val i = left.lastIndexOf(a)
-        val rest = (if (i > 0) left.substring(0, i) else "").trim { it in TRIM || it.isWhitespace() }
+        val rest = (if (i > 0) left.substring(0, i) else lead).trim { it in TRIM || it.isWhitespace() }
         val j = right.indexOf(b)
-        val after = if (j >= 0) right.substring(j + b.length).trim { it in "$TRIM()[]" || it.isWhitespace() } else ""
+        val after = if (j >= 0) right.substring(j + b.length).trim { it in "$TRIM()[],،" || it.isWhitespace() } else ""
         var comp = ""
         for (c0 in listOf(rest, after)) {
-            val c = LIVE.replace(c0, "").trim { it in "$TRIM()[]" || it.isWhitespace() }
+            var c = LIVE.replace(c0, "").trim { it in "$TRIM()[]" || it.isWhitespace() }
+            if (c.count { it == '(' } > c.count { it == ')' }) c += ")"
             if (c.length in 2..50 && !c.all { it.isDigit() }) { comp = c; break }
         }
         return Parts(a, b, comp, strong)
@@ -329,7 +374,7 @@ object Guide {
                 if (e.start >= end) break
                 val m = games[e.title] ?: continue
                 if (e.stop - e.start > 5 * 3600 || now >= minOf(e.stop, e.start + MATCH_LEN)) continue   // over
-                if (!m.strong && !sport.getOrPut(it.key) { SPORT.containsMatchIn("${it.cat} ${it.name}") }) continue
+                if (!m.strong && !sport.getOrPut(it.key) { isSport(it) }) continue
                 found.add(Triple(it, e, m))
             }
         }
@@ -337,7 +382,7 @@ object Guide {
         val out = ArrayList<Game>()
         val open = HashMap<String, Game>()
         for ((it, e, m) in found) {
-            val k = listOf(Names.norm(m.a), Names.norm(m.b)).sorted().joinToString("|")
+            val k = listOf(Leagues.teamKey(m.a), Leagues.teamKey(m.b)).sorted().joinToString("|")
             var g = open[k]
             if (g == null || e.start - g.start > 1800) {         // the same pairing hours later is another match
                 g = Game(m.a, m.b, m.comp, e.start, e.stop, e.title); open[k] = g; out.add(g)

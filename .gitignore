@@ -4,3 +4,14 @@ dist/
 *.spec
 vlc.zip
 vlc_tmp/
+# never in the project: a person's settings, subscription, logs, recordings or keys
+settings.json
+problems-log.txt
+*.log
+*.m3u
+*.m3u8
+*.ts
+*.jks
+*.keystore
+local.properties
+.kotlin/

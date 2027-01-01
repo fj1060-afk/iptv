@@ -25,6 +25,13 @@ jobs:
       - name: Install dependencies
         run: pip install pyinstaller -r requirements.txt
 
+      - name: The tag must be the app's own version (the in-app update compares them)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = python -c "import update; print('v' + update.VERSION)"
+          if ($v -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} but update.py says $v" }
+
       - name: Build exe
         run: pyinstaller --noconfirm --windowed --name LiteIPTV --add-data "fonts;fonts" --add-data "android/app/src/main/assets/ksa;ksa" app.py
 

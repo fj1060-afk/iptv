@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QF
 import iptv_core as core
 import leagues
 import today
+import update
 
 APP_NAME = "LiteIPTV"
 
@@ -3134,7 +3135,9 @@ class AccountPage(QWidget):
         lay_sound = self._page("الصوت والترجمة")
         lay_net = self._page("الاتصال")
         lay = self._page("الحساب")
+        lay_upd = self._page("التحديثات")
         self.lay_log = self._page("سجل المشاكل")
+        self._update_card(lay_upd)
         self._home_card(lay_home)
         self._sound_card(lay_sound)
         self._net_card(lay_net)
@@ -3390,6 +3393,15 @@ class AccountPage(QWidget):
         self.cb_scenes = self._check(c, "صور معالم المملكة خلف الرئيسية", "scenes", True, lambda: w.home.show_today() or w.home.update())
         c.addWidget(label("مواقيت الصلاة بتقويم أم القرى، تنحسب في جهازك بدون إنترنت. «أهم مباريات اليوم» تعرض البطولات اللي تختارها، "
                           "السعودية أول.", "dim", wrap=True))
+
+    def _update_card(self, lay):
+        w = self.win
+        c = self._card(lay, "التحديثات")
+        c.addWidget(self._row("نسختك", lambda: update.VERSION))
+        c.addWidget(self._row("ابحث عن تحديث", lambda: w.update_state, lambda: w.check_update(asked=True)))
+        self._check(c, "نبّهني إذا نزلت نسخة جديدة", "update_check", True)
+        c.addWidget(label("التحديث ينزل من صفحة البرنامج في GitHub، ونتأكد من سلامته قبل التركيب. "
+                          "اشتراكك ومفضلتك وإعداداتك تبقى مثل ما هي.", "dim", wrap=True))
 
     def _picks(self):
         w = self.win
@@ -4954,6 +4966,110 @@ def ask(win, title, text, yes, no="إلغاء"):
     return AskDialog(win, title, text, yes, no).exec() == QDialog.Accepted
 
 
+class UpdateDialog(DarkDialog):
+    """A new version: what is in it, then the download, then the app closes and opens again updated."""
+    _part = Signal(float)
+
+    def __init__(self, win, info):
+        super().__init__(win)
+        self.win, self.info, self._stop = win, info, False
+        self.setWindowTitle(APP_NAME)
+        self.setMinimumWidth(px(460))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 22)
+        lay.setSpacing(10)
+        lay.addWidget(label(f"نزل تحديث جديد {iso(info['version'])}", "h2"))
+        lay.addWidget(label(f"نسختك الحين {iso(update.VERSION)}  ·  حجم التحديث {info['size'] / 1e6:.0f} ميجا", "muted"))
+        if info["notes"]:
+            notes = label("", wrap=True)
+            notes.setTextFormat(Qt.PlainText)
+            notes.setText(info["notes"])
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.NoFrame)
+            sc.setWidget(notes)
+            sc.setStyleSheet("QScrollArea, QLabel { background: transparent; }")
+            sc.viewport().setAutoFillBackground(False)
+            notes.setAutoFillBackground(False)
+            sc.setMaximumHeight(px(200))
+            lay.addWidget(sc)
+        self.line = label("", "muted", wrap=True)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        for x in (self.line, self.bar):
+            x.hide()
+            lay.addWidget(x)
+        lay.addSpacing(8)
+        row = QHBoxLayout()
+        self.b_go, self.b_no = QPushButton("حدّث الحين"), QPushButton("لاحقاً")
+        self.b_go.setObjectName("primary")
+        self.b_go.clicked.connect(self.go)
+        self.b_no.clicked.connect(self.reject)
+        for b in (self.b_go, self.b_no):
+            b.setCursor(Qt.PointingHandCursor)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._part.connect(self._show_part, Qt.QueuedConnection)
+
+    def _say(self, text):
+        self.line.setText(text)
+        self.line.show()
+
+    def _show_part(self, p):
+        self.bar.setValue(int(p * 100))
+        self._say(f"ننزّل التحديث… {p * 100:.0f}%" if p < 1 else "نتأكد من الملف ونجهّزه…")
+
+    def go(self):
+        folder = update.app_folder()
+        if folder is None or not update.can_write(folder):     # run from its source, or in a protected folder
+            QDesktopServices.openUrl(QUrl(update.PAGE))
+            self._say("ما نقدر نبدّل الملفات في مكان البرنامج الحالي، ففتحنا لك صفحة التحميل.")
+            return
+        if self.win.recording:
+            self._say("فيه تسجيل شغّال. أوقفه أول ثم حدّث.")
+            return
+        self.b_go.hide()
+        self.b_no.setText("إلغاء")
+        self.bar.show()
+        self._show_part(0)
+        last = [0.0]
+
+        def part(p):
+            if p - last[0] >= 0.01 or p >= 1:
+                last[0] = p
+                try:
+                    self._part.emit(p)
+                except RuntimeError:
+                    pass
+        run_async(lambda: update.fetch(self.info, core.app_dir("update"), part, lambda: self._stop),
+                  lambda new, err: self._ready(folder, new, err))
+
+    def _ready(self, folder, new, err):
+        if self._stop:
+            return
+        if err is None:
+            try:
+                update.start_install(new, folder)
+                self.accept()
+                self.win.close()
+                return
+            except OSError as e:
+                err = e
+        text = str(err) if isinstance(err, update.UpdateError) else core.human_error(err)
+        core.log_problem("التحديث", text)
+        self.bar.hide()
+        self._say(text)
+        self.b_go.setText("حاول مرة ثانية")
+        self.b_go.show()
+        self.b_no.setText("لاحقاً")
+
+    def reject(self):
+        self._stop = True
+        super().reject()
+
+
 class PickerDialog(DarkDialog):
     """A list to choose from: one (a click chooses), or several with a check each."""
 
@@ -6044,6 +6160,7 @@ class MainWindow(QMainWindow):
         self.load_errors = {}
         self.loading = set()
         self._login_gen = 0
+        self.update_info, self.update_state, self._update_busy = None, "اضغط للبحث", False
         self._arranging, self._list_gen, self._early = False, {}, None
         self._live_gen = self._sport_gen = 0         # counts the requests: late answers to older ones are dropped
         self.recording = None
@@ -6130,6 +6247,12 @@ class MainWindow(QMainWindow):
         pl.addWidget(self._nav_btn("account", "user", "الحساب"))
         nl.addWidget(pill)
         nl.addStretch(1)
+        self.b_update = QPushButton("تحديث جديد")       # shown while a newer version waits
+        self.b_update.setObjectName("primary")
+        self.b_update.setCursor(Qt.PointingHandCursor)
+        self.b_update.clicked.connect(lambda: UpdateDialog(self, self.update_info).exec())
+        self.b_update.hide()
+        nl.addWidget(self.b_update)
         self.clock = QLabel()
         self.clock.setObjectName("navclock")
         nl.addWidget(self.clock)
@@ -6173,6 +6296,8 @@ class MainWindow(QMainWindow):
         self._sleep_timer = QTimer(self, singleShot=True, timeout=self._sleep_now)
         self._remind_timer = QTimer(self, interval=1000, timeout=self._check_reminders)
         self._remind_timer.start()
+        self._update_t = QTimer(self, interval=6 * 3600 * 1000, timeout=self.check_update)
+        self._update_t.start()
         self.account.refresh_accounts()
         self._shortcuts()
         # the app-wide key filter is installed only in full screen (set_theater): a Python filter on
@@ -7204,6 +7329,36 @@ class MainWindow(QMainWindow):
         if e.type() == QEvent.WindowStateChange and self.isMinimized() and self.moment is not None:
             self.moment.hide()               # comes back on the next check once the window is restored
 
+    def check_update(self, asked=False):
+        """Ask whether a newer version is out: shortly after opening and every six hours, or when asked."""
+        if self._update_busy or not (asked or self.settings.get("update_check", True)):
+            return
+        self._update_busy, self.update_state = True, "نبحث…"
+        self.account.show_rows()
+
+        def done(info, err):
+            self._update_busy = False
+            self.update_info = info or (self.update_info if err else None)
+            self.update_state = (f"تعذّر البحث: {core.human_error(err)}" if err else
+                                 f"نزلت نسخة {iso(info['version'])}" if info else "عندك آخر نسخة")
+            self.b_update.setVisible(self.update_info is not None)
+            self.account.show_rows()
+            if info and (asked or self.settings.get("update_told") != info["version"]):
+                self._tell_update(asked)
+        run_async(update.check, done)
+
+    def _tell_update(self, asked=False):
+        """The notice itself, once for each version, and never over something being watched."""
+        info = self.update_info
+        if info is None:
+            return
+        if not asked and (self.theater or self.current is not None or self.isMinimized() or QApplication.activeModalWidget()):
+            QTimer.singleShot(60000, lambda: self._tell_update() if self.settings.get("update_told") != info["version"] else None)
+            return
+        self.settings["update_told"] = info["version"]
+        self.save()
+        UpdateDialog(self, info).exec()
+
     def open_switcher(self):
         if self.root.currentWidget() is not self.shell:
             return
@@ -7759,6 +7914,31 @@ def log_errors():
     threading.excepthook = thook
 
 
+def finish_update(app, folder, pid):
+    """Run by the downloaded version: a small window while it takes the old one's place, then the app opens."""
+    box = QLabel("نركّب التحديث… البرنامج بيفتح بعد ثواني")
+    box.setWindowFlags(Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint)
+    box.setWindowTitle(APP_NAME)
+    box.setAlignment(Qt.AlignCenter)
+    box.setStyleSheet(f"background:{BG}; color:{TXT}; padding: 30px 50px;")
+    dark_frame(box)
+    box.show()
+
+    def done(_res, err):
+        if err:
+            text = str(err) if isinstance(err, update.UpdateError) else f"{type(err).__name__}"
+            core.log_problem("التحديث", text)
+            QMessageBox.warning(box, APP_NAME, text)
+        try:
+            update.start_app(folder)
+        except OSError as e:
+            core.log_problem("التحديث", type(e).__name__)
+        app.exit(1 if err else 0)
+    run_async(lambda: update.install(update.app_folder(), folder, pid), done)
+    code = app.exec()
+    os._exit(code)
+
+
 def main():
     log_errors()
     if sys.platform.startswith("win"):
@@ -7774,10 +7954,16 @@ def main():
     load_fonts()
     app.setWindowIcon(QIcon(brand_pixmap(64)))
     apply_scale(app, core.load_settings().get("ui_scale", 1.15))
+    if len(sys.argv) == 4 and sys.argv[1] == "--finish-update" and sys.argv[3].isdigit() and update.app_folder():
+        finish_update(app, sys.argv[2], int(sys.argv[3]))
     w = MainWindow()
     dark_frame(w)
     w.show()
     QTimer.singleShot(0, w.init_player)
+    QTimer.singleShot(12000, w.check_update)
+    if update.app_folder():
+        QTimer.singleShot(6000, lambda: threading.Thread(
+            target=update.tidy, args=(core.app_dir("update"), update.app_folder()), daemon=True).start())
     QTimer.singleShot(15000, lambda: threading.Thread(target=index_vlc, daemon=True).start())
     code = app.exec()
     import multiprocessing

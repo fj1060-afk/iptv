@@ -16,8 +16,17 @@ class Store(ctx: Context) {
     private val p = ctx.getSharedPreferences("liteiptv", Context.MODE_PRIVATE)
 
     var account: JSONObject?
-        get() = p.getString("account", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-        set(v) = p.edit().putString("account", v?.toString()).apply()
+        get() = p.getString("account", null)?.let { s -> runCatching { JSONObject(Vault.open(s)!!) }.getOrNull() }
+        set(v) = synchronized(saving) { p.edit().putString("account", v?.let { Vault.lock(it.toString()) }).apply() }
+    private val saving = Any()
+
+    /** Subscriptions saved by an older version are locked too. In the background: a small TV takes a moment. */
+    fun lockAccounts() = synchronized(saving) {
+        for (k in listOf("account", "accounts")) {
+            val s = p.getString(k, null) ?: continue
+            if (!Vault.locked(s)) Vault.lock(s).let { if (it != s) p.edit().putString(k, it).apply() }
+        }
+    }
 
     private fun list(k: String): MutableList<String> {
         val a = runCatching { JSONArray(p.getString(k, "[]")) }.getOrDefault(JSONArray())
@@ -163,18 +172,18 @@ class Store(ctx: Context) {
 
     /** Every subscription that has signed in here, newest first (the current one included). */
     fun accounts(): List<JSONObject> = try {
-        val arr = JSONArray(p.getString("accounts", "[]")); (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        val arr = JSONArray(Vault.open(p.getString("accounts", "[]") ?: "[]") ?: "[]"); (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
     } catch (e: Exception) { emptyList() }
 
     fun accountId(o: JSONObject) = "${o.optString("mode")}|${o.optString("server")}|${o.optString("user")}|${o.optString("m3u")}"
 
-    fun rememberAccount(o: JSONObject) {
+    fun rememberAccount(o: JSONObject) = synchronized(saving) {
         val l = listOf(o) + accounts().filter { accountId(it) != accountId(o) }
-        p.edit().putString("accounts", JSONArray(l.take(8)).toString()).apply()
+        p.edit().putString("accounts", Vault.lock(JSONArray(l.take(8)).toString())).apply()
     }
 
-    fun forgetAccount(o: JSONObject) {
-        p.edit().putString("accounts", JSONArray(accounts().filter { accountId(it) != accountId(o) }).toString()).apply()
+    fun forgetAccount(o: JSONObject) = synchronized(saving) {
+        p.edit().putString("accounts", Vault.lock(JSONArray(accounts().filter { accountId(it) != accountId(o) }).toString())).apply()
     }
 
     var aspect: Int
@@ -256,7 +265,7 @@ object Images {
         pool.execute {
             if (!wanted()) return@execute                  // scrolled past: not worth the download
             val bmp = try {
-                decode(if (u.startsWith("asset://")) assets!!.open(u.removePrefix("asset://")).use { it.readBytes() } else Net.bytes(u, 15, 6L shl 20), maxPx)
+                decode(if (u.startsWith("asset://")) assets!!.open(u.removePrefix("asset://")).use { it.readBytes() } else Home.picture(u, 15, 6L shl 20), maxPx)
             } catch (e: Throwable) {
                 null
             }

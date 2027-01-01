@@ -210,6 +210,8 @@ def big_matches(games, chosen, now=None, limit=10):
     keys = {k for key, _n, ks in PICKS if key in chosen for k in ks}
     best = {}
     for g in games:
+        if g.get("real") is False:
+            continue                       # only the guide says so, and it writes repeats as matches
         if g["league"].key in keys and g["rows"] and g["start"] < now + 30 * 3600:
             # channels show a match again through the night: the real one is on the most channels, else the first
             k = tuple(sorted((team_key(g["a"]), team_key(g["b"]))))

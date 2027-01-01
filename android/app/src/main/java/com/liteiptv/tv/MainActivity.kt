@@ -91,6 +91,7 @@ class MainActivity : Activity() {
         Crash.install(this)
         Fonts.load(this)
         store = Store(this)
+        Thread({ runCatching { store.lockAccounts() } }, "lock-accounts").start()
         Images.assets = assets
         val app = applicationContext
         Guide.log = { Crash.event(app, "تشخيص تابِع", it) }
@@ -335,6 +336,8 @@ class MainActivity : Activity() {
         else Xtream(acc.optString("server"), acc.optString("user"), acc.optString("pass"))
 
     fun connect(acc: JSONObject, auto: Boolean = false, onOk: (() -> Unit)? = null, onError: ((String) -> Unit)? = null) {
+        Private.keep(acc)
+        Home.provider = Home.hostOf(acc.optString("server").ifEmpty { acc.optString("m3u") })
         val src = makeSource(acc)
         // the lists are on the device: open on them at once and sign in behind
         if (auto && hasLibrary(acc)) {

@@ -113,9 +113,10 @@ class UiTest {
             val c = java.net.URL(u).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
             c.connectTimeout = 5000; c.readTimeout = 5000
             if (body != null) {
+                val sealed = TestSeal.seal(qr.key!!, body)
                 c.requestMethod = "POST"; c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                c.outputStream.use { it.write(body.toByteArray()) }
+                c.setRequestProperty("Content-Type", "text/plain")
+                c.outputStream.use { it.write(sealed.toByteArray()) }
             }
             val code = c.responseCode
             val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()

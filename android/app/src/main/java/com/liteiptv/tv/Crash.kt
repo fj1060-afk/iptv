@@ -70,14 +70,14 @@ object Crash {
         runCatching { write(ctx, "خطأ", trace(e)) }
     }
 
-    fun pending(ctx: Context): String? = File(ctx.filesDir, FILE).takeIf { it.exists() }?.readText()
+    fun pending(ctx: Context): String? = File(ctx.filesDir, FILE).takeIf { it.exists() }?.readText()?.let { Private.clean(it) }
     fun clear(ctx: Context) { File(ctx.filesDir, FILE).delete() }
 
     private fun head(kind: String) = "$kind · LiteIPTV $appVersion · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}" +
         " · heap ${Runtime.getRuntime().maxMemory() shr 20}MB · ${Perf.names.getOrElse(Perf.tier) { "?" }} (${Perf.summary})"
 
     private fun write(ctx: Context, kind: String, body: String) {
-        val text = "${head(kind)}\n$body".take(6000)
+        val text = "${head(kind)}\n${Private.clean(body)}".take(6000)
         File(ctx.filesDir, FILE).writeText(text)
         append(ctx, text)
     }
@@ -88,7 +88,7 @@ object Crash {
      */
     fun event(ctx: Context, kind: String, detail: String) {
         runCatching {
-            val text = "${head(kind)}\n${detail.take(1500)}"
+            val text = "${head(kind)}\n${Private.clean(detail).take(1500)}"
             val last = history(ctx).firstOrNull()
             if (last != null && last.substringAfter(" · ") == text && System.currentTimeMillis() - lastAt < 60_000) return
             append(ctx, text)
@@ -107,7 +107,7 @@ object Crash {
 
     /** The log, newest first: each entry starts with its time. */
     fun history(ctx: Context): List<String> =
-        File(ctx.filesDir, LOG).takeIf { it.exists() }?.readText()?.split(SEP)?.filter { it.isNotBlank() }?.reversed() ?: emptyList()
+        File(ctx.filesDir, LOG).takeIf { it.exists() }?.readText()?.split(SEP)?.filter { it.isNotBlank() }?.map { Private.clean(it) }?.reversed() ?: emptyList()
 
     fun clearHistory(ctx: Context) { File(ctx.filesDir, LOG).delete() }
 

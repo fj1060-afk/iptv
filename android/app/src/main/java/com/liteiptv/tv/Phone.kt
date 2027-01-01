@@ -29,13 +29,17 @@ import java.util.concurrent.Executors
  * Add the subscription from a phone: the TV serves one small page on the home network, the QR
  * code opens it, the phone posts the details straight to the TV. Nothing passes through the
  * internet. The address carries a random token, so other devices on the network can't post
- * without having seen the screen; the server lives only while the code is on screen.
+ * without having seen the screen; the server lives only while the code is on screen. What the phone
+ * sends is sealed with a key from the same code ([Sealed]), which is never sent over the network.
  */
 class PhoneLink(private val onAccount: (JSONObject) -> Unit) {
     val token: String = SecureRandom().let { r ->
         val abc = "abcdefghjkmnpqrstuvwxyz23456789"
         (1..20).map { abc[r.nextInt(abc.length)] }.joinToString("")
     }
+    private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }
+    /** The last part of the address in the code: it stays in the phone. */
+    val key: String = secret.joinToString("") { "%02x".format(it) }
     @Volatile var state = "waiting"      // waiting · checking · ok · error
     @Volatile var message = ""
     private var server: ServerSocket? = null
@@ -53,7 +57,7 @@ class PhoneLink(private val onAccount: (JSONObject) -> Unit) {
             ServerSocket(0)
         }
         server = s
-        url = "http://$ip:${s.localPort}/t/$token"
+        url = "http://$ip:${s.localPort}/t/$token#$key"
         Thread({
             while (!s.isClosed) {
                 val c = try { s.accept() } catch (e: Exception) { break }
@@ -100,7 +104,8 @@ class PhoneLink(private val onAccount: (JSONObject) -> Unit) {
                         if (n < 0) break
                         got += n
                     }
-                    val err = accept(String(body, 0, got, Charsets.UTF_8))
+                    val form = Sealed.open(secret, String(body, 0, got, Charsets.ISO_8859_1))
+                    val err = if (form == null) "ما قدرنا نقرأ المعلومات. صوّر الرمز اللي على الشاشة مرة ثانية" else accept(form)
                     reply(sock, 200, "application/json",
                         JSONObject().put("ok", err == null).put("message", err ?: "").toString())
                 }
@@ -215,7 +220,7 @@ input:focus{outline:2px solid #F4F5F7;outline-offset:1px}
 <input id="m3u" name="m3u" inputmode="url" placeholder="http://…/playlist.m3u" autocapitalize="off" spellcheck="false"></div>
 <button class="go" id="go">أرسل للتلفزيون</button><div id="msg" role="status" aria-live="polite"></div></form>
 <p class="note">لازم الجوال والتلفزيون على نفس الواي فاي.</p></main>
-<script>
+<script>${Sealed.JS}
 var mode="xtream",base=location.pathname,$=function(i){return document.getElementById(i)},timer;
 function setMode(v){mode=v;$("tx").className=v=="xtream"?"on":"";$("tm").className=v=="m3u"?"on":"";
 $("x").className=v=="xtream"?"":"hide";$("m").className=v=="m3u"?"":"hide"}
@@ -227,8 +232,10 @@ else if(s.state=="ok"){say(s.message,"ok");$("go").disabled=true}
 else if(s.state=="error"){say(s.message,"err");$("go").disabled=false}
 else timer=setTimeout(poll,1000)}).catch(function(){say("انقطع الاتصال بالتلفزيون. تأكد إن رمز QR لسا ظاهر على الشاشة","err");$("go").disabled=false})}
 $("f").onsubmit=function(e){e.preventDefault();clearTimeout(timer);var d=new URLSearchParams();d.append("mode",mode);
-["server","user","pass","m3u"].forEach(function(k){d.append(k,$(k).value)});$("go").disabled=true;say("نرسل…");
-fetch(base,{method:"POST",body:d}).then(function(r){return r.json()}).then(function(j){
+["server","user","pass","m3u"].forEach(function(k){d.append(k,$(k).value)});
+var k=location.hash.slice(1);if(!/^[0-9a-f]{32}$/.test(k)){say("صوّر الرمز اللي على شاشة التلفزيون بالكاميرا","err");return}
+$("go").disabled=true;say("نرسل…");
+fetch(base,{method:"POST",headers:{"Content-Type":"text/plain"},body:seal(k,d.toString())}).then(function(r){return r.json()}).then(function(j){
 if(j.ok)poll();else{say(j.message,"err");$("go").disabled=false}}).catch(function(){say("ما قدرنا نوصل للتلفزيون. تأكد إنكم على نفس الواي فاي","err");$("go").disabled=false})};
 </script></body></html>"""
     }
@@ -278,6 +285,7 @@ class QrCard(private val a: MainActivity, private val compact: Boolean = false, 
     init { if (!bare) full() }
 
     val token get() = link?.token
+    val key get() = link?.key
 
     fun start() {
         if (link != null) return

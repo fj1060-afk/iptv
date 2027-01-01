@@ -6,7 +6,9 @@ import functools
 import gc
 import gzip
 import hashlib
+import ipaddress
 import json
+import socket
 import os
 import re
 import sys
@@ -37,6 +39,53 @@ def safe_stream_url(url):
 
 def safe_image_url(url):
     return bool(re.match(r"^https?://[^/\\\s]", (url or "").strip(), re.I))
+
+
+_home = {}                             # host -> whether it is inside this home or this computer
+provider_host = ""                     # a provider on the home network may keep its pictures there
+
+
+def _inside(ip):
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    nets = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8", "0.0.0.0/8", "::1/128", "::/128", "fc00::/7", "fe80::/10")
+    return any(ip in n for n in map(ipaddress.ip_network, nets) if n.version == ip.version)
+
+
+def host_of(url):
+    try:
+        return (urllib.parse.urlsplit(url if "://" in url else "http://" + url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
+
+
+def inside_home(url, look_up=True):
+    """Whether a link from the provider's list points at the router, this computer or another device here.
+    Looking the name up can take a moment: not on the GUI thread."""
+    h = host_of(url)
+    if not h:
+        return True
+    if h == provider_host:
+        return False
+    if h in _home:
+        return _home[h]
+    try:
+        r = _inside(ipaddress.ip_address(h.split("%")[0]))
+    except ValueError:
+        try:
+            r = _inside(ipaddress.ip_address(socket.inet_aton(h)))      # the odd spellings: 2130706433, 0x7f.1
+        except (OSError, ValueError):
+            r = "." not in h or h.endswith((".local", ".lan", ".home", ".internal", ".localhost", ".home.arpa"))
+            if not r:
+                if not look_up:
+                    return False
+                try:
+                    r = any(_inside(ipaddress.ip_address(a[4][0].split("%")[0])) for a in socket.getaddrinfo(h, 80, type=socket.SOCK_STREAM))
+                except (OSError, ValueError):
+                    return False                                        # unreachable anyway; asked again next time
+    if len(_home) > 2000:
+        _home.clear()
+    _home[h] = r
+    return r
 
 
 def mask_secret_url(url):
@@ -1586,19 +1635,37 @@ def _log_path():
     return os.path.join(app_dir(), "problems-log.txt")
 
 
+_private = ()                          # this subscription's own words, never written to the log
+
+
+def keep_private(*words):
+    """The server, name and password in use: whatever shape an error quotes them in, they are not kept."""
+    global _private
+    w = {str(x) for x in words if x and len(str(x)) > 3}
+    _private = tuple(sorted(set(_private) | w | {urllib.parse.quote(x, safe="") for x in w}, key=len, reverse=True))
+
+
+def clean_private(text):
+    text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://\S+", "(رابط)", str(text))
+    text = re.sub(r"(?i)\b(username|password|user|pass)\b([\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^&\s,;}\"']+)", r"\1\2…", text)
+    text = re.sub(r"(?i)/(live|movie|series|timeshift|streaming)/[^/\s]+/[^/\s]+", r"/\1/…/…", text)
+    for w in _private:
+        text = text.replace(w, "…")
+    return text
+
+
 def problems():
     """The kept problems, newest first."""
     try:
         with open(_log_path(), encoding="utf-8") as f:
-            return [e for e in f.read().split(_LOG_SEP) if e.strip()]
+            return [clean_private(e) for e in f.read().split(_LOG_SEP) if e.strip()]
     except OSError:
         return []
 
 
 def log_problem(kind, text):
     """Keep a problem for «سجل المشاكل». Links are never written: they carry the subscription."""
-    text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://\S+", "(رابط)", str(text))
-    text = re.sub(r"(?i)\b(username|password|user|pass)=[^&\s]+", r"\1=…", text)[:1500]
+    text = clean_private(text)[:1500]
     e = f"{time.strftime('%Y-%m-%d %H:%M')} · {kind}\n{text}"
     try:
         with _log_lock:                          # background work can fail at the same moment

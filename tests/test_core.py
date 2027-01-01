@@ -212,3 +212,29 @@ def test_arrange_and_search():
         assert a.names.find(q) == [i for i in a.items if q in core.search_norm(i.name)]
     films = _items()["vod"]
     assert list(core.arrange("vod", ["C"], films, (1, 1, 0), {}, set(), {films[1].key}).index.values()) == [films[1]]
+
+
+@pytest.mark.parametrize("u", ["http://127.0.0.1/a", "http://192.168.1.1/reset", "http://[::1]/a", "http://169.254.1.1/", "http://2130706433/",
+                               "http://0x7f.1/", "http://localhost./", "http://10.0.0.1:8080/a", "http://router/", "http://tv.local/a",
+                               "http://[::ffff:192.168.1.1]/", "http://x@192.168.1.1/", "http:///a", "http://0.0.0.0/"])
+def test_pictures_cannot_reach_into_the_home(u, monkeypatch):
+    monkeypatch.setattr(core, "provider_host", "")
+    assert core.inside_home(u, look_up=False)
+
+
+def test_pictures_from_outside_or_a_home_provider(monkeypatch):
+    monkeypatch.setattr(core, "provider_host", "192.168.1.50")
+    monkeypatch.setattr(core, "_home", {})
+    assert not core.inside_home("http://192.168.1.50:8000/a.png") and core.inside_home("http://192.168.1.51/a.png")
+    monkeypatch.setattr(core.socket, "getaddrinfo", lambda h, *a, **k: [(0, 0, 0, "", ({"evil.tv": "192.168.1.1"}.get(h, "8.8.8.8"), 80))])
+    assert core.inside_home("http://evil.tv/a.png") and not core.inside_home("http://ok.tv/a.png")
+
+
+def test_log_keeps_no_subscription(monkeypatch):
+    monkeypatch.setattr(core, "_private", ())
+    for t in ("http://h:80/live/USERX/PASSX/1.ts", "GET /live/USERX/PASSX/1.ts 404", "/player_api.php?username=USERX&password=PASSX",
+              "{'username': 'USERX', 'password': 'PASSX'}", '{"password":"PASSX", "username":"USERX"}', "password: PASSX user=USERX"):
+        assert "PASSX" not in core.clean_private(t) and "USERX" not in core.clean_private(t), t
+    core.keep_private("my.host.tv", "USERX", "P@SSX", None, "ab")
+    assert core.clean_private("cannot reach my.host.tv as USERX with P@SSX or P%40SSX") == "cannot reach … as … with … or …"
+    assert core.clean_private("KeyError: 'name'\napp.py:12 login") == "KeyError: 'name'\napp.py:12 login"

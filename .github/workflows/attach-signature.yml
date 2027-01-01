@@ -1,0 +1,25 @@
+name: Attach signature
+
+# The owner signs a release on their own computer (tools/sign_release.py) and pushes signatures/vX.Y.Z.sig.
+# The app offers an update only once its signature is there and is right.
+on:
+  push:
+    branches: ["**"]
+    paths: ["signatures/*.sig"]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=$(ls signatures/v*.sig | sort -V | tail -1)
+          cp "$f" LiteIPTV-win64.zip.sig
+          gh release upload "$(basename "$f" .sig)" LiteIPTV-win64.zip.sig --clobber --repo "$GITHUB_REPOSITORY"

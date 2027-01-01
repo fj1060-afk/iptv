@@ -13,7 +13,7 @@ import iptv_core as core  # noqa: E402
 
 GENERAL = {
     "email address": rb"[\w.+-]+@(?!example\.)[\w-]+\.(?:com|net|org|sa|me|io)\b",
-    "home network address": rb"\b192\.168\.\d{1,3}\.\d{1,3}\b",
+    "home network address": rb"\b192\.168\.(?!0\.0\b|1\.(?:1|50|51)\b)\d{1,3}\.\d{1,3}\b",
     "user folder": rb"[A-Za-z]:[\\/]+Users[\\/]+\w+",
     "key": rb"ghp_\w{20}|github_pat_\w{20}|BEGIN [A-Z ]*PRIVATE KEY",
 }

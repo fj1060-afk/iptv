@@ -20,17 +20,31 @@ def _zip(files):
     return b.getvalue()
 
 
+# a key made for these tests only (two known primes: fine for a test, useless for anything else)
+_P, _Q = 2 ** 1279 - 1, 2 ** 2203 - 1
+_N, _D = _P * _Q, pow(65537, -1, (_P - 1) * (_Q - 1))
+
+
+def _sig(version, data):
+    m = update.message(version, len(data), hashlib.sha256(data).hexdigest())
+    return "%x" % pow(update.padded(m, _N), _D, _N)
+
+
 GOOD = _zip({"LiteIPTV.exe": "new", "_internal/a.dll": "new a", "vlc/x/y.dll": "new y"})
 
 
 def _release(tag="v99.1", data=GOOD, **asset):
     a = dict(name=update.ASSET, size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest(),
              browser_download_url=update.FILES + "v99.1/" + update.ASSET)
-    return {"tag_name": tag, "body": "notes", "assets": [dict(a, **asset)]}
+    sig = {"name": update.ASSET + ".sig", "browser_download_url": update.FILES + "v99.1/" + update.ASSET + ".sig"}
+    return {"tag_name": tag, "body": "notes", "assets": [dict(a, **asset), sig]}
 
 
-def _serve(monkeypatch, rel, data=GOOD):
-    monkeypatch.setattr(update, "_open", lambda url, t: io.BytesIO(json.dumps(rel).encode() if url == update.API else data))
+def _serve(monkeypatch, rel, data=GOOD, sig=None):
+    sig = _sig("99.1.0", data if rel.get("assets") and rel["assets"][0].get("size") == len(data) else GOOD) if sig is None else sig
+    monkeypatch.setattr(update, "PUBLIC_KEY", _N)
+    monkeypatch.setattr(update, "_open", lambda url, t: io.BytesIO(
+        json.dumps(rel).encode() if url == update.API else sig.encode() if url.endswith(".sig") else data))
 
 
 def test_versions():
@@ -102,3 +116,22 @@ def test_failure_puts_the_old_version_back(monkeypatch, tmp_path, at):
     with pytest.raises(update.UpdateError):
         update.install(new, str(d))
     assert _files(d) == before
+
+
+def test_real_key_is_in_place():
+    assert update.PUBLIC_KEY.bit_length() == 3072
+
+
+def test_unsigned_release_is_not_offered(monkeypatch):
+    rel = _release()
+    rel["assets"].pop()
+    _serve(monkeypatch, rel)
+    assert update.check() is None
+
+
+@pytest.mark.parametrize("sig", ["", "0", "1", "zz", "-5", "%x" % _N, _sig("99.1.0", GOOD + b"x"), _sig("99.0.0", GOOD), "f" * 5000])
+def test_wrong_signature_is_refused(monkeypatch, sig):
+    """What a thief of the GitHub account can do: any file, any digest, any text as its signature."""
+    _serve(monkeypatch, _release(), sig=sig)
+    with pytest.raises(update.UpdateError):
+        update.check()

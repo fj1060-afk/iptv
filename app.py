@@ -39,6 +39,7 @@ from PySide6.QtWidgets import QApplication, QButtonGroup, QComboBox, QDialog, QF
     QSizePolicy, QSlider, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget
 
 import iptv_core as core
+import fixtures
 import leagues
 import today
 import update
@@ -656,7 +657,8 @@ class ImageCache(QObject):
                     os.utime(path)              # recently used: kept when the folder is trimmed
                 except OSError:
                     pass
-        self._ready.emit((key, dpr, False), img)
+        # a picture's link may not reach the router or another device here: a list could use it to poke them
+        self._ready.emit((key, dpr, img is None and core.inside_home(url)), img)
 
     def _on_ready(self, kdf, img):
         key, dpr, final = kdf
@@ -694,9 +696,19 @@ class ImageCache(QObject):
             req = QNetworkRequest(QUrl(url))
             req.setHeader(QNetworkRequest.UserAgentHeader, core.USER_AGENT)
             req.setTransferTimeout(15000)
+            req.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.UserVerifiedRedirectPolicy)
             reply = self.nam.get(req)
+            reply.redirected.connect(lambda to, r=reply: self._redirected(r, to))
             reply.downloadProgress.connect(lambda got, _t, r=reply: got > self.MAX_IMAGE and r.abort())
             reply.finished.connect(lambda r=reply, u=url: self._done(r, u))
+
+    @staticmethod
+    def _redirected(reply, to):
+        to = reply.url().resolved(to).toString()
+        if core.safe_image_url(to) and not core.inside_home(to, look_up=False):
+            reply.redirectAllowed.emit()
+        else:
+            reply.abort()
 
     def _done(self, reply, url):
         self.active -= 1
@@ -1840,14 +1852,16 @@ class LivePage(SectionPage):
         self.controls = ControlBar(win)
         pbl.addWidget(self.controls)
         rl.addWidget(self.player_box, 0)
-        bottom = QHBoxLayout()            # under the picture: what is on now, and «قنواتك» beside it
+        self.under = QWidget()            # under the picture: what is on now, and «قنواتك» beside it
+        bottom = QHBoxLayout(self.under)
+        bottom.setContentsMargins(0, 0, 0, 0)
         bottom.setSpacing(12)
         self.info = InfoCard(win)
         bottom.addWidget(self.info, 1)
         self.shelf = Shelf(win)
         self.shelf.hide()
         bottom.addWidget(self.shelf, 1)
-        rl.addLayout(bottom, 1)
+        rl.addWidget(self.under, 1)
         self.right.installEventFilter(self)
         self.right.setMinimumWidth(380)
         self.split.addWidget(self.right)
@@ -1864,14 +1878,21 @@ class LivePage(SectionPage):
         self._apply_lists()
 
     def restore_split(self):
-        """Called once the window has its real size, so the saved widths are not squeezed.
-        Default: categories 16%, channels 26%, player the rest (video first)."""
+        """Whenever the window gets another size: the lists keep the widths they were dragged to (by default
+        categories 16%, channels 26%) and the picture has the rest, never less than half."""
+        if self.theater or not self.ch_panel.isVisibleTo(self):
+            return
         sizes = self.win.settings.get("live_split")
-        if not (isinstance(sizes, list) and len(sizes) == 3 and min(sizes) > 0):
-            w = self.split.width() - 2 * self.split.handleWidth()
-            sizes = [max(160, int(w * 0.16)), max(250, int(w * 0.26))]
-            sizes.append(max(380, w - sum(sizes)))
-        self.split.setSizes(sizes)
+        w = self.split.width() - 2 * self.split.handleWidth()
+        if isinstance(sizes, list) and len(sizes) == 3 and min(sizes) > 0:
+            a, b = sizes[:2]
+        else:
+            a, b = int(w * 0.16), int(w * 0.26)
+        if not self.cat_panel.isVisibleTo(self):
+            a = 0
+        k = min(1, w * 0.5 / max(1, a + b))
+        a, b = max(160, int(a * k)) if a else 0, max(250, int(b * k))
+        self.split.setSizes([a, b, max(380, w - a - b)])
         self._fit_video()
 
     def eventFilter(self, obj, ev):
@@ -1882,6 +1903,8 @@ class LivePage(SectionPage):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._apply_lists()
+        if e.size().width() != e.oldSize().width():
+            QTimer.singleShot(0, self.restore_split)      # once the splitter itself has the new width
 
     def _fit_video(self):
         """Video area keeps the 16:9 shape of TV; the info card takes what is left."""
@@ -1892,10 +1915,15 @@ class LivePage(SectionPage):
         w = self.right.width()
         lay = self.right.layout()
         gaps = lay.spacing() * 2 + lay.contentsMargins().top() + lay.contentsMargins().bottom() if lay else 12
-        card = max(px(150), self.info.minimumSizeHint().height()) if self.info.isVisible() else 0
-        if self.shelf.isVisible():
+        card = max(px(150), self.info.minimumSizeHint().height()) if self.info.isVisibleTo(self.under) else 0
+        if self.shelf.isVisibleTo(self.under):
             card = max(card, self.shelf.sizeHint().height())
         avail = self.right.height() - self.controls.height() - gaps - card
+        # the lists were hidden for a bigger picture: where the cards hold it back they give way too
+        big = self.lists_hidden and w * 9 // 16 > avail
+        self.under.setVisible(not big)
+        if big:
+            avail = self.right.height() - self.controls.height()
         self.video.setFixedHeight(max(px(160), min(w * 9 // 16, avail)))
 
     def refresh_cats(self, names=None):
@@ -1982,6 +2010,10 @@ class LivePage(SectionPage):
     def set_theater(self, on):
         self.theater = on
         self.info.setVisible(not on)
+        self.under.setVisible(not on)
+        col = self.right.layout()                # full screen: all the height is the picture's, not the card's
+        col.setStretch(0, int(on))
+        col.setStretch(1, int(not on))
         if self.items is not None:
             self.shelf.refresh(self)
         self._apply_lists()
@@ -1990,6 +2022,7 @@ class LivePage(SectionPage):
         QTimer.singleShot(60, self._fit_video)
         self.layout().setContentsMargins(*((0, 0, 0, 0) if on else (14, 14, 14, 14)))
         self.split.setHandleWidth(0 if on else 12)
+        QTimer.singleShot(0, self.restore_split)
 
 
 class GridPage(SectionPage):
@@ -3391,8 +3424,17 @@ class AccountPage(QWidget):
         c.addWidget(self._row("البطولات اللي تتابعها",
                               lambda: f"{len(w.settings.get('follow_picks', today.DEFAULT_PICKS))} من {len(today.PICKS)}", self._picks))
         self.cb_scenes = self._check(c, "صور معالم المملكة خلف الرئيسية", "scenes", True, lambda: w.home.show_today() or w.home.update())
+        self._check(c, "توقيت المباريات الحقيقي ونتائجها", "real_times", True, self._times_changed)
+        c.addWidget(label("دليل المزوّد يكتب الإعادات كأنها مباريات جديدة، فنجيب الوقت الحقيقي و«مباشر» من جدول ESPN العام. "
+                          "نرسل له التاريخ بس، بدون أي شي عن اشتراكك.", "dim", wrap=True))
         c.addWidget(label("مواقيت الصلاة بتقويم أم القرى، تنحسب في جهازك بدون إنترنت. «أهم مباريات اليوم» تعرض البطولات اللي تختارها، "
                           "السعودية أول.", "dim", wrap=True))
+
+    def _times_changed(self):
+        w = self.win
+        w.fixtures = None
+        w._games_cache = (None,)
+        w.refresh_fixtures()
 
     def _update_card(self, lay):
         w = self.win
@@ -3895,43 +3937,64 @@ class LeagueHead(QWidget):
         lay.addStretch(1)
 
 
+def _arabic(it):
+    return bool(re.search(r"[\u0600-\u06FF]|\b(?:AR|SA|KSA|ARAB)\b", f"{it.cat} {it.name}", re.I))
+
+
+def game_score(g):
+    """"1 - 0", the first team's first; empty before kick-off."""
+    f = g["fx"]
+    return " - ".join(reversed(f["score"]) if g["turned"] else f["score"]) if f and f["state"] == "in" else ""
+
+
+def game_clock(g):
+    return g["fx"]["clock"] if g["fx"] and g["live"] and g["fx"]["state"] == "in" else ""
+
+
 class AiringRow(QFrame):
     def __init__(self, page, ch_item, e, epg_id, game=None):
         super().__init__()
+        self.game, self.page = game, page
         self.setObjectName("airing")
         win = page.win
-        start, stop, title = e
+        start, stop, title = e[:3]
+        repeat = len(e) > 3 and e[3] == "repeat"
         self.rid = f"{epg_id}|{start}"
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 8, 14, 8)
         lay.setSpacing(14)
-        live = start <= time.time() < stop
+        live = game["live"] if game else start <= time.time() < stop
         tcol = QVBoxLayout()
         tcol.setSpacing(0)
         t = label(hhmm(start), "time")
         t.setAlignment(Qt.AlignCenter)
-        sub = label("الآن" if live else "" if day_label(start) == "اليوم" else day_label(start), "dim")
+        sure = not repeat and not (game and game["real"] is False)
+        sub = label(("مباشر" if game and game["fx"] else "الآن" if sure else "إعادة" if repeat else "الدليل") if live else "" if day_label(start) == "اليوم" else day_label(start), "dim")
         sub.setAlignment(Qt.AlignCenter)
+        if live and sure:
+            sub.setStyleSheet(f"color: {RED}; font-weight: 700;")
         tcol.addWidget(t)
         tcol.addWidget(sub)
         tw = QWidget()
         tw.setLayout(tcol)
-        tw.setFixedWidth(px(70))
+        tw.setFixedWidth(px(76))
         lay.addWidget(tw)
         bar = QFrame()
         bar.setFixedSize(4, px(38))
         bar.setAutoFillBackground(True)
         pal = bar.palette()
-        pal.setColor(bar.backgroundRole(), QColor(RED if live else HI))
+        pal.setColor(bar.backgroundRole(), QColor(RED if live and sure else HI))
         bar.setPalette(pal)
         lay.addWidget(bar)
         mid = QVBoxLayout()
         mid.setSpacing(0)
-        q = [x[0] for x in win.quality_pills(ch_item) if not x[0].startswith("×")]   # a copy count reads like «×» here
-        chl = iso(core.clean_name(ch_item.name)) + (f"  ·  {q[0]}" if q else "")
+        q = [x[0] for x in (win.quality_pills(ch_item) if ch_item else ()) if not x[0].startswith("×")]   # a copy count reads like «×» here
+        chl = (iso(core.clean_name(ch_item.name)) + (f"  ·  {q[0]}" if q else "")) if ch_item else "دليل قنواتك ما يذكر القناة الناقلة"
         if game:
-            mid.addWidget(label(f"{iso(game['a'])}   ×   {iso(game['b'])}", "h3", elide=True))
-            more = len(game["rows"]) - 1
+            self.teams = label("", "h3", elide=True)
+            mid.addWidget(self.teams)
+            self.show_score(game)
+            more = max(0, len(game["rows"]) - 1)
             bits = [iso(game["comp"])] if game["comp"] else []
             bits.append(chl + ("" if not more else "  ·  وقناة ثانية" if more == 1 else "  ·  وقناتين ثانيتين" if more == 2
                                else f"  ·  و{more} {'قنوات' if more <= 10 else 'قناة'} ثانية"))
@@ -3941,14 +4004,21 @@ class AiringRow(QFrame):
             mid.addWidget(sub)
         else:
             mid.addWidget(label(iso(title), "h3", elide=True))
-            mid.addWidget(label(chl, "muted", elide=True))
+            mid.addWidget(label(("إعادة  ·  " if repeat else "") + chl, "muted", elide=True))
         lay.addLayout(mid, 1)
-        if live:
+        many = bool(game and len(game["rows"]) > 1)
+        if game:
+            self.setCursor(Qt.PointingHandCursor)
+            self.setToolTip("اضغط تشوف القنوات الناقلة")
+            self.mark()
+        if ch_item is None:
+            pass
+        elif live:
             b = QPushButton("  شاهد الآن")
             b.setObjectName("primary")
             b.setIcon(icon("play", ON_ACC, size=14))
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda: win.watch(ch_item))
+            b.clicked.connect(lambda: page.pick_game(game) if many else win.watch(ch_item))
             lay.addWidget(b)
         else:
             rem = win.reminders.get(self.rid)
@@ -3965,6 +4035,23 @@ class AiringRow(QFrame):
             b.setAccessibleName(f"خيارات {game['a']} ضد {game['b']}")
             b.clicked.connect(lambda: self._menu(b, win, game, live))
             lay.addWidget(b)
+
+    def show_score(self, game):
+        """The teams, and once it is on the score and the minute: changed in place, every minute."""
+        self.game = game
+        s, c = game_score(game), game_clock(game)
+        self.teams.setText(f"{iso(game['a'])}   {s or '×'}   {iso(game['b'])}" + (f"   ·   {iso(c)}" if c else ""))
+
+    def mark(self):
+        on = self.game is not None and self.page.picked == self.game["id"]
+        if on != getattr(self, "_marked", False):      # a style change lays the whole row out again
+            self._marked = on
+            self.setStyleSheet(f"QFrame#airing {{ border: 1px solid {HI}; }}" if on else "")
+
+    def mouseReleaseEvent(self, e):
+        if self.game and e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.page.pick_game(self.game)
+        super().mouseReleaseEvent(e)
 
     def _menu(self, btn, win, game, live):
         m = QMenu(self)
@@ -3989,6 +4076,93 @@ class AiringRow(QFrame):
             t.setChecked(v)
             t.blockSignals(False)
             t.update()
+
+
+class GameChannels(QWidget):
+    """Beside the matches: every channel of yours that carries the one picked; a click opens it."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        back = QPushButton("  رجوع للدوريات")
+        back.setObjectName("sidebtn")
+        back.setIcon(icon("back", TXT, size=16))
+        back.setCursor(Qt.PointingHandCursor)
+        back.clicked.connect(lambda: page.pick_game(None))
+        lay.addWidget(back)
+        self.league = label("", "dim", elide=True)
+        self.teams = label("", "h2", wrap=True)
+        self.when = label("", "muted", wrap=True)
+        self.head = label("", "h3", wrap=True)
+        for x in (self.league, self.teams, self.when):
+            lay.addWidget(x)
+        lay.addSpacing(6)
+        lay.addWidget(self.head)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setStyleSheet("QScrollArea { background: transparent; }")
+        box = QWidget()
+        box.setObjectName("followside")
+        box.setStyleSheet("QWidget#followside { background: transparent; }")
+        self.list = QVBoxLayout(box)
+        self.list.setContentsMargins(0, 0, 4, 0)
+        self.list.setSpacing(6)
+        self.list.addStretch(1)
+        sc.setWidget(box)
+        lay.addWidget(sc, 1)
+        self._drawn = None
+
+    def show_for(self, g):
+        win = self.page.win
+        s, c = game_score(g), game_clock(g)
+        self.league.setText(g["league"].name)
+        self.teams.setText(f"{iso(g['a'])}  {s or '×'}  {iso(g['b'])}")
+        day = day_label(g["start"])
+        self.when.setText(("● مباشر الآن" if g["fx"] else "● على الهواء حسب الدليل") + (f"  ·  {iso(c)}" if c else "") if g["live"]
+                          else f"تبدأ {hhmm(g['start'])}  ·  {day}" + ("  ·  حسب الدليل" if g["real"] is False else ""))
+        self.when.setStyleSheet(f"color: {RED}; font-weight: 700;" if g["live"] else "")
+        chans = win.game_channels(g)
+        sig = (g["id"], [x.key for x in chans])
+        if sig == self._drawn:
+            return                                 # only the score moved: the list stays where it was scrolled to
+        self._drawn = sig
+        self.head.setText("اختر القناة الناقلة" + (f"  ({len(chans)})" if len(chans) > 1 else "") if chans
+                          else "دليل مزوّدك ما يذكر قناة لهذي المباراة. جرّب قنوات الدوري من صفحة «مباشر».")
+        while self.list.count() > 1:
+            w = self.list.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        for it in chans:
+            q = [x[0] for x in win.quality_pills(it) if not x[0].startswith("×")]
+            b = QPushButton()
+            b.setObjectName("gamech")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setAccessibleName("شاهد على " + core.clean_name(it.name))
+            b.setMinimumHeight(px(58))
+            b.setStyleSheet(f"QPushButton#gamech {{ background: {SURF2}; border: 1px solid transparent; border-radius: {px(14)}px; }}"
+                            f"QPushButton#gamech:hover, QPushButton#gamech:focus {{ border-color: {HI}; }}")
+            bl = QHBoxLayout(b)
+            bl.setContentsMargins(12, 6, 12, 6)
+            bl.setSpacing(8)
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            for x in (label(("★ " if it.key in win.favs else "") + iso(core.clean_name(it.name)), "h3", elide=True),
+                      label(iso(core.category_display(it.cat)), "dim", elide=True)):
+                x.setAttribute(Qt.WA_TransparentForMouseEvents)
+                col.addWidget(x)
+            bl.addLayout(col, 1)
+            if q:
+                ql = label(q[0], "muted")
+                ql.setAttribute(Qt.WA_TransparentForMouseEvents)
+                bl.addWidget(ql)
+            b.clicked.connect(lambda _=False, it=it: win.watch(it))
+            self.list.insertWidget(self.list.count() - 1, b)
 
 
 class FollowPage(QWidget):
@@ -4062,6 +4236,7 @@ class FollowPage(QWidget):
         self.inner.setStyleSheet("QWidget#followinner { background: transparent; }")
         self.rows = QVBoxLayout(self.inner)
         self._pending, self._filling, self._trash = [], False, []
+        self.picked, self._game_rows = None, {}
         self.rows.setContentsMargins(0, 0, 6, 0)
         self.rows.setSpacing(8)
         self.rows.addStretch(1)
@@ -4115,19 +4290,61 @@ class FollowPage(QWidget):
         il.addWidget(label("قبل الموعد بخمس دقائق تطلع لك بطاقة صغيرة. إذا ما ألغيتها، ينقلك البرنامج للقناة "
                            "أول ما يبدأ. وإذا كنت تسجّل، ما ينقلك عشان ما يوقف التسجيل.", "muted", wrap=True))
         box.addWidget(info)
-        self.tip = info
+        self.tip, self.lists = info, tall
+        self.channels = GameChannels(self)
+        self.channels.hide()
+        box.addWidget(self.channels, 1)
         outer.addWidget(side)
         self.refresh_follows()
 
     def resizeEvent(self, e):
-        small = self.width() < px(1050)            # a small window: the matches need the room
-        self.side.setFixedWidth(px(228 if small else 290))
-        self.tip.setVisible(not small)
+        self._fit_side()
         super().resizeEvent(e)
+
+    def _fit_side(self):
+        small = self.width() < px(1050)            # a small window: the matches need the room
+        game = self.picked is not None
+        self.side.setFixedWidth(px((270 if small else 340) if game else 228 if small else 290))
+        self.tip.setVisible(not small and not game)
+        self.lists.setVisible(not game)
+        self.channels.setVisible(game)
+
+    def pick_game(self, g):
+        """Show the channels of this match at the side; None: the leagues again."""
+        self.picked = g["id"] if g else None
+        if g:
+            self.channels.show_for(g)
+        self._fit_side()
+        for row in self._game_rows.values():
+            row.mark()
+
+    def live_changed(self):
+        """Real times and scores came in: new rows only when a match started, ended or moved."""
+        self.set_status()
+        if self.terms():
+            if self.win.guide:
+                self._redraw()
+            return
+        if self._sig() != getattr(self, "_drawn", None):
+            self._redraw()
+            return
+        for g in self.win.todays_games():
+            row = self._game_rows.get(g["id"])
+            if row is not None and g["fx"]:
+                row.show_score(g)
+            if g["id"] == self.picked:
+                self.channels.show_for(g)
+
+    def _redraw(self):
+        bar = self.scroll.verticalScrollBar()
+        keep = bar.value()
+        self.show_results()
+        QTimer.singleShot(60, lambda: bar.setValue(keep))
 
     # ---- state
     def enter(self):
         self.win.refresh_sports()
+        QTimer.singleShot(0, self.win.refresh_fixtures)
         if self.terms() or self._pending or self._sig() != getattr(self, "_drawn", None):
             self.show_results()
         else:
@@ -4135,8 +4352,8 @@ class FollowPage(QWidget):
 
     def _sig(self):
         """What the day's table is made of."""
-        now = time.time()
-        return ([(g["a"], g["b"], g["start"], g["start"] <= now, len(g["rows"])) for g in self.win.todays_games()],
+        soon = time.time() + 3600
+        return ([(g["id"], g["start"], g["live"], g["real"], g["real"] and g["start"] < soon, len(g["rows"])) for g in self.win.todays_games()],
                 [(k, v.get("auto")) for k, v in self.win.reminders.items()], self._only_league,
                 set(getattr(self, "_expanded", ())), self.win.sport_loading, UI["scale"])
 
@@ -4170,8 +4387,15 @@ class FollowPage(QWidget):
             d, t = w.sport_progress
             self.status.setText(f"نجيب جداول القنوات الرياضية… {d} من {t}  ·  {len(w.todays_games())} مباراة لين الحين")
         elif w.sport_at:
-            self.status.setText(f"آخر تحديث {hhmm(w.sport_at)}  ·  {len(w.todays_games())} مباراة اليوم وبكرة"
-                                f"  ·  من {len(w.sport_guide)} قناة رياضية")
+            games = w.todays_games()
+            if w.fixtures:
+                live = sum(g["live"] and g["real"] is True for g in games)
+                self.status.setText(f"{'الحين ' + str(live) + ' مباشر' if live else 'ما فيه مباراة مباشرة الحين'}"
+                                    f"  ·  {sum(g['real'] is True for g in games)} مباراة اليوم وبكرة بتوقيتها الحقيقي"
+                                    f"  ·  تحدّثت {hhmm(w.fixtures.asked)}")
+            else:
+                self.status.setText(f"{len(games)} مباراة اليوم وبكرة  ·  الأوقات من دليل مزوّدك، وممكن تكون إعادة أو متأخرة"
+                                    + ("" if w.settings.get("real_times", True) else "  ·  التوقيت الحقيقي موقّف من الإعدادات"))
         else:
             self.status.setText("")
         self.b_refresh.setEnabled(not w.sport_loading and not w.guide_loading and w.client_kind() == "xtream")
@@ -4208,6 +4432,7 @@ class FollowPage(QWidget):
         self.set_status()
         self._pending = []
         self._drawn = None if self.terms() else self._sig()
+        self._game_rows = {}
         self.inner.setUpdatesEnabled(False)
         while self.rows.count() > 1:
             it = self.rows.takeAt(0)
@@ -4248,13 +4473,13 @@ class FollowPage(QWidget):
         elif len(hits) > self.MAX_ROWS:
             self._later(lambda k=len(hits) - self.MAX_ROWS: label(f"وفيه {k} موعد ثاني أبعد. خصّص البحث أكثر لو تبيها.", "dim"))
 
-    def _fill_leagues(self, by):
+    def _fill_leagues(self, by, loose=0):
         """The sidebar's leagues: badge, name, how many matches; the one picked is marked."""
         while self.league_box.count():
             w = self.league_box.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        if not by:
+        if not by and not loose:
             self.league_box.addWidget(label("تطلع هنا الدوريات اللي تنقل قنواتك مبارياتها اليوم.", "dim", wrap=True))
             return
         def btn(text, key, lg=None, count=0):
@@ -4273,6 +4498,8 @@ class FollowPage(QWidget):
         btn("كل الدوريات", None, count=sum(len(v) for v in by.values()))
         for key in sorted(by, key=lambda k: leagues.by_key(k).order):
             btn(leagues.by_key(key).name, key, leagues.by_key(key), len(by[key]))
+        if loose:
+            btn("من الدليل فقط", "guide", count=loose)
 
     def _pick_league(self, key):
         self._only_league = key
@@ -4294,12 +4521,31 @@ class FollowPage(QWidget):
         self.b_follow.setEnabled(False)
         games = self.win.todays_games()
         self._games_shown = len(games)
-        by = {}
+        by, loose = {}, []
         for g in games:
-            by.setdefault(g["league"].key, []).append(g)
-        self._fill_leagues(by)
+            if g["real"] is False:
+                loose.append(g)                # only the guide has it: kept apart, its time may be a repeat's
+            else:
+                by.setdefault(g["league"].key, []).append(g)
+        self._fill_leagues(by, len(loose))
+        now = next((g for g in games if g["id"] == self.picked), None)
+        if self.picked is not None and now is None:
+            self.pick_game(None)               # it ended
+        elif now:
+            self.channels.show_for(now)
         n = 0
         expanded = getattr(self, "_expanded", set())
+        if self._only_league == "guide" and loose:
+            by = {}
+        if self._only_league is None:          # what is on, or about to be, before everything
+            soon = [g for g in games if g["real"] and (g["live"] or g["start"] < time.time() + 3600)]
+            if soon:
+                self._later(lambda k=any(g["live"] for g in soon): self._soon_head(k))
+                for g in soon:
+                    self._later(lambda gg=g: self._game_row(gg))
+                    n += 1
+                ids = {g["id"] for g in soon}
+                by = {k: rest for k, lst in by.items() if (rest := [g for g in lst if g["id"] not in ids])}
         if self._only_league in by:
             expanded = expanded | {self._only_league}
         for key in sorted(by, key=lambda k: leagues.by_key(k).order):
@@ -4312,11 +4558,18 @@ class FollowPage(QWidget):
             # made a long, slow list)
             show = lst if key in expanded else lst[:self.PER_LEAGUE]
             for g in show:
-                it, e, eid = g["rows"][0]
-                self._later(lambda a=it, b=e, c=eid, gg=g: AiringRow(self, a, b, c, game=gg))
+                self._later(lambda gg=g: self._game_row(gg))
                 n += 1
             if len(lst) > len(show):
                 self._later(lambda lg=lg, k=len(lst) - len(show): self._more_button(lg, k))
+        if loose and self._only_league in (None, "guide"):
+            self._later(lambda: label("رياضات ومباريات ثانية من دليل مزوّدك: الوقت وقت الدليل، وممكن تكون إعادة", "dim", wrap=True))
+            n += 1
+            if self._only_league == "guide":
+                for g in loose[:self.MAX_ROWS]:
+                    self._later(lambda gg=g: self._game_row(gg))
+            else:
+                self._later(lambda k=len(loose): self._loose_button(k))
         self.scroll.setVisible(n > 0)
         self.empty.setVisible(n == 0)
         if n == 0:
@@ -4325,6 +4578,24 @@ class FollowPage(QWidget):
                                else self._why_no_games() if (w.sport_guide or w.guide)
                                else "ما لقينا قنوات رياضية لها جدول عند المزوّد.\nاكتب اسم فريق فوق عشان تبحث في كل البرامج."
                                if w.sport_at else "اكتب اسم فريق أو برنامج تبي تتابعه")
+
+    def _soon_head(self, live):
+        h = label("مباشر الآن" if live else "تبدأ خلال ساعة", "h2")
+        if live:
+            h.setStyleSheet(f"color: {RED};")
+        return h
+
+    def _game_row(self, g):
+        it, e, eid = g["rows"][0] if g["rows"] else (None, (g["start"], g["stop"], g["title"]), "")
+        row = self._game_rows[g["id"]] = AiringRow(self, it, e, eid, game=g)
+        return row
+
+    def _loose_button(self, k):
+        b = QPushButton(f"اعرضها  ({k})")
+        b.setObjectName("sidebtn")
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(lambda: self._pick_league("guide"))
+        return b
 
     def _more_button(self, lg, k):
         b = QPushButton(f"اعرض كل مباريات {lg.name}  ({k} {'مباراة' if k == 1 or k > 10 else 'مباريات'} ثانية)")
@@ -5210,7 +5481,7 @@ class MatchDelegate(QStyledItemDelegate):
         box = _Box(r, opt.direction == Qt.RightToLeft)
         b = px(44)
         paint_badge(p, QRectF(box(14, (r.height() - b) // 2, b, b)), g["league"], opt.font)
-        live = g["start"] <= time.time()
+        live = g["live"]
         it, e, eid = g["rows"][0]
         small = _font(opt.font, 0.85, True)
         act = "شاهد الآن" if live else "✓ محفوظ" if f"{eid}|{e[0]}" in self.win.reminders else "ذكّرني"
@@ -5239,7 +5510,7 @@ class MatchDelegate(QStyledItemDelegate):
         f2 = _font(opt.font, 0.85)
         p.setFont(f2)
         p.setPen(QColor("#b3202a" if live and hot else RED if live else sub))
-        when = "● مباشر" if live else f"{hhmm(g['start'])}" + ("" if day_label(g["start"]) == "اليوم" else f" {day_label(g['start'])}")
+        when = ("● مباشر" + (f"  {iso(game_score(g))}" if g["fx"] else "")) if live else f"{hhmm(g['start'])}" + ("" if day_label(g["start"]) == "اليوم" else f" {day_label(g['start'])}")
         when += "  ·  "
         p.drawText(box(x, top + len(lines) * lh, tw, QFontMetrics(f2).height() + 2), box.lead() | Qt.AlignVCenter,
                    when + elide(QFontMetrics(f2), core.clean_name(it.name), max(20, tw - QFontMetrics(f2).horizontalAdvance(when) - 12)))
@@ -5485,7 +5756,7 @@ class HomePage(QWidget):
         if x is None:
             self.show_today()
         elif isinstance(x, dict):
-            live = x["start"] <= time.time()
+            live = x["live"]
             self.kicker.setText(x["league"].name)
             self.title.setText(f"{iso(x['a'])}  ×  {iso(x['b'])}")
             n = len(x["rows"])
@@ -5623,6 +5894,7 @@ class HomePage(QWidget):
             w.load_section("live")
         elif w.client_kind() == "xtream":
             w.refresh_sports()
+            QTimer.singleShot(0, w.refresh_fixtures)
             if w.positions and "vod" not in w.data:
                 w.load_section("vod")               # only when there is a film half watched to show
 
@@ -5651,8 +5923,7 @@ class HomePage(QWidget):
         rows = [("أهم مباريات اليوم", games), ("أكمل المشاهدة", cont), ("قنواتك المفضلة", favs),
                 ("آخر القنوات" if favs else "شاهدتها مؤخراً", recent), ("أفلامك المفضلة", w.fav_list("vod")[:30]),
                 ("مسلسلاتك المفضلة", w.fav_list("series")[:30])]
-        now = time.time()
-        sig = [(t, [(x["a"], x["b"], x["start"], x["start"] <= now, len(x["rows"])) if isinstance(x, dict) else x.key for x in l]) for t, l in rows]
+        sig = [(t, [(x["a"], x["b"], x["start"], x["live"], game_score(x), len(x["rows"])) if isinstance(x, dict) else x.key for x in l]) for t, l in rows]
         if sig == self._sig:
             for r in self.findChildren(HomeRow):
                 r.view.viewport().update()
@@ -5679,7 +5950,7 @@ class HomePage(QWidget):
             w.watch(x) if x.kind == "live" else w.open_detail(x)
             return
         it, e, eid = x["rows"][0]
-        if x["start"] <= time.time():
+        if x["live"]:
             if len(x["rows"]) == 1:
                 w.watch(it)
                 return
@@ -6193,6 +6464,7 @@ class MainWindow(QMainWindow):
         # seconds, without the provider's full guide (hundreds of MB, only fetched for a search)
         self.sport_guide, self.sport_games, self.sport_map = {}, {}, {}
         self.sports, self.with_epg = [], []           # channels worth asking for matches; those with a schedule
+        self._by_epg = (None,)
         self.sport_loading, self.sport_at, self.sport_progress = False, 0, (0, 0)
         self.guide_at, self.guide_loading, self.guide_error = 0, False, ""
         self.reminders = {k: v for k, v in (self.settings.get("reminders") or {}).items()
@@ -6295,6 +6567,9 @@ class MainWindow(QMainWindow):
         self._step_timer = QTimer(self, singleShot=True, interval=350, timeout=self._step_fire)
         self._sleep_timer = QTimer(self, singleShot=True, timeout=self._sleep_now)
         self._remind_timer = QTimer(self, interval=1000, timeout=self._check_reminders)
+        self.fixtures, self._fx_bus, self._fx_full, self._fx_tried = None, None, 0, 0
+        self._fx_timer = QTimer(self, interval=20000, timeout=self.refresh_fixtures)
+        self._fx_timer.start()
         self._remind_timer.start()
         self._update_t = QTimer(self, interval=6 * 3600 * 1000, timeout=self.check_update)
         self._update_t.start()
@@ -6404,8 +6679,10 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------- account
     def login(self, acc, startup=False):
+        x = acc.get("xtream") or {}
+        core.provider_host = core.host_of(x.get("server") or acc.get("m3u") or "")
+        core.keep_private(core.provider_host, x.get("username"), x.get("password"))
         if acc["mode"] == "xtream":
-            x = acc["xtream"]
             client = core.XtreamClient(x["server"], x["username"], x["password"],
                                        self.settings.get("live_format", "ts"))
         else:
@@ -7151,10 +7428,25 @@ class MainWindow(QMainWindow):
 
     def guide_hits(self, terms):
         out = []
+        now = time.time()
         for eid, e in core.guide_matches(self.guide, terms, index=self.guide_index):
             it = self.guide_map.get(eid)
-            if it is not None:
-                out.append((it, e, eid))
+            if it is None:
+                continue
+            m = core.match_parts(e[2]) if self.fixtures else None
+            if m:                                   # a match: at its real time, or marked as a repeat
+                found = self.fixtures.find(m[0], m[1], e[2])
+                x = fixtures.airing(found, e[0])
+                if x:
+                    f = x[0]
+                    if fixtures.is_over(f, self.fixtures.asked, now):
+                        continue
+                    e = (f["start"], max(e[1], f["start"] + 7200), e[2], "real")
+                elif found or fixtures.surely_repeat(m[0], m[1]):
+                    e = (*e[:3], "repeat")
+            out.append((it, e, eid))
+        if self.fixtures:
+            out.sort(key=lambda h: h[1][0])
         # the same programme on several copies of one channel shows once
         seen, uniq = set(), []
         for it, e, eid in out:
@@ -7169,17 +7461,21 @@ class MainWindow(QMainWindow):
     def todays_games(self, days=2):
         """Matches from now to the end of tomorrow: one entry per match, however many of your
         channels carry it; finished ones left out.
-        [{a, b, comp, league, start, stop, rows: [(item, e, epg id)]}]"""
+        [{id, a, b, comp, league, start, stop, live, real, fx, turned, rows: [(item, e, epg id)]}]
+        real: True, the time is the real kick-off (fx: its fixture); False, only the guide has it; None, no
+        table of real times to ask."""
         if not self.guide_games and not self.sport_games:
             return []
         now = time.time()
-        ck = (id(self.guide_games), len(self.sport_guide), days, int(now // 60))
+        table = self.fixtures
+        ck = (id(self.guide_games), len(self.sport_guide), days, int(now // 60), id(table))
         if getattr(self, "_games_cache", (None,))[0] == ck:
             return self._games_cache[1]
         end = datetime.datetime.combine(datetime.date.today() + datetime.timedelta(days=days),
                                         datetime.time()).timestamp()
         sport = {}
-        found = []
+        found, real = [], {}
+        self._moved = []
 
         def sources():
             for eid, lst in self.guide.items():
@@ -7197,6 +7493,14 @@ class MainWindow(QMainWindow):
                 m = games.get(e[2])
                 if m is None or e[1] - e[0] > 5 * 3600:
                     continue
+                if table:
+                    fx = table.find(m[0], m[1], e[2])
+                    x = fixtures.airing(fx, e[0])
+                    if x:
+                        self._real_row(real, x, it, e, eid, m)
+                        continue
+                    if fx or fixtures.surely_repeat(m[0], m[1]):
+                        continue                          # its repeat
                 if now >= min(e[1], e[0] + self.MATCH_LEN):   # over (the slot may run on with the studio)
                     continue
                 if not m[3]:                               # «A - B» counts only on a sports channel
@@ -7223,9 +7527,115 @@ class MainWindow(QMainWindow):
                 g["comp"] = g["comp"] or m[2]
         for g in out:
             g["league"] = leagues.league_of(g["a"], g["b"], g["comp"], g["title"])
-        out.sort(key=lambda g: g["start"])
+            g.update(id=f"{g['a']}|{g['b']}|{g['start']}", live=g["start"] <= now, fx=None, turned=False, real=False if table else None)
+        if table:
+            for f in table.rows:                          # a big match no guide of yours names: still worth knowing
+                if f["league"] != "other" and f["id"] not in real:
+                    real[f["id"]] = {"a": f["home"][0], "b": f["away"][0], "comp": "", "rows": [], "keys": set(),
+                                     "title": " × ".join((f["home"][0], f["away"][0])), "fx": f, "turned": False}
+            for g in real.values():
+                f = g["fx"]
+                if fixtures.is_over(f, table.asked, now) or not now - 6 * 3600 < f["start"] < end:
+                    continue
+                g.update(id=f["id"], start=f["start"], stop=f["start"] + 7200, real=True, league=leagues.by_key(f["league"]),
+                         live=fixtures.is_live(f, table.asked, now))
+                g["rows"].sort(key=lambda r: (r[0].key not in self.favs, not _arabic(r[0]), r[0].num or 0))
+                out.append(g)
+        out.sort(key=lambda g: (not (g["live"] and g["real"]), g["start"]))
         self._games_cache = (ck, out)
         return out
+
+    def _real_row(self, real, x, it, e, eid, m):
+        """One more channel of a match in the table of real times."""
+        f, turned = x
+        g = real.get(f["id"])
+        if g is None:
+            g = real[f["id"]] = {"a": m[0], "b": m[1], "comp": m[2], "title": e[2], "fx": f, "turned": turned, "rows": [], "keys": set()}
+        elif not re.search(r"[\u0600-\u06FF]", g["a"]) and re.search(r"[\u0600-\u06FF]", m[0]):
+            g.update(a=m[0], b=m[1], comp=m[2], turned=turned)          # a channel that writes them in Arabic
+        if it.key not in g["keys"]:
+            g["keys"].add(it.key)
+            g["rows"].append((it, (f["start"], max(e[1], f["start"] + 7200), e[2]), eid))
+        if e[0] != f["start"]:
+            self._moved.append((f"{eid}|{e[0]}", f"{eid}|{f['start']}", f["start"]))
+
+    def game_channels(self, g):
+        """Every channel of yours that carries this match: those the guide names, and the others that share
+        their schedule (the same channel in another package)."""
+        ids = {eid for _it, _e, eid in g["rows"]}
+        out = {it.key: it for it, _e, _eid in g["rows"]}
+        items = self.live.items or ()
+        if getattr(self, "_by_epg", (None,))[0] is not items:         # looked through once, not at every click
+            at = {}
+            for it in items:
+                for eid in self._epg_ids(it):
+                    at.setdefault(eid, []).append(it)
+            self._by_epg = items, at
+        for eid in ids:
+            for it in self._by_epg[1].get(eid, ()):
+                out.setdefault(it.key, it)
+        return sorted(out.values(), key=lambda i: (i.key not in self.favs, not _arabic(i), -(core.claimed_of(i) or 0), i.num or 0))[:80]
+
+    def refresh_fixtures(self):
+        """The table of real times: all of it every ten minutes, the day being played every minute, and only
+        while a page that shows matches is open."""
+        now = time.time()
+        if not self.settings.get("real_times", True) or self._fx_bus is not None or self.client_kind() != "xtream":
+            return
+        if self.pages.currentWidget() not in (self.follow, self.home) or self.isMinimized() or now - self._fx_tried < 50:
+            return
+        t = self.fixtures
+        days = None
+        if t is None or now - self._fx_full > 600:
+            days, full = fixtures.days_for(now - 5 * 3600, datetime.datetime.combine(
+                datetime.date.today() + datetime.timedelta(days=2), datetime.time()).timestamp()), True
+        else:
+            busy = t.busy(now)
+            if not busy:
+                return
+            days, full = sorted({d for f in busy for d in fixtures.days_for(f["start"], f["start"])}), False
+        self._fx_tried = now
+        bus = self._fx_bus = _Batches()
+
+        def got(b):
+            self._fx_bus = None
+            if not self.settings.get("real_times", True) or b.get("rows") is None:
+                return
+            self.fixtures = fixtures.Table(b["rows"], b["at"]) if full or self.fixtures is None else self.fixtures.with_new(b["rows"], b["at"])
+            if full:
+                self._fx_full = b["at"]
+            self._games_cache = (None,)
+            self.todays_games()
+            self._move_reminders()
+            if self.pages.currentWidget() is self.follow:
+                self.follow.live_changed()
+            elif self.pages.currentWidget() is self.home:
+                self.home.later()
+        bus.batch.connect(got, Qt.QueuedConnection)
+
+        def run():
+            try:
+                out = {"rows": fixtures.fetch(days), "at": time.time()}
+            except Exception as e:  # noqa: BLE001
+                core.log_problem("توقيت المباريات", f"{type(e).__name__}: {e}")
+                out = {}
+            try:
+                bus.batch.emit(out)
+            except RuntimeError:                   # the window closed meanwhile
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def _move_reminders(self):
+        """Reminders made from the guide's time go to the real kick-off."""
+        n = 0
+        for old, new, start in getattr(self, "_moved", ()):
+            r = self.reminders.pop(old, None)
+            if r is not None:
+                n += 1
+                if not r.get("done"):
+                    self.reminders.setdefault(new, dict(r, start=start, stop=max(r["stop"], start + 7200)))
+        if n:
+            self.save_reminders()
 
     def find_follow(self, text):
         n = core.search_norm(text)
@@ -7256,7 +7666,7 @@ class MainWindow(QMainWindow):
         now = time.time()
         for it, e, eid in self.guide_hits(core.follow_terms(q)):
             rid = f"{eid}|{e[0]}"
-            if e[0] > now and rid not in self.reminders:
+            if e[0] > now and rid not in self.reminders and e[3:] != ("repeat",):
                 self.reminders[rid] = {"ch": it.key, "title": e[2], "start": e[0], "stop": e[1], "auto": False}
         if save:
             self.save_reminders()

@@ -12,7 +12,21 @@ import java.util.zip.GZIPInputStream
 class Game(val a: String, val b: String, var comp: String, val start: Long, val stop: Long, val raw: String = "") {
     val rows = ArrayList<Pair<Item, Prog>>()
     val title get() = "$a × $b"
-    val league: League by lazy { Leagues.of(a, b, comp, raw) }
+    /** Its line in the table of real times, when it is there; [turned]: the guide writes the guest first. */
+    var fx: Fixture? = null; var turned = false; var asked = 0L
+    /** The guide alone says so, and there is a table that does not know it: its time is only the guide's. */
+    var guess = false
+    val league: League by lazy { fx?.let { Leagues.byKey(it.league) }?.takeIf { it.key != "other" } ?: Leagues.of(a, b, comp, raw) }
+
+    /** Being played at this moment: the table of real times says so. The guide's word alone is not enough, old matches are shown all day. */
+    fun on(now: Long = System.currentTimeMillis() / 1000): Boolean = fx?.let { Fixtures.isLive(it, asked, now) } ?: false
+    /** On a channel at this moment, played now or not. */
+    fun showing(now: Long = System.currentTimeMillis() / 1000) = start <= now && stop > now
+
+    /** "2 - 1" in the order of the title, once it has started. */
+    val score: String get() = fx?.takeIf { it.state == "in" }?.let { if (turned) "${it.awayGoals} - ${it.homeGoals}" else "${it.homeGoals} - ${it.awayGoals}" } ?: ""
+    /** "67'" */
+    val clock: String get() = fx?.takeIf { it.state == "in" }?.clock ?: ""
 }
 
 /**
@@ -32,7 +46,68 @@ object Guide {
     /** Bumped when the account changes: schedules still arriving for the old one are dropped. */
     @Volatile private var gen = 0
 
-    fun clear() { gen++; progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap()
+    /** What the pages show, worked out on [worker]: a list of a thousand matches froze a TV box when it was made on the screen's thread. */
+    @Volatile var today: List<Game> = emptyList(); private set
+    /** The day's big matches among the competitions followed, for the home page. */
+    @Volatile var big: List<Game> = emptyList(); private set
+    @Volatile var table: Fixtures.Table? = null; private set
+    /** Whose favourites come first among a match's channels, and the competitions followed: set by the activity. */
+    @Volatile var favs: Set<String> = emptySet()
+    @Volatile var picks: Set<String> = Today.defaultPicks
+    /** Reminders made from the guide's time: channel, its time, the real one. */
+    @Volatile var moved: List<Triple<String, Long, Long>> = emptyList(); private set
+
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread({
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run() }, "guide") }
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    private fun workOut(live: List<Item>, now: Long = System.currentTimeMillis() / 1000) {
+        today = games(live, now); big = Today.bigMatches(today, picks, now)
+    }
+
+    /** [today] made again (a minute passed, the table changed, other favourites); [done] on the main thread. */
+    fun refresh(live: List<Item>, done: () -> Unit) {
+        val g = gen
+        worker.execute { if (g == gen) runCatching { workOut(live) }; main.post { if (g == gen) done() } }
+    }
+
+    // the table of real times: all of it every ten minutes, the day being played every minute
+    private var fullAt = 0L; private var triedAt = 0L; @Volatile private var asking = false
+    @Volatile var timesProblem = ""; private set
+
+    /** Asks for the real times when they are due; [done] (main thread) only when something new came. */
+    fun refreshTimes(live: List<Item>, done: () -> Unit) {
+        val now = System.currentTimeMillis() / 1000
+        if (asking || now - triedAt < 50) return
+        val t = table
+        val full = t == null || now - fullAt > 600
+        val days = if (full) Fixtures.daysFor(now - 5 * 3600, endOfTomorrow())
+            else t!!.busy(now).ifEmpty { return }.flatMap { Fixtures.daysFor(it.start, it.start) }.distinct()
+        triedAt = now; asking = true
+        val g = gen
+        worker.execute {
+            val r = runCatching {
+                val rows = Fixtures.fetch(days)
+                if (g != gen) return@runCatching
+                val at = System.currentTimeMillis() / 1000
+                table = if (full) Fixtures.Table(rows, at) else t!!.withNew(rows, at)
+                if (full) fullAt = at
+                workOut(live)
+            }
+            asking = false
+            timesProblem = r.exceptionOrNull()?.let { it.javaClass.simpleName } ?: ""
+            if (r.isSuccess) main.post { if (g == gen) done() }
+        }
+    }
+
+    /** «توقيت المباريات الحقيقي» was turned off. */
+    fun dropTimes() { table = null; fullAt = 0; triedAt = 0; moved = emptyList() }
+
+    private fun endOfTomorrow() = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, 2); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
+    }.timeInMillis / 1000
+
+    fun clear() { gen++; today = emptyList(); big = emptyList(); moved = emptyList(); progs = emptyMap(); titles = emptyMap(); games = emptyMap(); loadedAt = 0; sportsMap = emptyMap()
         running = false; partListeners.clear(); doneListeners.clear() }
 
     // one sports pass at a time, shared by whoever asks (the home page, «تابِع»)
@@ -51,7 +126,7 @@ object Guide {
             onPart = { d, t -> partListeners.toList().forEach { it(d, t) } },
             onDone = {
                 running = false
-                runCatching { report(live) }
+                worker.execute { runCatching { report() } }
                 val l = doneListeners.toList(); partListeners.clear(); doneListeners.clear()
                 l.forEach { it() }
             })
@@ -67,13 +142,14 @@ object Guide {
      * «تشخيص تابِع»: what the pass found, and a sample of the sports titles it could not read as a
      * match, so a provider's own way of writing them can be learnt from a photo of the QR code.
      */
-    private fun report(live: List<Item>) {
-        val gs = games(live)
+    private fun report() {
+        val gs = today
         val now = System.currentTimeMillis() / 1000
         val missed = progs.values.asSequence().flatten().filter { it.stop > now && match(it.title) == null }
             .map { it.title.take(70) }.distinct().filter { it.any { c -> c.isLetter() } }.take(14).toList()
         log?.invoke("$lastStats\nمباريات تعرّفنا عليها: ${gs.size}  ·  بالدوريات: " +
             gs.groupBy { it.league.key }.entries.joinToString(" ") { "${it.key}=${it.value.size}" } +
+            "\nالتوقيت الحقيقي: " + (table?.let { t -> "${t.rows.size} مباراة في الجدول، لقينا منها ${gs.count { it.fx != null }}" } ?: "بدون ${timesProblem}".trim()) +
             "\nعناوين ما تعرّفنا عليها كمباراة:\n" + missed.joinToString("\n"))
     }
 
@@ -89,19 +165,27 @@ object Guide {
      */
     fun loadSports(src: Source, live: List<Item>, favs: Set<String>, recent: Set<String>,
                    onPart: (done: Int, total: Int) -> Unit, onDone: () -> Unit) {
+        // choosing among fifty thousand channels takes a second or two on a TV: not on the screen's thread
+        val g = gen
+        worker.execute { if (g == gen) pickSports(g, src, live, favs, recent, onPart, onDone) }
+    }
+
+    private val ARABIC_NAME = Regex("[\\u0600-\\u06FF]|\\b(?:AR|SA|KSA|ARAB)\\b", RegexOption.IGNORE_CASE)
+
+    private fun pickSports(myGen: Int, src: Source, live: List<Item>, favs: Set<String>, recent: Set<String>,
+                           onPart: (done: Int, total: Int) -> Unit, onDone: () -> Unit) {
         class Pick(val rank: Int, val num: Int, val eid: String, val stream: Item, val chan: Item)
         val picks = ArrayList<Pick>(); val seen = HashSet<String>()
         for (it in live) {
             if (!isSport(it)) continue
-            val arabic = Regex("[\\u0600-\\u06FF]|\\b(?:AR|SA|KSA|ARAB)\\b", RegexOption.IGNORE_CASE).containsMatchIn("${it.cat} ${it.name}")
+            val arabic = ARABIC_NAME.containsMatchIn("${it.cat} ${it.name}")
             val rank = if (it.key in favs) 0 else if (it.key in recent) 1 else if (arabic) 2 else 3
             for (v in it.variants.ifEmpty { listOf(it) }) if (v.epg.isNotEmpty() && seen.add(v.epg)) picks.add(Pick(rank, it.num, v.epg, v, it))
         }
         picks.sortWith(compareBy({ it.rank }, { it.num }))
         val todo = picks.take(Perf.sportsChannels)
-        val myGen = gen
+        if (myGen != gen) return
         sportsMap = todo.associate { it.eid to it.chan }
-        val main = android.os.Handler(android.os.Looper.getMainLooper())
         val pool = java.util.concurrent.Executors.newFixedThreadPool(Perf.guideThreads)
         val part = HashMap<String, List<Prog>>()
         val lock = Any()
@@ -110,14 +194,17 @@ object Guide {
         fun flush(final: Boolean) {
             val p: Map<String, List<Prog>>
             synchronized(lock) { p = HashMap(part); part.clear() }
-            main.post {
-                if (myGen != gen) return@post          // another account since
-                merge(p)
-                onPart(done.get(), todo.size)
-                if (final) onDone()
+            worker.execute {
+                if (myGen != gen) return@execute       // another account since
+                runCatching { merge(p); workOut(live) }
+                main.post {
+                    if (myGen != gen) return@post
+                    onPart(done.get(), todo.size)
+                    if (final) onDone()
+                }
             }
         }
-        if (todo.isEmpty()) { main.post { loadedAt = System.currentTimeMillis(); onDone() }; return }
+        if (todo.isEmpty()) { main.post { if (myGen != gen) return@post; loadedAt = System.currentTimeMillis(); onDone() }; return }
         val stats = IntArray(5)            // answered, programmes, capped (≤ 4: the provider limits it), full day used, more than four in the end
         for (pk in todo) pool.execute {
             if (myGen != gen) { if (done.incrementAndGet() == todo.size) pool.shutdown(); return@execute }
@@ -146,7 +233,7 @@ object Guide {
         }
     }
 
-    /** New schedules in (main thread): matches are recognised once per title. */
+    /** New schedules in (on [worker]): matches are recognised once per title. */
     private fun merge(p: Map<String, List<Prog>>) {
         if (p.isEmpty()) { loadedAt = System.currentTimeMillis(); return }
         val all = HashMap(progs); all.putAll(p)
@@ -360,53 +447,119 @@ object Guide {
         return m
     }
 
-    /** Matches from now to the end of tomorrow, one per pairing and kick-off. */
+    /** Every channel that shares a guide id with the schedules we have: the same channel in other packages. */
+    private fun carriers(live: List<Item>): Map<String, List<Item>> {
+        val m = HashMap<String, MutableList<Item>>()
+        for (id in progs.keys) m[id] = ArrayList(1)
+        for (it in live) {
+            if (it.epg.isNotEmpty()) m[it.epg]?.add(it)
+            for (v in it.variants) if (v.epg != it.epg && v.epg.isNotEmpty()) m[v.epg]?.let { l -> if (l.lastOrNull() !== it) l.add(it) }
+        }
+        for ((id, it) in sportsMap) m[id]?.let { l -> if (l.none { x -> x.key == it.key }) l.add(0, it) }
+        return m
+    }
+
+    private val ARABIC = Regex("[\\u0600-\\u06FF]|\\b(?:AR|SA|KSA|ARAB)\\b", RegexOption.IGNORE_CASE)
+    private val ARABIC_LETTER = Regex("[\\u0600-\\u06FF]")
+
+    /**
+     * Matches from now to the end of tomorrow. With the table of real times: one entry per match at its
+     * real kick-off, its repeats and the finished ones left out. Without it: one per pairing and time.
+     */
     fun games(live: List<Item>, now: Long = System.currentTimeMillis() / 1000): List<Game> {
-        val chans = HashMap(channels(live)); chans.putAll(sportsMap)
-        val end = Calendar.getInstance().apply {
-            add(Calendar.DAY_OF_YEAR, 2); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
-        }.timeInMillis / 1000
+        val chans = carriers(live)
+        val end = endOfTomorrow()
+        val t = table
         val sport = HashMap<String, Boolean>()
-        val found = ArrayList<Triple<Item, Prog, Parts>>()
+        class Hit(val it: Item, val e: Prog, val m: Parts)
+        val found = ArrayList<Hit>()
+        val real = LinkedHashMap<String, Game>(); val realKeys = HashMap<String, HashSet<String>>()
+        val shift = ArrayList<Triple<String, Long, Long>>()
         for ((id, lst) in progs) {
-            val it = chans[id] ?: continue
+            val its = chans[id]?.takeIf { it.isNotEmpty() } ?: continue
             for (e in lst) {
                 if (e.start >= end) break
                 val m = games[e.title] ?: continue
-                if (e.stop - e.start > 5 * 3600 || now >= minOf(e.stop, e.start + MATCH_LEN)) continue   // over
-                if (!m.strong && !sport.getOrPut(it.key) { isSport(it) }) continue
-                found.add(Triple(it, e, m))
+                if (e.stop - e.start > 5 * 3600) continue
+                if (t != null) {
+                    val fx = t.find(m.a, m.b, e.title)
+                    val x = Fixtures.airing(fx, e.start)
+                    if (x != null) {
+                        val (f, turned) = x
+                        if (Fixtures.isOver(f, t.asked, now) || f.start >= end) continue
+                        var g = real[f.id]
+                        if (g == null || (!ARABIC_LETTER.containsMatchIn(g.a) && ARABIC_LETTER.containsMatchIn(m.a))) {     // a channel that writes them in Arabic
+                            val old = g
+                            g = Game(m.a, m.b, m.comp, f.start, f.start + 7200, e.title).also { n -> n.fx = f; n.turned = turned; n.asked = t.asked; if (old != null) n.rows.addAll(old.rows) }
+                            real[f.id] = g
+                        }
+                        val keys = realKeys.getOrPut(f.id) { HashSet() }
+                        for (it in its) if (keys.add(it.key)) {
+                            g.rows.add(it to Prog(e.title, "", f.start, maxOf(e.stop, f.start + 7200)))
+                            if (e.start != f.start) shift.add(Triple(it.key, e.start, f.start))
+                        }
+                        continue
+                    }
+                    if (fx.isNotEmpty() || (Fixtures.surelyRepeat(m.a, m.b, m.comp, e.title) && !t.maybe(m.a, m.b, e.start))) continue            // its repeat
+                }
+                if (now >= minOf(e.stop, e.start + MATCH_LEN)) continue   // over
+                for (it in its) if (m.strong || sport.getOrPut(it.key) { isSport(it) }) found.add(Hit(it, e, m))
             }
         }
-        found.sortWith(compareBy({ it.second.start }, { it.first.num }, { it.first.name }))
+        found.sortWith(compareBy({ it.e.start }, { it.it.num }, { it.it.name }))
         val out = ArrayList<Game>()
-        val open = HashMap<String, Game>()
-        for ((it, e, m) in found) {
-            val k = listOf(Leagues.teamKey(m.a), Leagues.teamKey(m.b)).sorted().joinToString("|")
+        val open = HashMap<String, Game>(); val inGame = HashMap<Game, HashSet<String>>()
+        for (h in found) {
+            val ka = Leagues.teamKey(h.m.a); val kb = Leagues.teamKey(h.m.b)
+            val k = if (ka < kb) "$ka|$kb" else "$kb|$ka"
             var g = open[k]
-            if (g == null || e.start - g.start > 1800) {         // the same pairing hours later is another match
-                g = Game(m.a, m.b, m.comp, e.start, e.stop, e.title); open[k] = g; out.add(g)
+            // the same pairing hours later: another match, or (once we have real times) only its repeat
+            if (g != null && t != null && h.e.start - g.start > 1800) continue
+            if (g == null || h.e.start - g.start > 1800) {
+                g = Game(h.m.a, h.m.b, h.m.comp, h.e.start, h.e.stop, h.e.title).also { it.guess = t != null }; open[k] = g; out.add(g)
             }
-            if (g.rows.none { r -> r.first.key == it.key }) g.rows.add(it to e)
-            if (g.comp.isEmpty()) g.comp = m.comp
+            if (inGame.getOrPut(g) { HashSet() }.add(h.it.key)) g.rows.add(h.it to h.e)
+            if (g.comp.isEmpty()) g.comp = h.m.comp
         }
-        return out.sortedBy { it.start }
+        moved = shift
+        out.addAll(real.values)
+        val arabic = HashMap<String, Boolean>()
+        for (g in out) g.rows.sortWith(compareBy({ it.first.key !in favs }, { !arabic.getOrPut(it.first.key) { ARABIC.containsMatchIn("${it.first.cat} ${it.first.name}") } }, { it.first.num }))
+        return out.sortedWith(compareBy({ !(it.fx != null && it.on(now)) }, { it.start }))
+    }
+
+    /** One thing a search found: [repeat] when it is an old match shown again. */
+    class Hit(val item: Item, val prog: Prog, val repeat: Boolean = false, val live: Boolean = false)
+
+    /** [search] on [worker], the answer on the main thread. */
+    fun searchLater(live: List<Item>, terms: List<String>, done: (List<Hit>) -> Unit) = worker.execute {
+        val r = runCatching { search(live, terms) }.getOrDefault(emptyList()); main.post { done(r) }
     }
 
     /** Upcoming programmes whose title holds any of the terms (Arabic letter forms folded). */
-    fun search(live: List<Item>, terms: List<String>, limit: Int = 200, now: Long = System.currentTimeMillis() / 1000): List<Pair<Item, Prog>> {
+    fun search(live: List<Item>, terms: List<String>, limit: Int = 200, now: Long = System.currentTimeMillis() / 1000): List<Hit> {
         val qs = terms.map { Names.norm(it) }.filter { it.isNotEmpty() }
         if (qs.isEmpty()) return emptyList()
         val ok = titles.filter { (_, n) -> qs.any { q -> q in n } }.keys
         if (ok.isEmpty()) return emptyList()
         val chans = HashMap(channels(live)); chans.putAll(sportsMap)
-        val hits = ArrayList<Pair<Item, Prog>>()
+        val t = table
+        val hits = ArrayList<Hit>()
         for ((id, lst) in progs) {
             val it = chans[id] ?: continue
-            for (e in lst) if (e.stop > now && e.title in ok) hits.add(it to e)
+            for (e in lst) {
+                if (e.stop <= now || e.title !in ok) continue
+                val m = if (t != null) games[e.title] else null
+                if (m == null) { hits.add(Hit(it, e)); continue }
+                // a match: at its real time, or marked as a repeat
+                val fx = t!!.find(m.a, m.b, e.title)
+                val f = Fixtures.airing(fx, e.start)?.first
+                if (f != null) { if (!Fixtures.isOver(f, t.asked, now)) hits.add(Hit(it, Prog(e.title, "", f.start, maxOf(e.stop, f.start + 7200)), live = Fixtures.isLive(f, t.asked, now))) }
+                else hits.add(Hit(it, e, repeat = fx.isNotEmpty() || (Fixtures.surelyRepeat(m.a, m.b, m.comp, e.title) && !t.maybe(m.a, m.b, e.start))))
+            }
         }
         // one row per programme even when several copies of a channel carry it
-        return hits.distinctBy { "${it.first.key}|${it.second.start}" }.sortedWith(compareBy({ it.second.start }, { it.first.num })).take(limit)
+        return hits.distinctBy { "${it.item.key}|${it.prog.start}" }.sortedWith(compareBy({ it.prog.start }, { it.item.num })).take(limit)
     }
 
     /** "الهلال / Al Hilal، Hilal" -> [الهلال, Al Hilal, Hilal] */

@@ -39,6 +39,7 @@ class MemTest {
 
     @Test
     fun memory() {
+        Fixtures.base = "http://127.0.0.1:8766/espn"
         val up = runCatching { java.net.URL("http://127.0.0.1:8766/player_api.php").openConnection(java.net.Proxy.NO_PROXY).apply { connectTimeout = 1500 }.getInputStream().close() }.isSuccess
         assumeTrue("big mock not running", up)
         val ctx: Context = RuntimeEnvironment.getApplication()

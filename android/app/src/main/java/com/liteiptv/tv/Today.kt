@@ -174,7 +174,7 @@ object Today {
             // channels show a match again through the night: the real one is on the most channels, else the first
             .groupBy { listOf(Leagues.teamKey(it.a), Leagues.teamKey(it.b)).sorted() }
             .map { (_, l) -> l.sortedWith(compareBy({ -it.rows.size }, { it.start })).first() }
-            .sortedWith(compareBy({ rank.indexOf(it.league.key).let { r -> if (r < 0) 99 else r } / 2 }, { if (it.start <= now) 0 else 1 }, { it.start }))
+            .sortedWith(compareBy({ rank.indexOf(it.league.key).let { r -> if (r < 0) 99 else r } / 2 }, { if (it.on(now)) 0 else 1 }, { it.start }))
             .take(max)
     }
 

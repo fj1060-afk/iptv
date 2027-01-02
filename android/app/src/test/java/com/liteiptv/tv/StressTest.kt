@@ -78,6 +78,7 @@ class StressTest {
         val up = runCatching { java.net.URL("http://127.0.0.1:8766/player_api.php").openConnection(java.net.Proxy.NO_PROXY).apply { connectTimeout = 1500 }.getInputStream().close() }.isSuccess
         assumeTrue("big mock not running", up)
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        Fixtures.base = "http://127.0.0.1:8766/espn"
         val acc = JSONObject().put("mode", "xtream").put("server", "127.0.0.1:8766").put("user", "u").put("pass", "p")
         val ctx: Context = RuntimeEnvironment.getApplication()
         ctx.getSharedPreferences("liteiptv", Context.MODE_PRIVATE).edit()

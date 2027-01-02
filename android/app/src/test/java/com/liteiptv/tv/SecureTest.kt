@@ -90,6 +90,10 @@ class SecureTest {
         s.forgetAccount(acc); assertEquals("other", s.accounts().single().getString("user"))
         s.account = acc; assertFalse(p.all.values.any { it.toString().contains("SSX") })
         val kept = p.getString("account", "")!!
+        // a fresh start: the screen must not wait for the key store, it asks first
+        val known = Vault::class.java.getDeclaredField("opened").apply { isAccessible = true }.get(Vault) as MutableMap<*, *>
+        known.clear(); assertFalse(s.accountReady)
+        s.warm(); assertTrue(s.accountReady); assertEquals("P@SSX", s.account!!.getString("pass"))
         Vault.testKey = SecretKeySpec(ByteArray(32) { 8 }, "AES")
         p.edit().putString("account", kept.dropLast(8) + "AAAAAAA=").commit()
         assertNull("another key: sign in again, no crash", s.account)

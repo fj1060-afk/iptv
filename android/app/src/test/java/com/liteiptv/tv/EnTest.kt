@@ -82,6 +82,7 @@ class EnTest {
         val up = runCatching { java.net.URL("http://127.0.0.1:8765/player_api.php").openConnection(java.net.Proxy.NO_PROXY).apply { connectTimeout = 1500 }.getInputStream().close() }.isSuccess
         assumeTrue("small mock not running", up)
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        Fixtures.base = "http://127.0.0.1:8765/espn"
         val ctx: Context = RuntimeEnvironment.getApplication()
         ctx.getSharedPreferences("liteiptv", Context.MODE_PRIVATE).edit()
             .putString("account", JSONObject().put("mode", "xtream").put("server", "127.0.0.1:8765").put("user", "demo").put("pass", "demo").put("name", "Home").toString())

@@ -163,25 +163,39 @@ class SearchPage(home: HomeScreen) : Page(home) {
         }
     }
 
+    @Volatile private var asked = 0
+
+    /** Looks through every list off the screen's thread: two hundred thousand names froze the remote here. */
     private fun search() {
         val q = Names.norm(field.text.toString())
+        val mine = ++asked
         if (q.isEmpty()) { results = emptyList(); rows.items = results; state(empty = true, typed = false); return }
-        val out = ArrayList<Item>()
+        val lists = listOf("live", "vod", "series").map { it to a.sections[it]?.items }
+        val loading = lists.any { it.second == null }
+        a.bg({ find(q, lists.mapNotNull { (k, l) -> l?.let { k to it } }) { mine == asked } }) { out ->
+            if (mine != asked) return@bg                     // typed on since
+            results = out; opened = -1
+            rows.items = out
+            resultsHead.text = "نتائج البحث  ·  ${out.size}"
+            state(empty = out.isEmpty(), typed = true, loading = loading && out.isEmpty())
+        }
+    }
+
+    /** At most a hundred of each kind, so a word found in every channel does not hide the films. */
+    private fun find(q: String, lists: List<Pair<String, List<Item>>>, wanted: () -> Boolean): List<Item> {
+        val out = ArrayList<Item>(); val buf = StringBuilder(80)
         val digits = q.all { it.isDigit() }
-        for (k in listOf("live", "vod", "series")) {
-            val s = a.sections[k] ?: continue
-            for (it in s.items) {
-                if ((digits && k == "live" && it.num.toString() == q) || it.norm.contains(q)) {
-                    out.add(it); if (out.size >= 300) break
-                }
+        for ((k, l) in lists) {
+            var n = 0
+            for ((i, it) in l.withIndex()) {
+                if (i and 2047 == 0 && !wanted()) return out
+                val number = digits && k == "live" && it.num.toString() == q
+                if (!number) { if (n >= 100) { if (digits && k == "live") continue else break }; Names.normInto(it.name, buf) }
+                if (number || buf.indexOf(q) >= 0) { out.add(it); n++ }
             }
         }
         if (digits) out.sortBy { if (it.kind == "live" && it.num.toString() == q) 0 else 1 }
-        results = out
-        rows.items = out
-        resultsHead.text = "نتائج البحث  ·  ${out.size}"
-        val loading = listOf("live", "vod", "series").any { a.sections[it] == null }
-        state(empty = out.isEmpty(), typed = true, loading = loading && out.isEmpty())
+        return out
     }
 
     private var opened = -1

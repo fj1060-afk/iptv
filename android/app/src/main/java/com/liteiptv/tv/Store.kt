@@ -18,6 +18,9 @@ class Store(ctx: Context) {
     var account: JSONObject?
         get() = p.getString("account", null)?.let { s -> runCatching { JSONObject(Vault.open(s)!!) }.getOrNull() }
         set(v) = synchronized(saving) { p.edit().putString("account", v?.let { Vault.lock(it.toString()) }).apply() }
+    /** Whether [account] answers at once; if not, [warm] first, in the background. */
+    val accountReady: Boolean get() = p.getString("account", null)?.let { Vault.ready(it) } ?: true
+    fun warm() { account; accounts() }
     private val saving = Any()
 
     /** Subscriptions saved by an older version are locked too. In the background: a small TV takes a moment. */
@@ -140,6 +143,10 @@ class Store(ctx: Context) {
     var scenes: Boolean
         get() = p.getBoolean("scenes", true)
         set(v) = p.edit().putBoolean("scenes", v).apply()
+    /** Matches at their real kick-off, with what is being played now (Fixtures.kt). */
+    var realTimes: Boolean
+        get() = p.getBoolean("real_times", true)
+        set(v) = p.edit().putBoolean("real_times", v).apply()
     /** Channels in the subscription's order (false), or Arabic sports channels first (true). */
     var sportsFirst: Boolean
         get() = p.getBoolean("sports_first", false)
@@ -262,21 +269,25 @@ object Images {
         if (!usable(url)) { cb(null); return }
         val u = url!!.trim(); val k = "$u@$maxPx"
         cache.get(k)?.let { cb(it); return }
+        val shipped = u.startsWith("asset://")
         pool.execute {
             if (!wanted()) return@execute                  // scrolled past: not worth the download
             val bmp = try {
-                decode(if (u.startsWith("asset://")) assets!!.open(u.removePrefix("asset://")).use { it.readBytes() } else Home.picture(u, 15, 6L shl 20), maxPx)
+                if (shipped) decode(assets!!.open(u.removePrefix("asset://")).use { it.readBytes() }, maxPx, fine = Perf.tier != Perf.LIGHT)
+                else decode(Home.picture(u, 15, 6L shl 20), maxPx)
             } catch (e: Throwable) {
                 null
             }
             main.post {
-                if (bmp == null) synchronized(failed) { failed.add(u) } else cache.put(k, bmp)
+                if (bmp == null) synchronized(failed) { failed.add(u) }
+                else if (!shipped) cache.put(k, bmp)        // a full-screen scene is 9 MB and on the device anyway: not at the posters' cost
                 cb(bmp)
             }
         }
     }
 
-    private fun decode(b: ByteArray, maxPx: Int): Bitmap? {
+    /** [fine]: every colour kept, for a full-screen picture whose sky shows bands without them. */
+    private fun decode(b: ByteArray, maxPx: Int, fine: Boolean = false): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(b, 0, b.size, o)
         if (o.outWidth <= 0) return null
@@ -284,7 +295,7 @@ object Images {
         while (o.outWidth / (s * 2) >= maxPx && o.outHeight / (s * 2) >= maxPx / 2) s *= 2
         return BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply {
             inSampleSize = s   // logos keep their transparency; posters can drop it
-            inPreferredConfig = if (maxPx <= 200) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+            inPreferredConfig = if (fine || maxPx <= 200) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         })
     }
 }

@@ -28,9 +28,9 @@ class Item(
     val kind: String,              // live | vod | series | episode
     val id: String,
     name: String,
-    val url: String,
+    url: String,
     var cat: String,
-    val logo: String,
+    logo: String,
     var num: Int = 0,
     val rating: String = "",
     val year: String = "",
@@ -39,6 +39,35 @@ class Item(
     val ext: Map<String, String> = emptyMap(),
 ) {
     val name: String = name.trim().ifEmpty { "بدون اسم" }.take(300)
+
+    // The link and the picture's address are kept in parts: what repeats across a list (the server and
+    // the account, the picture host) is held once. Whole, they were a third of a big library's memory.
+    private val urlHead: String; private val urlTail: String
+    private val logoHead: String; private val logoTail: String
+    /** The link is urlHead + id + urlTail; else it is urlHead alone. */
+    private val byId: Boolean
+    val url: String get() = if (byId) urlHead + id + urlTail else urlHead
+    val logo: String get() = if (logoHead.isEmpty()) logoTail else logoHead + logoTail
+
+    init {
+        val i = if (id.isEmpty()) -1 else url.lastIndexOf(id)
+        val head = if (i >= 0) Parts.one(url.substring(0, i)) else null
+        val tail = if (head != null) Parts.one(url.substring(i + id.length)) else null
+        byId = head != null && tail != null
+        urlHead = if (byId) head!! else url
+        urlTail = if (byId) tail!! else ""
+        val j = logo.lastIndexOf('/') + 1
+        val lh = if (j > 8) Parts.one(logo.substring(0, j)) else null
+        logoHead = lh ?: ""
+        logoTail = if (lh != null) logo.substring(j) else logo
+    }
+
+    /** One copy of each repeated beginning; past a few thousand different ones they are not worth sharing. */
+    private object Parts {
+        private val kept = java.util.concurrent.ConcurrentHashMap<String, String>()
+        fun one(s: String): String? = kept[s] ?: if (kept.size < 4000) (kept.putIfAbsent(s, s) ?: s) else null
+    }
+
     /** Copies of this channel (SD/HD/FHD/4K, other sources), best first; empty for a single stream. */
     var variants: List<Item> = emptyList()
 
@@ -46,18 +75,47 @@ class Item(
     // two small objects per item, and with 135k items that was ~16 MB. A race only computes the same
     // value twice.
     private var _title: String? = null
-    private var _norm: String? = null
     private var _key: String? = null
+    /** Worked out by someone else already (merging cleans every name anyway). */
+    internal fun knownTitle(t: String) { _title = t }
     val title: String get() = _title ?: (if (kind == "live") Merge.clean(this.name) else this.name.trim()).also { _title = it }
-    val norm: String get() = _norm ?: Names.norm(this.name).also { _norm = it }
     /** Quality the name promises: "FHD", "4K"… (for a merged channel: its best copy). */
     val tag: String get() = Merge.label(Merge.claimedOf(variants.firstOrNull() ?: this))
     /** Stable id that does not carry the account's password (stream links do). */
     val key: String get() = _key ?: (if (url.isEmpty()) "$kind:$id" else "u:" + sha(url).take(24)).also { _key = it }
 }
 
-fun sha(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
-    .joinToString("") { "%02x".format(it) }
+private val digests = object : ThreadLocal<MessageDigest>() { override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256") }
+private val HEX = "0123456789abcdef".toCharArray()
+
+/** Hex by table: with a format call per byte, the ids of 80k films took a minute on a TV box. */
+fun sha(s: String): String {
+    val d = digests.get()!!.digest(s.toByteArray())
+    val out = CharArray(d.size * 2)
+    for (i in d.indices) { val b = d[i].toInt(); out[i * 2] = HEX[(b shr 4) and 15]; out[i * 2 + 1] = HEX[b and 15] }
+    return String(out)
+}
+
+/** [work] on every item, shared between the cores (the lists are too long for one on a TV). */
+fun <T> List<T>.spread(work: (T) -> Unit) {
+    val n = if (size < 2000) 1 else Runtime.getRuntime().availableProcessors().coerceIn(1, 3)
+    if (n == 1) { forEach(work); return }
+    val quiet = Net.quiet.get() == true
+    val prio = if (quiet) Thread.MIN_PRIORITY else Thread.NORM_PRIORITY
+    val at = java.util.concurrent.atomic.AtomicInteger()
+    val failed = java.util.concurrent.atomic.AtomicReference<Throwable>()
+    val run = Runnable {
+        try {
+            while (failed.get() == null) {
+                val a = at.getAndAdd(500); if (a >= size) break
+                for (i in a until minOf(a + 500, size)) work(this[i])
+            }
+        } catch (e: Throwable) { failed.compareAndSet(null, e) }
+    }
+    val ts = List(if (quiet) 0 else n - 1) { Thread(run, "spread-$it").apply { priority = prio; start() } }
+    run.run(); ts.forEach { it.join() }
+    failed.get()?.let { throw it }
+}
 
 class Section(val cats: List<String>, val items: List<Item>)
 
@@ -152,11 +210,31 @@ object Names {
         'أ' to 'ا', 'إ' to 'ا', 'آ' to 'ا', 'ٱ' to 'ا', 'ة' to 'ه', 'ى' to 'ي', 'ؤ' to 'و', 'ئ' to 'ي',
     )
     private val tashkeel = Regex("[ً-ٰٟـ]")
-    fun norm(s: String): String {
+    private val spaces = Regex("\\s+")
+
+    /** Letters whose compatibility form is themselves: most names need none of the full machinery below. */
+    private fun plain(c: Char) = c in ' '..'~' || c in '\u00C0'..'\u012F' || c in '\u0621'..'\u0652' || c in '\u0660'..'\u0674' || c in '\u0679'..'\u06BF'
+
+    fun norm(s: String): String = StringBuilder(s.length).also { normInto(s, it) }.toString()
+
+    /** [s] in its search form, written over [out] (one buffer serves a whole list). */
+    fun normInto(s: String, out: StringBuilder) {
+        out.setLength(0)
+        for (c in s) if (!plain(c)) { out.append(normFull(s)); return }
+        var gap = false
+        for (c in s) {
+            if (c == ' ') { gap = out.isNotEmpty(); continue }
+            if (c in '\u064B'..'\u065F' || c == '\u0670' || c == '\u0640') continue
+            if (gap) { out.append(' '); gap = false }
+            out.append(if (c < '\u0080') (if (c in 'A'..'Z') c + 32 else c) else if (c < '\u0600') Character.toLowerCase(c) else fold[c] ?: c)
+        }
+    }
+
+    internal fun normFull(s: String): String {
         val t = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()
         val sb = StringBuilder(t.length)
         for (ch in t) sb.append(fold[ch] ?: ch)
-        return tashkeel.replace(sb, "").split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        return tashkeel.replace(sb, "").split(spaces).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
 }
@@ -274,7 +352,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
                         val sid = o["series_id"]?.takeIf { it.isNotEmpty() } ?: continue
                         items.add(Item("series", sid, o["name"] ?: "", "", cat, o["cover"] ?: "", i,
                             pool(rating(o["rating"])), pool((o["releaseDate"] ?: o["release_date"] ?: "").take(4)),
-                            ext = (o["plot"] ?: "").take(280).let { pl -> if (pl.isEmpty()) emptyMap() else mapOf("plot" to pl) }))
+                            ext = (o["plot"] ?: "").take(280).let { pl -> if (pl.isEmpty()) emptyMap() else java.util.Collections.singletonMap("plot", pl) }))
                     }
                 }
             }
@@ -489,7 +567,8 @@ class M3u(private val link: String) : Source {
     }
 }
 
-class CappedStream(private val inp: InputStream, private val limit: Long) : InputStream() {
+/** [count]: part of the list download whose progress is shown. */
+class CappedStream(private val inp: InputStream, private val limit: Long, private val count: Boolean = true) : InputStream() {
     private var n = 0L
     private val quiet = Net.quiet.get() == true
     private var t0 = System.nanoTime()
@@ -498,6 +577,7 @@ class CappedStream(private val inp: InputStream, private val limit: Long) : Inpu
     private fun counted(r: Int) {
         n += r
         if (n > limit) throw UserError("الرد من السيرفر أكبر من المعقول")
+        if (!count) return
         Net.bytesRead += r
         if (!quiet) return
         if (!Net.streaming) { t0 = System.nanoTime(); since = 0; return }

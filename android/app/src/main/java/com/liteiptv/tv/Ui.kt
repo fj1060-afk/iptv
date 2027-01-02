@@ -204,6 +204,21 @@ class TvList(ctx: android.content.Context) : androidx.recyclerview.widget.Recycl
     private var lastPos = NO_POSITION
     private var holding = false
 
+    /**
+     * Runs [f] once what the list shows is what it was last given. Straight after a change the old rows are
+     * still there: a focus put on one of them went with it, to the tabs.
+     */
+    fun settled(f: () -> Unit) { post {
+        if (!isShown || !(isLayoutRequested || hasPendingAdapterUpdates())) { f(); return@post }
+        var done = false
+        val l = object : OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, a: Int, b: Int, c: Int, d: Int, e: Int, g: Int, h: Int, i: Int) { go() }
+            fun go() { if (!done) { done = true; removeOnLayoutChangeListener(this); post { f() } } }
+        }
+        addOnLayoutChangeListener(l)
+        postDelayed({ l.go() }, 400)
+    } }
+
     override fun requestChildFocus(child: View, focused: View?) {
         super.requestChildFocus(child, focused)
         getChildAdapterPosition(child).takeIf { it != NO_POSITION }?.let { lastPos = it }

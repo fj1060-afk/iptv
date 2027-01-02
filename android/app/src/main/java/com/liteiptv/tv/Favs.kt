@@ -64,7 +64,7 @@ class FavPage(home: HomeScreen) : Page(home) {
             isFocusable = true; isClickable = true; tag = k
             background = a.focusBg(20)
             setPadding(a.dp(18), a.dp(7), a.dp(18), a.dp(8))
-            setOnClickListener { show(k); grid.post { focusIn() } }
+            setOnClickListener { show(k); grid.settled { focusIn() } }
             setOnFocusChangeListener { _, has -> if (has && kind != k) show(k) }
         })
         addView(chips, lp(WRAP, WRAP))
@@ -167,7 +167,7 @@ class FavPage(home: HomeScreen) : Page(home) {
         val j = items.indexOfFirst { x -> x.key == sel.key }
         picked = j
         cards.items = items
-        grid.post { (grid.layoutManager as GridLayoutManager).findViewByPosition(picked)?.requestFocus() ?: grid.scrollToPosition(picked) }
+        grid.settled { (grid.layoutManager as GridLayoutManager).findViewByPosition(picked)?.requestFocus() ?: grid.scrollToPosition(picked) }
         note.text = noteFor(sel)
         return true
     }
@@ -186,6 +186,6 @@ class FavPage(home: HomeScreen) : Page(home) {
     override fun focusIn() {
         val lm = grid.layoutManager as GridLayoutManager
         if (items.isEmpty()) { chips.getChildAt(tabs.indexOfFirst { it.first == kind }).requestFocus(); return }
-        lm.findViewByPosition(picked)?.requestFocus() ?: run { grid.scrollToPosition(picked); grid.post { lm.findViewByPosition(picked)?.requestFocus() } }
+        lm.findViewByPosition(picked)?.requestFocus() ?: run { grid.scrollToPosition(picked); grid.settled { lm.findViewByPosition(picked)?.requestFocus() } }
     }
 }

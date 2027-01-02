@@ -22,17 +22,17 @@ class GuideTest {
     fun cappedShortSchedule() {
         val now = System.currentTimeMillis() / 1000
         val chans = (1..6).map { i -> Item("live", "$i", "AR: beIN SPORTS $i HD", "http://x/$i.ts", "AR | SPORTS", "", i, epg = "bein$i.ar") }
-        var shortCalls = 0; var fullCalls = 0
+        val shortCalls = java.util.concurrent.atomic.AtomicInteger(); val fullCalls = java.util.concurrent.atomic.AtomicInteger()   // asked from several threads
         val src = object : Source {
             override val kind = "xtream"
             override fun auth() = emptyMap<String, String>()
             override fun section(kind: String) = Section(emptyList(), emptyList())
             override fun shortEpg(item: Item, limit: Int): List<Prog> {
-                shortCalls++
+                shortCalls.incrementAndGet()
                 return listOf(Prog("الاستوديو التحليلي", "", now - 600, now + 1200), Prog("أخبار رياضية", "", now + 1200, now + 3000))
             }
             override fun schedule(item: Item): List<Prog> {
-                fullCalls++
+                fullCalls.incrementAndGet()
                 val n = item.id.toInt()
                 return listOf(
                     Prog("الاستوديو التحليلي", "", now - 600, now + 1200),
@@ -53,7 +53,7 @@ class GuideTest {
         println("GUIDE short calls $shortCalls, full calls $fullCalls, games ${games.map { "${it.title} [${it.league.key}] x${it.rows.size}" }}")
         println("GUIDE report: " + report.replace("\n", " | "))
         assertTrue("the pass finished", done)
-        assertTrue("the full day was asked for capped channels", fullCalls == chans.size)
+        assertTrue("the full day was asked for capped channels", fullCalls.get() == chans.size)
         assertTrue("tonight's matches found: ${games.map { it.title }}", games.any { it.title.contains("الهلال") } && games.any { it.title.contains("Arsenal") })
         assertTrue("the same match on six channels is one game", games.size == 2)
         assertTrue("the report says what was found", report.contains("مباريات تعرّفنا عليها: 2") && report.contains("أخذنا اليوم كامل: 6"))

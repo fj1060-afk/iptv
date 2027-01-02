@@ -336,12 +336,13 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
             return false
         }
         if (carousel.open) {
+            // Back closes it when let go: closed on the press, the letting go left the channel too
+            if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) { if (e.action == KeyEvent.ACTION_UP) carousel.close(); return true }
             if (e.action != KeyEvent.ACTION_DOWN) return true
             a.ui.removeCallbacks(closeCarousel); a.ui.postDelayed(closeCarousel, 10000)
             when (k) {
-                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> carousel.close()
-                KeyEvent.KEYCODE_DPAD_LEFT -> carousel.move(1)
-                KeyEvent.KEYCODE_DPAD_RIGHT -> carousel.move(-1)
+                KeyEvent.KEYCODE_DPAD_LEFT -> carousel.move(if (L.en) -1 else 1)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> carousel.move(if (L.en) 1 else -1)
                 KeyEvent.KEYCODE_DPAD_UP -> carousel.switchList(-1)
                 KeyEvent.KEYCODE_DPAD_DOWN -> carousel.switchList(1)
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
@@ -384,8 +385,8 @@ class PlayerScreen(a: MainActivity, first: Item, private val list: List<Item>, p
         }
         val p = a.player
         when (k) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> seek(10000)           // Arabic: time runs right to left
-            KeyEvent.KEYCODE_DPAD_RIGHT -> seek(-10000)
+            KeyEvent.KEYCODE_DPAD_LEFT -> seek(if (L.en) -10000 else 10000)           // Arabic: time runs right to left
+            KeyEvent.KEYCODE_DPAD_RIGHT -> seek(if (L.en) 10000 else -10000)
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seek(30000)
             KeyEvent.KEYCODE_MEDIA_REWIND -> seek(-30000)
             KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()

@@ -166,7 +166,7 @@ class GuidePage(home: HomeScreen) : Page(home) {
             rows.items = channels
             msg.visibility = if (channels.isEmpty()) View.VISIBLE else View.GONE
             if (channels.isEmpty()) msg.text = "قنواتك ما فيها جداول برامج"
-            if (home.page === this) list.post { focusIn() }
+            if (home.page === this) list.settled { focusIn() }
         }
     }
 

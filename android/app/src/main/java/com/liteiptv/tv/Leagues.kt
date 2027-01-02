@@ -8,7 +8,9 @@ package com.liteiptv.tv
 class League(val key: String, val name: String, val badge: String, val color: Int, names: String, teams: String) {
     var order = 0
     private val rx = if (names.isNotEmpty()) Regex(names, RegexOption.IGNORE_CASE) else null
-    val teams: Set<String> = if (teams.isEmpty()) emptySet() else teams.split("|").filter { it.isNotEmpty() }.map { Leagues.teamKey(it) }.toSet()
+    /** As written in the catalogue: each team's Arabic name, then its others. */
+    val teamNames: List<String> = teams.split("|").filter { it.isNotEmpty() }
+    val teams: Set<String> = teamNames.map { Leagues.teamKey(it) }.toSet()
     fun namedIn(text: String) = rx != null && text.isNotEmpty() && rx.containsMatchIn(text)
 }
 
@@ -18,7 +20,10 @@ object Leagues {
     private val EXTRA = Regex("^(?:al|fc|sc|cf|afc)\\s+(?=\\S)|\\s+(?:fc|sc|cf|afc|club)$")
 
     /** One form for the ways guides write a team: "Al-Hilal", "Al Hilal", "Hilal SC" -> "hilal" (as iptv_core.team_key). */
-    fun teamKey(name: String): String {
+    fun teamKey(name: String): String = keys[name] ?: makeKey(name).also { if (keys.size < 20_000) keys[name] = it }
+    private val keys = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun makeKey(name: String): String {
         var t = java.text.Normalizer.normalize(Names.norm(name), java.text.Normalizer.Form.NFKD).replace(MARKS, "").replace(DASHES, " ").trim()
         while (true) {
             val s = EXTRA.replaceFirst(t, "")

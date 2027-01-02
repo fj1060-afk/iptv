@@ -74,6 +74,7 @@ class MainActivity : Activity() {
     val sections = HashMap<String, Section>()
     val epg = HashMap<String, Pair<Long, List<Prog>>>()   // channel key -> (fetched at, programmes)
     private val loading = HashMap<String, MutableList<(Section?, String?) -> Unit>>()
+    private var loadingFor: Source? = null
     var current: Item? = null
         private set
     /** The copy actually playing (the channel itself when it has no copies). */
@@ -91,9 +92,9 @@ class MainActivity : Activity() {
         Crash.install(this)
         Fonts.load(this)
         store = Store(this)
-        Thread({ runCatching { store.lockAccounts() } }, "lock-accounts").start()
         Images.assets = assets
         val app = applicationContext
+        Guide.favs = store.favs.toSet(); Guide.picks = store.followPicks
         Guide.log = { Crash.event(app, "تشخيص تابِع", it) }
         L.en = store.lang == "en"
         Perf.init(this, store.perfChoice)
@@ -188,6 +189,19 @@ class MainActivity : Activity() {
         ui.postDelayed(reminderRun, 5000)
         setContentView(root)
 
+        // the key store can take seconds on a busy TV (just after an update): never wait for it here
+        val ready = store.accountReady
+        if (!ready) push(SplashScreen(this))
+        Thread({
+            runCatching { store.warm() }
+            if (!ready) ui.post { if (!isDestroyed) begin() }
+            runCatching { store.lockAccounts() }
+        }, "accounts").start()
+        if (ready) begin()
+    }
+
+    /** The first page: the home of the subscription in use, or signing in. */
+    private fun begin() {
         val acc = store.account
         val k = Kept
         if (acc != null && k.source != null && k.acct == acctKey(acc)) {
@@ -195,7 +209,7 @@ class MainActivity : Activity() {
             source = k.source; accountInfo = k.info; sections.putAll(k.sections); liveIndex = k.liveIndex
             listGen.putAll(k.listGen); epg.putAll(k.epg)
             resetTo(HomeScreen(this)); showProblem(); startRefresh()
-        } else if (acc == null) { push(LoginScreen(this)); showProblem() } else connect(acc, auto = true)
+        } else if (acc == null) { resetTo(LoginScreen(this)); showProblem() } else connect(acc, auto = true)
     }
 
     /** What outlives the activity while the process lives. */
@@ -241,6 +255,10 @@ class MainActivity : Activity() {
      */
     fun releaseHidden() {
         Images.trim()
+        releaseLists()
+    }
+
+    fun releaseLists() {
         val home = stack.filterIsInstance<HomeScreen>().firstOrNull()
         for (kind in listOf("vod", "series")) {
             if (home?.pageKeyNow == kind || stack.any { it is DetailScreen }) continue
@@ -348,7 +366,7 @@ class MainActivity : Activity() {
                 if (src !== source) return@launch
                 r.onSuccess {
                     accountInfo = it; startRefresh()
-                    store.rememberAccount(JSONObject(acc.toString()).put("exp", it["exp"] ?: "").put("seen", System.currentTimeMillis()))
+                    withContext(Dispatchers.IO) { store.rememberAccount(JSONObject(acc.toString()).put("exp", it["exp"] ?: "").put("seen", System.currentTimeMillis())) }
                 }
                     .onFailure { e ->
                         Crash.event(this@MainActivity, "الاتصال", "عند الفتح\n${Net.human(e)}\n${e.javaClass.simpleName}")
@@ -360,14 +378,16 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (auto) push(SplashScreen(this))
+        if (auto && top !is SplashScreen) push(SplashScreen(this))
         scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { src.auth() } }
             r.onSuccess {
+                withContext(Dispatchers.IO) {        // locked with the TV's key store: not on the screen's thread
+                    store.account = acc
+                    store.rememberAccount(JSONObject(acc.toString()).put("exp", it["exp"] ?: "").put("seen", System.currentTimeMillis()))
+                }
                 source = src; accountInfo = it
                 sections.clear()
-                store.account = acc
-                store.rememberAccount(JSONObject(acc.toString()).put("exp", it["exp"] ?: "").put("seen", System.currentTimeMillis()))
                 Guide.clear()
                 onOk?.invoke()
                 stop()
@@ -424,24 +444,24 @@ class MainActivity : Activity() {
     /** Sections load once per session; callers that ask while it loads all get the one result. */
     fun section(kind: String, cb: (Section?, String?) -> Unit) {
         sections[kind]?.let { cb(it, null); return }
+        val src = source ?: return
+        // what was loading for another subscription is not coming: waiting for it never ended
+        if (loadingFor !== src) { loading.clear(); loadingFor = src }
         val waiting = loading[kind]
         if (waiting != null) {
             waiting.add(cb); return
         }
         loading[kind] = mutableListOf(cb)
-        val src = source ?: return
         scope.launch {
             val acct = acctKey()
             // the copy on the device, however old: the refresh behind the app keeps it current
             val r = withContext(Dispatchers.IO) {
-                runCatching { Catalog.load(this@MainActivity, acct, kind, Long.MAX_VALUE) ?: download(src, acct, kind) }
+                // prepared before the others stop waiting: a second caller meanwhile would load it all again
+                runCatching { prepare(kind, Catalog.load(this@MainActivity, acct, kind, Long.MAX_VALUE) ?: download(src, acct, kind)) }
             }
             if (src !== source) return@launch
             val cbs = loading.remove(kind) ?: return@launch
-            r.onSuccess { s0 ->
-                val s = prepare(kind, s0)
-                sections[kind] = s; cbs.forEach { it(s, null) }
-            }
+            r.onSuccess { s -> sections[kind] = s; cbs.forEach { it(s, null) } }
                 .onFailure { e -> val m = Net.human(e); Crash.event(this@MainActivity, "تحميل القوائم", "$kind\n$m\n${e.javaClass.simpleName}"); cbs.forEach { it(null, m) } }
         }
     }
@@ -475,7 +495,7 @@ class MainActivity : Activity() {
         val x = if (kind == "live") mergeLive(s0) else s0
         // ids are a hash of the link, made the first time they are asked: make them here,
         // not on the main thread (80k of them froze the films page for seconds on a TV)
-        for (it in x.items) { it.key; it.title; for (v in it.variants) v.key }
+        x.items.spread { it.key; it.title; for (v in it.variants) v.key }
         if (kind == "live") liveIndex = x.items.associateBy { it.key }
         x
     }
@@ -556,6 +576,41 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ films half watched
+    private var halfFor: Pair<String, Set<String>>? = null
+    private var half: List<Item> = emptyList()
+
+    /** The films with a saved place, for the home page: read from the device without keeping the whole library. */
+    fun halfWatched(cb: (List<Item>) -> Unit) {
+        val pos = store.positionKeys()
+        val k = acctKey() to pos
+        if (pos.isEmpty() || source !is Xtream) { cb(emptyList()); return }
+        if (halfFor == k) { cb(half); return }
+        sections["vod"]?.let { s -> halfFor = k; half = s.items.filter { it.key in pos }.take(12); cb(half); return }
+        bg({ Catalog.load(this, k.first, "vod", Long.MAX_VALUE)?.items?.filter { it.key in pos }?.take(12) }) { l ->
+            if (acctKey() != k.first) return@bg
+            if (l != null) { halfFor = k; half = l }
+            cb(l ?: emptyList())
+        }
+    }
+
+    // ------------------------------------------------------------------ the day's matches
+    /** The real times, when they are due and wanted; then what the pages show is up to date. */
+    fun matchTimes(done: () -> Unit) {
+        val live = sections["live"]?.items ?: return
+        Guide.favs = store.favs.toSet(); Guide.picks = store.followPicks
+        if (store.realTimes && source is Xtream && Guide.loadedAt > 0) Guide.refreshTimes(live) { moveReminders(); done() }
+    }
+
+    /** Reminders made from the guide's time go to the real kick-off. */
+    private fun moveReminders() {
+        val m = Guide.moved.associateBy({ it.first to it.second }, { it.third })
+        if (m.isEmpty()) return
+        val l = store.reminders(); var n = 0
+        val out = l.map { r -> m[r.key to r.start]?.let { s -> n++; Store.Reminder(r.key, s, maxOf(r.stop, s + 7200), r.title, r.channel, r.auto) } ?: r }
+        if (n > 0) store.setReminders(out.distinctBy { it.id })
+    }
+
     // ------------------------------------------------------------------ «تابِع»: reminders
     private val momentShown = HashSet<String>()
     private val autoPlayed = HashSet<String>()
@@ -610,15 +665,16 @@ class MainActivity : Activity() {
     /** How many streams were started (tests check fast zapping opens few). */
     var plays = 0; private set
 
-    fun play(item: Item, startMs: Long = 0, variant: Item? = null) {
+    /** A channel you chose to watch (the preview behind the list is not one): «شاهدتها مؤخراً». */
+    fun watched(item: Item) { if (item.kind == "live") { store.touchRecent(item); store.lastChannel = item.key } }
+
+    fun play(item: Item, startMs: Long = 0, variant: Item? = null, preview: Boolean = false) {
         plays++
         current = item
         retried = false
         playError = null
         tried.clear()
-        if (item.kind == "live") {
-            store.touchRecent(item); store.lastChannel = item.key
-        }
+        if (!preview) watched(item)
         val s = variant ?: pickVariant(item)
         stream = s
         startMedia(s, startMs)
@@ -729,8 +785,12 @@ class Rows<T>(private val make: (ViewGroup) -> View, private val bind: (View, T,
     RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     var items: List<T> = emptyList()
         set(v) {
-            field = v; notifyDataSetChanged()
+            field = v; if (!same) notifyDataSetChanged()
         }
+
+    /** The same number of items with newer contents; [refresh] then shows them. */
+    fun swap(l: List<T>) { same = true; items = l; same = false }
+    private var same = false
 
     /** Rebind what is on screen without recreating rows, so the focused row keeps the focus. */
     fun refresh() = notifyItemRangeChanged(0, items.size)

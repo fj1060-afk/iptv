@@ -129,11 +129,13 @@ class HomeScreen(a: MainActivity) : Screen(a) {
                 // Android also parks the focus here for a moment when the screen comes back:
                 // switch only if it stays, so returning from a film does not jump to another page
                 setOnFocusChangeListener { v, has ->
-                    // only when you moved here with a key: a list that redraws can drop the focus here too
-                    val byKey = android.os.SystemClock.uptimeMillis() - a.lastKeyAt < 600
-                    if (has && byKey && k != pageKey) a.ui.postDelayed({
+                    if (!has || k == pageKey) return@setOnFocusChangeListener
+                    // a tab opens when you move along the tabs to it; focus that lands here any other way
+                    // (up from the page, or a list redrawn under it) goes to the tab of the page you are on
+                    if (alongTabs) a.ui.postDelayed({
                         if (v.hasFocus() && k != pageKey && a.top === this@HomeScreen) show(k, focus = false)
                     }, 200)
+                    else v.post { if (v.hasFocus() && k != pageKey) focusNav() }
                 }
             }
             tabs[k] = t
@@ -185,8 +187,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     fun show(k: String, focus: Boolean) {
         if (k != pageKey) {
             page?.let { it.onHide(); it.view.visibility = View.GONE }
-            // light devices hold one big list besides the channels: opening films lets the series go, and back
-            if (Perf.tier == Perf.LIGHT && (k == "vod" || k == "series")) {
+            // all but the strongest devices hold one big list besides the channels: opening films lets the series go, and back
+            if (Perf.tier != Perf.FULL && (k == "vod" || k == "series")) {
                 val other = if (k == "vod") "series" else "vod"
                 if (pageKey != other) { dropPage(other); a.sections.remove(other) }
                 else pendingDrop = other
@@ -196,6 +198,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             pages[k]?.let { old -> if (kind != null && old.builtOn[kind] != a.listGen[kind]) { body.removeView(old.view); pages.remove(k) } }
             val p = pages.getOrPut(k) { make(k).also { body.addView(it.view, flp(MATCH, MATCH)) } }
             pageKey = k; page = p
+            a.ui.removeCallbacks(letGo)
+            if (Perf.tier != Perf.FULL) a.ui.postDelayed(letGo, 120_000)
             pendingDrop?.let { d -> pendingDrop = null; if (d != k) { dropPage(d); a.sections.remove(d) } }
             p.view.visibility = View.VISIBLE
             tabs.forEach { (kk, t) -> t.isActivated = kk == k }
@@ -203,6 +207,9 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         }
         if (focus) page?.view?.post { page?.focusIn() }
     }
+
+    /** Two minutes after leaving the films or series (and not in the search, which reads them) their list goes. */
+    private val letGo = Runnable { if (pageKey != "search" && a.top === this) a.releaseLists() }
 
     fun focusNav() {
         tabs[pageKey]?.requestFocus()
@@ -212,6 +219,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
 
     override fun onShow() {
         page?.onShow()
+        a.ui.removeCallbacks(letGo)
+        if (Perf.tier != Perf.FULL) a.ui.postDelayed(letGo, 120_000)
         // back from full screen or a film page: the focus returns to what you opened
         page?.view?.post { page?.focusIn() }
     }
@@ -220,7 +229,18 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         page?.onHide()
     }
 
-    override fun onKey(e: KeyEvent) = page?.onKey(e) ?: false
+    /** The key being handled moves along the tabs. */
+    private var alongTabs = false
+
+    override fun onKey(e: KeyEvent): Boolean {
+        if (e.action == KeyEvent.ACTION_DOWN)
+            alongTabs = (e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || e.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) && inNav()
+        if (page?.onKey(e) == true) return true
+        // left and right stay in the page: at its edge (the letters, before any result) they climbed to a tab and opened it
+        if (e.action != KeyEvent.ACTION_DOWN || inNav()) return false
+        val dir = when (e.keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT; KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT; else -> return false }
+        return a.focused()?.takeIf { it !is android.widget.EditText }?.focusSearch(dir)?.let { n -> tabs.values.any { it === n } } ?: false
+    }
 
     override fun onBack(): Boolean {
         if (page?.onBack() == true) return true
@@ -299,7 +319,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         (v.getChildAt(1) as TextView).text = if (c == cat) "✓" else (listFor(c).size.takeIf { it > 0 }?.toString() ?: "")
         v.getChildAt(2).visibility = View.GONE
         v.isActivated = c == cat
-        v.setOnClickListener { picking = false; selectCat(c); list.adapter = chRows; list.post { focusChannel(0) } }
+        v.setOnClickListener { picking = false; selectCat(c); list.adapter = chRows; list.settled { focusChannel(0) } }
         v.setOnFocusChangeListener(null)
         v.setOnLongClickListener(null)
     }
@@ -340,6 +360,9 @@ class LivePage(home: HomeScreen) : Page(home) {
 
     init { load() }
 
+    /** «حاول مرة ثانية» was pressed: the list takes the focus when it comes, if nothing was pressed since. */
+    private var retryKey = -1L
+
     private fun load() {
         loadingText.visibility = View.VISIBLE
         loadingText.isFocusable = false
@@ -348,8 +371,8 @@ class LivePage(home: HomeScreen) : Page(home) {
             if (s == null) {
                 loadingText.text = "ما قدرنا نحمّل القنوات.\n$err\n\nاضغط OK للمحاولة مرة ثانية"
                 loadingText.isFocusable = true
-                loadingText.setOnClickListener { load() }
-                loadingText.requestFocus()
+                loadingText.setOnClickListener { retryKey = a.lastKeyAt; load() }
+                if (!home.inNav() || retryKey == a.lastKeyAt) loadingText.requestFocus()
                 return@section
             }
             a.bg({ group(s) to s.items.associateBy { it.key } }) { (g, k) ->
@@ -357,7 +380,9 @@ class LivePage(home: HomeScreen) : Page(home) {
                 loadingText.visibility = View.GONE
                 cats = listOf(ALL, FAV, RECENT) + byCat.keys
                 selectCat(if (a.store.favs.isNotEmpty()) FAV else ALL)
-                if (a.top === home && home.page === this) focusIn()
+                // passing along the tabs while it loads: the focus stays there, or the next key was lost in the list
+                if (a.top === home && home.page === this && (!home.inNav() || retryKey == a.lastKeyAt)) focusIn()
+                retryKey = -1
             }
         }
     }
@@ -403,7 +428,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         catRows.items = cats
         val i = cats.indexOf(cat).coerceAtLeast(0)
         (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(i, a.dp(100))
-        list.post { list.layoutManager?.findViewByPosition(i)?.requestFocus() }
+        list.settled { list.layoutManager?.findViewByPosition(i)?.requestFocus() }
     }
 
     private fun bindChannel(v: View, it: Item) {
@@ -419,7 +444,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     }
 
     private fun watch(it: Item) {
-        if (a.current?.key != it.key || a.playError != null) a.play(it)
+        if (a.current?.key != it.key || a.playError != null) a.play(it) else a.watched(it)
         a.push(PlayerScreen(a, it, shown))
     }
 
@@ -435,7 +460,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         a.toast(if (on) "✓  أُضيفت ${it.title} إلى المفضلة" else "✓  أُزيلت ${it.title} من المفضلة")
         if (cat == FAV) {
             selectCat(FAV)
-            if (shown.isNotEmpty()) list.post { focusChannel(0) } else catBtn.requestFocus()
+            if (shown.isNotEmpty()) list.settled { focusChannel(0) } else catBtn.requestFocus()
         } else chRows.refresh()
     }
 
@@ -444,7 +469,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     private val previewRun = Runnable {
         val it = focusedItem ?: return@Runnable
         if (a.top !== home || home.page !== this) return@Runnable
-        if (a.current?.key != it.key) { a.play(it); a.showVideo(null); chRows.refresh() }
+        if (a.current?.key != it.key) { a.play(it, preview = true); a.showVideo(null); chRows.refresh() }
         showInfo(it)
     }
     private val epgRun = Runnable { focusedItem?.let { fetchEpg(it) } }
@@ -484,7 +509,7 @@ class LivePage(home: HomeScreen) : Page(home) {
         val v = lm.findViewByPosition(idx)
         if (v != null) v.requestFocus() else {
             lm.scrollToPositionWithOffset(idx, a.dp(120))
-            list.post { lm.findViewByPosition(idx)?.requestFocus() }
+            list.settled { lm.findViewByPosition(idx)?.requestFocus() }
         }
     }
 
@@ -544,7 +569,7 @@ class LivePage(home: HomeScreen) : Page(home) {
     }
 
     override fun onBack(): Boolean {
-        if (picking) { picking = false; selectCat(cat); list.adapter = chRows; list.post { focusIn() }; return true }
+        if (picking) { picking = false; selectCat(cat); list.adapter = chRows; list.settled { focusIn() }; return true }
         val f = a.focused()
         if (f != null && f.parent === list) { catBtn.requestFocus(); return true }
         return false

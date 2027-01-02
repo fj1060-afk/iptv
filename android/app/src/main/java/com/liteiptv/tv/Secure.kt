@@ -51,14 +51,18 @@ object Vault {
         }
     } catch (e: Exception) { s }
 
+    /** Whether [open] answers at once. If not, ask in the background: a busy TV's key store can take seconds. */
+    fun ready(s: String) = !locked(s) || opened.containsKey(s)
+
     /** Null when it was locked with a key this TV no longer has: the person signs in again. */
-    @Synchronized fun open(s: String): String? {
-        if (!locked(s)) return s
+    fun open(s: String): String? = if (!locked(s)) s else opened[s] ?: unlock(s)      // known: never waits behind a lock
+
+    @Synchronized private fun unlock(s: String): String? {
         opened[s]?.let { return it }
         return try { read(s).also { remember(s, it) } } catch (e: Exception) { null }
     }
 
-    private fun remember(s: String, t: String) { if (opened.size > 8) opened.clear(); opened[s] = t }
+    private fun remember(s: String, t: String) { if (opened.size > 32) opened.clear(); opened[s] = t }
 
     private fun read(s: String): String {
         val b = Base64.decode(s.substring(MARK.length), Base64.NO_WRAP)

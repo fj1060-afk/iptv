@@ -15,10 +15,17 @@ import androidx.recyclerview.widget.RecyclerView
 
 /** One row of «تابِع»: a match (several channels) or one programme found by a search. */
 class Upcoming(val title: String, val sub: String, val start: Long, val stop: Long, val channels: List<Item>,
-               val kind: Int = MATCH, val league: League? = null, val count: Int = 0) {
+               val kind: Int = MATCH, val league: League? = null, val count: Int = 0,
+               /** The match itself, when it is one of the day's; [repeat]: an old one shown again. */
+               val game: Game? = null, val repeat: Boolean = false, val live: Boolean = false) {
+    fun on(now: Long) = !repeat && (game?.on(now) ?: live)
     val channel get() = channels.first()
     companion object { const val MATCH = 1; const val HEAD = 0; const val MORE = 2 }
 }
+
+/** "الهلال  2 - 1  النصر" while it is played, else "الهلال × النصر": each side's goals next to its name in both directions. */
+fun gameTitle(g: Game): String = if (g.score.isEmpty()) g.title
+    else "${iso(g.a)}  ${if (L.en) "\u2066" else "\u2067"}${g.score}\u2069  ${iso(g.b)}"
 
 /** A competition's badge, drawn: its colour and a short name (no logos are shipped). */
 class LeagueBadge(ctx: android.content.Context) : View(ctx) {
@@ -118,7 +125,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
         ((v.getChildAt(0) as FrameLayout).getChildAt(0) as LeagueBadge).league = lg
         (v.getChildAt(1) as TextView).text = lg.name
         val now = System.currentTimeMillis() / 1000
-        val on = lst.count { it.start <= now }
+        val on = lst.count { it.on(now) }
         val count = if (lst.size == 1) "مباراة وحدة" else if (lst.size == 2) "مباراتان" else "${lst.size} ${if (lst.size <= 10) "مباريات" else "مباراة"}"
         (v.getChildAt(2) as TextView).text = android.text.SpannableStringBuilder(L.t(count)).apply {
             if (on > 0) {
@@ -150,16 +157,17 @@ class FollowPage(home: HomeScreen) : Page(home) {
 
     private fun bindMatch(v: LinearLayout, u: Upcoming) {
         val now = System.currentTimeMillis() / 1000
-        val on = u.start <= now && u.stop > now
+        val on = u.on(now)
+        val play = on || (u.start <= now && u.stop > now)             // a repeat on now can be watched too
         val time = v.getChildAt(0) as LinearLayout
-        (time.getChildAt(0) as TextView).apply { text = if (on) "● مباشر" else dayName(u.start); setTextColor(if (on) C.RED else C.MUTED) }
-        (time.getChildAt(1) as TextView).text = hhmm(u.start)
+        (time.getChildAt(0) as TextView).apply { text = if (on) "● مباشر" else if (u.repeat) "إعادة" else if (play) "يُعرض الآن" else dayName(u.start); setTextColor(if (on) C.RED else C.MUTED) }
+        (time.getChildAt(1) as TextView).text = if (on && !u.game?.clock.isNullOrEmpty()) iso(u.game!!.clock) else hhmm(u.start)
         (v.getChildAt(1) as TextView).text = u.title
         val ch = v.getChildAt(2) as LinearLayout
         (ch.getChildAt(0) as TextView).text = iso(u.channel.title)
         (ch.getChildAt(1) as TextView).text = when (u.channels.size) { 1 -> ""; 2 -> "قناتان متاحتان"; else -> "${u.channels.size} قنوات متاحة" }
         val b = v.getChildAt(3) as TextView
-        if (on) {
+        if (play) {
             b.text = "شاهد الآن"
             b.setOnClickListener { if (u.channels.size > 1) chooseCarrier(u) else a.watch(u.channel, u.channels) }
         } else {
@@ -190,8 +198,9 @@ class FollowPage(home: HomeScreen) : Page(home) {
         carrier.addView(a.text(league?.name ?: "", 13f, C.MUTED))
         carrier.addView(a.text(u.title, 20f, C.TXT, Fonts.uiBold))
         carrier.addView(a.text("اختر القناة الناقلة", 14f, C.MUTED).apply { setPadding(0, 0, 0, a.dp(6)) })
+        val rowsIn = a.vbox(6)
         for (c in u.channels) {
-            carrier.addView(a.hbox(10).apply {
+            rowsIn.addView(a.hbox(10).apply {
                 isFocusable = true; isClickable = true
                 background = a.focusBg(13)
                 setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
@@ -200,8 +209,12 @@ class FollowPage(home: HomeScreen) : Page(home) {
                 setOnClickListener { carrier.visibility = View.GONE; a.watch(c, u.channels) }
             }, lp(MATCH, WRAP))
         }
+        // a big match can be on thirty channels: seven show, the rest scroll
+        carrier.addView(android.widget.ScrollView(a).apply {
+            isVerticalScrollBarEnabled = false; isFocusable = false; addView(rowsIn)
+        }, lp(MATCH, if (u.channels.size > 7) a.dp(7 * 48) else WRAP))
         carrier.visibility = View.VISIBLE
-        carrier.post { carrier.getChildAt(3)?.requestFocus() }
+        carrier.post { rowsIn.getChildAt(0)?.requestFocus() }
     }
 
     override val view: View = FrameLayout(a).apply {
@@ -240,10 +253,14 @@ class FollowPage(home: HomeScreen) : Page(home) {
     private fun show(m: Mode) {
         mode = m
         carrier.visibility = View.GONE
+        found = emptyList()
         field.visibility = if (m == Mode.SEARCH) View.VISIBLE else View.GONE
         draw()
-        if (m == Mode.SEARCH) field.post { field.requestFocus() } else list.post { focusIn() }
+        if (m == Mode.SEARCH) field.post { field.requestFocus() } else list.settled { focusIn() }
     }
+
+    /** You came in before the first matches, and have pressed nothing since: the first card takes the focus. */
+    private var waitKey = -1L
 
     private fun draw() {
         val lg = league
@@ -255,15 +272,22 @@ class FollowPage(home: HomeScreen) : Page(home) {
             Mode.LEAGUES -> {
                 kicker.text = ""; title.text = "دوريات اليوم"
                 sub.text = if (loading) "نجيب جداول القنوات الرياضية… $progress" else "اختر الدوري لعرض مبارياته المنقولة اليوم"
-                val groups = games.groupBy { it.league }.toSortedMap(compareBy { it.order }).map { it.key to it.value }
-                list.layoutManager = androidx.recyclerview.widget.GridLayoutManager(a, 4)
-                list.adapter = cards
+                val groups = grouped()
+                if (list.adapter !== cards) {
+                    list.layoutManager = androidx.recyclerview.widget.GridLayoutManager(a, 4)
+                    list.adapter = cards
+                }
                 cards.items = groups
+                if (groups.isNotEmpty() && waitKey >= 0) {
+                    if (waitKey == a.lastKeyAt) list.settled { if (mode == Mode.LEAGUES && home.page === this && a.top === home) focusIn() }
+                    waitKey = -1
+                }
                 empty(groups.isEmpty(), if (loading) "نجيب جداول القنوات الرياضية… المباريات تطلع هنا أول ما توصل"
                     else "تظهر هنا الدوريات اللي تنقل قنواتك مبارياتها اليوم.", none = !loading)
             }
             Mode.LEAGUE -> {
-                kicker.text = "تابِع   /   دوريات اليوم"; title.text = lg?.name ?: ""; sub.text = "مباريات اليوم وبكرة"
+                kicker.text = "تابِع   /   دوريات اليوم"; title.text = lg?.name ?: ""
+                sub.text = if (Guide.table != null) "مباريات اليوم وبكرة بتوقيتها الحقيقي" else "مباريات اليوم وبكرة"
                 setRows(games.filter { it.league == lg }.map { upcoming(it) })
                 empty(rows.items.isEmpty(), "ما فيه مباريات لهذا الدوري")
             }
@@ -272,20 +296,28 @@ class FollowPage(home: HomeScreen) : Page(home) {
                 val idx = a.liveIndex
                 setRows(a.store.reminders().sortedBy { it.start }.mapNotNull { r ->
                     val c = idx[r.key] ?: return@mapNotNull null
-                    Upcoming(r.title, r.channel, r.start, r.stop, listOf(c))
+                    Upcoming(r.title, r.channel, r.start, r.stop, listOf(c), game = games.firstOrNull { g -> g.start == r.start && g.rows.any { it.first.key == r.key } })
                 })
                 empty(rows.items.isEmpty(), "ما حفظت مباريات للحين. اختر دوري واضغط «حفظ»")
             }
             Mode.SEARCH -> {
                 kicker.text = "تابِع"; title.text = "ابحث عن فريق"; sub.text = "في جداول القنوات الرياضية لليوم وبكرة"
                 val q = field.text.toString().trim()
-                setRows(if (q.isEmpty()) emptyList() else Guide.search(live, Guide.terms(q)).map { (it, p) -> Upcoming(p.title, iso(it.title), p.start, p.stop, listOf(it)) })
-                empty(rows.items.isEmpty(), if (q.isEmpty()) "اكتب اسم فريقك" else "ما لقينا «$q» لليومين الجايين")
+                setRows(found)
+                empty(found.isEmpty(), if (q.isEmpty()) "اكتب اسم فريقك" else "نبحث…")
+                if (q.isNotEmpty()) Guide.searchLater(live, Guide.terms(q)) { l ->
+                    if (mode != Mode.SEARCH || field.text.toString().trim() != q) return@searchLater
+                    found = l.map { h -> Upcoming(h.prog.title, iso(h.item.title), h.prog.start, h.prog.stop, listOf(h.item), repeat = h.repeat, live = h.live) }
+                    setRows(found)
+                    empty(found.isEmpty(), "ما لقينا «$q» لليومين الجايين")
+                }
             }
         }
     }
 
-    private fun upcoming(g: Game) = Upcoming(g.title, g.comp, g.start, g.stop, g.rows.map { it.first }, league = g.league)
+    private var found: List<Upcoming> = emptyList()
+
+    private fun upcoming(g: Game) = Upcoming(gameTitle(g), g.comp, g.start, g.stop, g.rows.map { it.first }, league = g.league, game = g)
 
     private fun setRows(l: List<Upcoming>) {
         // the list holds the focus while its rows change, or it falls to the tabs
@@ -293,7 +325,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
         if (inList) { list.isFocusable = true; list.descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS; list.requestFocus() }
         if (list.adapter !== rows) { list.layoutManager = LinearLayoutManager(a); list.adapter = rows }
         rows.items = l
-        if (inList) list.post {
+        if (inList) list.settled {
             list.descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS; list.isFocusable = false; focusIn()
         }
     }
@@ -312,25 +344,78 @@ class FollowPage(home: HomeScreen) : Page(home) {
             if (s == null) { msg.text = err ?: "ما قدرنا نحمّل القنوات"; return@section }
             live = s.items
             ensureGuide()
+            a.ui.removeCallbacks(minute); a.ui.postDelayed(minute, 30_000)
         }
+    }
+
+    override fun onHide() { a.ui.removeCallbacks(minute) }
+
+    /** While the page is open: the scores and what has started or ended. */
+    private val minute = object : Runnable {
+        override fun run() {
+            if (home.page !== this@FollowPage) return
+            a.ui.postDelayed(this, 60_000)
+            if (a.top !== home || loading) return
+            a.matchTimes { fresh() }
+            Guide.refresh(live) { fresh() }
+        }
+    }
+
+    /** New matches or scores, without moving the focus. */
+    private fun fresh() {
+        games = Guide.today
+        if (home.page !== this || a.top !== home || carrier.visibility == View.VISIBLE) return
+        val lg = league
+        when (mode) {
+            Mode.LEAGUES -> {
+                val g = grouped()
+                if (g.size == cards.items.size && g.zip(cards.items).all { it.first.first === it.second.first }) { cards.swap(g); cards.refresh() } else keepPlace { draw() }
+            }
+            Mode.LEAGUE -> {
+                val l = games.filter { it.league == lg }.map { upcoming(it) }
+                if (l.size == rows.items.size) { rows.swap(l); rows.refresh() } else keepPlace { draw() }
+            }
+            else -> {}
+        }
+    }
+
+    private fun grouped() = games.groupBy { it.league }.toSortedMap(compareBy { it.order }).map { it.key to it.value }
+
+    /** Runs [draw] and puts the focus back on the row it was on. */
+    private fun keepPlace(draw: () -> Unit) {
+        val f = list.focusedChild?.let { list.getChildAdapterPosition(it) } ?: -1
+        draw()
+        if (f >= 0) list.settled {
+            val n = list.adapter?.itemCount ?: 0
+            if (n > 0) { list.scrollToPosition(f.coerceAtMost(n - 1)); list.settled { place(f.coerceAtMost(n - 1)) } }
+        }
+    }
+    private fun place(i: Int) {
+        val v = list.layoutManager?.findViewByPosition(i) ?: return
+        if (!v.requestFocus()) focusIn()
     }
 
     private fun ensureGuide() {
         val src = a.source ?: return
         if (src !is Xtream) { msg.visibility = View.VISIBLE; msg.text = "«تابِع» يحتاج اشتراك Xtream: روابط M3U ما فيها جداول نقدر نقرأها"; return }
-        if (Guide.loadedAt > 0 && System.currentTimeMillis() - Guide.loadedAt < 3600_000L && !loading) { games = Guide.games(live); draw(); return }
+        if (Guide.loadedAt > 0 && System.currentTimeMillis() - Guide.loadedAt < 3600_000L && !loading) {
+            games = Guide.today; draw()
+            a.matchTimes { fresh() }
+            Guide.refresh(live) { fresh() }
+            return
+        }
         if (loading) return
         loading = true
         draw()
         Guide.ensureSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(),
-            onPart = { d, t -> progress = "$d من $t"; games = Guide.games(live); if (home.page === this && mode == Mode.LEAGUES) drawThrottled() },
-            onDone = { loading = false; progress = ""; games = Guide.games(live); if (home.page === this) draw() })
+            onPart = { d, t -> progress = "$d من $t"; games = Guide.today; if (home.page === this && mode == Mode.LEAGUES) drawThrottled(); a.matchTimes { fresh() } },
+            onDone = { loading = false; progress = ""; games = Guide.today; if (home.page === this) keepPlace { draw() }; a.matchTimes { fresh() } })
     }
 
     private var drawnAt = 0L
     private fun drawThrottled() {
         val now = System.currentTimeMillis()
-        if (cards.items.isEmpty() || now - drawnAt > 5000) { drawnAt = now; val f = list.hasFocus(); draw(); if (f) list.post { focusIn() } }
+        if (cards.items.isEmpty() || now - drawnAt > 5000) { drawnAt = now; keepPlace { draw() } }
         else sub.text = "نجيب جداول القنوات الرياضية… $progress"
     }
 
@@ -341,7 +426,7 @@ class FollowPage(home: HomeScreen) : Page(home) {
         when {
             b != null -> b.requestFocus()
             mode == Mode.SEARCH -> field.requestFocus()
-            btnSaved.isShown -> btnSaved.requestFocus()
+            btnSaved.isShown -> { btnSaved.requestFocus(); if (mode == Mode.LEAGUES) waitKey = a.lastKeyAt }
             else -> home.focusNav()
         }
     }

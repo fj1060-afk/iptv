@@ -87,10 +87,11 @@ class HomePage(home: HomeScreen) : Page(home) {
         a.ambient.show(null)
         build()
         a.ui.removeCallbacks(prayRun); prayRun.run()
+        a.ui.removeCallbacks(gamesRun); a.ui.postDelayed(gamesRun, 3_000)
         a.ui.removeCallbacks(sceneRun); if (Perf.tier != Perf.LIGHT) a.ui.postDelayed(sceneRun, 20_000)
     }
 
-    override fun onHide() { home.backdrop(null); a.ui.removeCallbacks(sceneRun); a.ui.removeCallbacks(prayRun) }
+    override fun onHide() { home.backdrop(null); a.ui.removeCallbacks(sceneRun); a.ui.removeCallbacks(prayRun); a.ui.removeCallbacks(gamesRun) }
 
     // ------------------------------------------------------------------ today
     /** The large part when nothing is picked: the date, a greeting, the scene behind and its name. */
@@ -138,12 +139,13 @@ class HomePage(home: HomeScreen) : Page(home) {
     /** «أهم مباريات اليوم»: Saudi first, then Europe, then the rest you follow (settings). */
     private fun matchesRow(live: List<Item>) {
         val src = a.source as? Xtream ?: return
-        val games = Today.bigMatches(Guide.games(live), a.store.followPicks)
+        val games = Guide.big
         if (games.isEmpty()) {
             if (!Guide.sportsRunning && (Guide.loadedAt == 0L || System.currentTimeMillis() - Guide.loadedAt > 3600_000L))
                 a.ui.postDelayed({
                     if (home.page === this) Guide.ensureSports(src, live, a.store.favs.toSet(), a.store.recent.toSet(), { _, _ -> }) {
-                        if (home.page === this && a.top === home && Today.bigMatches(Guide.games(live), a.store.followPicks).isNotEmpty()) refresh()
+                        a.matchTimes { redraw() }
+                        redraw()
                     }
                 }, if (Perf.tier == Perf.LIGHT) 10_000 else 4_000)        // once the screen has settled
             return
@@ -164,6 +166,19 @@ class HomePage(home: HomeScreen) : Page(home) {
         if (firstTile == null) firstTile = strip.getChildAt(if (L.en) 0 else strip.childCount - 1)
     }
 
+    private fun redraw() { if (home.page === this && a.top === home && Guide.big.isNotEmpty()) refresh() }
+
+    /** The matches move on while the page is open: every minute, unless you are among the tiles. */
+    private val gamesRun = object : Runnable {
+        override fun run() {
+            a.ui.postDelayed(this, 60_000)
+            val live = a.sections["live"]?.items ?: return
+            if (home.page !== this@HomePage || a.top !== home || Guide.loadedAt == 0L) return
+            a.matchTimes { if (!rows.hasFocus()) redraw() }
+            Guide.refresh(live) { if (!rows.hasFocus()) redraw() }
+        }
+    }
+
     private fun refresh() {
         val f = a.focused()
         build()
@@ -176,30 +191,29 @@ class HomePage(home: HomeScreen) : Page(home) {
         gravity = Gravity.CENTER_VERTICAL
         background = a.focusBg(16, rest = 0xE016171C.toInt())
         setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
-        val now = System.currentTimeMillis() / 1000
-        val on = g.start <= now
+        val on = g.on(); val play = on || g.showing()
         val ch = g.rows.first().first
         addView(LeagueBadge(a).apply { league = g.league }, lp(a.dp(44), a.dp(44)))
         val col = a.vbox(2)
-        col.addView(a.text(g.title, 16f, C.TXT, Fonts.uiBold, focusAware = true).inRow())
-        col.addView(a.text((if (on) "● مباشر" else hhmm(g.start)) + "   ·   " + iso(ch.title), 13f, if (on) C.RED else C.MUTED,
+        col.addView(a.text(gameTitle(g), 16f, C.TXT, Fonts.uiBold, focusAware = true).inRow())
+        col.addView(a.text((if (on) if (g.clock.isEmpty()) "● مباشر" else "● ${iso(g.clock)}" else if (play) "يُعرض الآن" else hhmm(g.start)) + "   ·   " + iso(ch.title), 13f, if (on) C.RED else C.MUTED,
             focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
         addView(col.inRow(), lp(0, WRAP, 1f))
         val saved = a.store.reminder(ch.key, g.start) != null
-        addView(a.text(if (on) "شاهد الآن" else if (saved) "✓ محفوظ" else "ذكّرني", 13f, C.ON_ACC, Fonts.uiSemi).apply {
+        addView(a.text(if (play) "شاهد الآن" else if (saved) "✓ محفوظ" else "ذكّرني", 13f, C.ON_ACC, Fonts.uiSemi).apply {
             background = rr(C.TXT, a.dpf(14f)); setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(6))
         })
         setOnFocusChangeListener { _, has ->
             if (!has) return@setOnFocusChangeListener
             current = null
             kicker.text = g.league.name
-            title.text = g.title
-            meta.text = (if (on) "● مباشر الحين" else "يبدأ ${hhmm(g.start)}") + "   ·   " + iso(ch.title) +
+            title.text = gameTitle(g)
+            meta.text = (if (on) "● مباشر الحين" else if (play) "يُعرض الآن" else "يبدأ ${hhmm(g.start)}") + "   ·   " + iso(ch.title) +
                 if (g.rows.size > 1) "   ·   ${g.rows.size} قنوات" else ""
             watch.visibility = View.GONE
         }
         setOnClickListener {
-            if (on) { a.play(ch); a.push(PlayerScreen(a, ch, g.rows.map { r -> r.first })) }
+            if (play) { a.play(ch); a.push(PlayerScreen(a, ch, g.rows.map { r -> r.first })) }
             else {
                 val l = a.store.reminders()
                 val cur = l.firstOrNull { r -> r.key == ch.key && r.start == g.start }
@@ -215,18 +229,14 @@ class HomePage(home: HomeScreen) : Page(home) {
     private fun build() {
         rows.removeAllViews(); firstTile = null
         val live = a.sections["live"]
-        val vod = a.sections["vod"]
         // the channels first and alone; the films only when one is half watched, and after them
         if (live == null) a.section("live") { s, err ->
             loadErr = err
             if (home.page === this) build()
-        } else if (vod == null && a.source is Xtream && a.store.positionKeys().isNotEmpty())
-            a.section("vod") { s, _ -> if (s != null && home.page === this) build() }
+        } else a.halfWatched { l -> if (l !== cont && home.page === this) { cont = l; if (l.isNotEmpty()) refresh() } }
         val idx = a.liveIndex
         val favs = a.store.favs.mapNotNull { idx[it] }
         val recent = a.store.recent.mapNotNull { idx[it] }.filter { it.key !in a.store.favs }
-        val pos = a.store.positionKeys()
-        val cont = vod?.items?.filter { it.key in pos }?.take(12).orEmpty()
 
         val picks = ArrayList<Pick>()
         if (live != null) matchesRow(live.items)
@@ -259,6 +269,7 @@ class HomePage(home: HomeScreen) : Page(home) {
         }
     }
 
+    private var cont: List<Item> = emptyList()
     private var loadErr: String? = null
     private val ticker = object : Runnable {
         override fun run() {

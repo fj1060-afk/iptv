@@ -32,13 +32,16 @@ object Catalog {
                 val items = ArrayList<Item>(n)
                 val shared = HashMap<String, String>()
                 fun pool(x: String): String = if (x.isEmpty()) "" else shared.getOrPut(x) { x }
-                repeat(n) {
+                repeat(n) { i ->
+                    if (i and 1023 == 0) Net.counted = i
                     // text that repeats across items (type, category, rating, year…) is kept once, shared
                     val k = pool(d.readUTF()); val id = d.readUTF(); val name = d.readUTF(); val url = d.readUTF()
                     val cat = pool(d.readUTF()); val logo = d.readUTF(); val num = d.readInt()
                     val rating = pool(d.readUTF()); val year = pool(d.readUTF()); val epg = pool(d.readUTF())
                     val ne = d.readUnsignedByte()
-                    val ext: Map<String, String> = if (ne == 0) emptyMap() else HashMap<String, String>(ne * 2).also { m ->
+                    val ext: Map<String, String> = if (ne == 0) emptyMap()
+                        else if (ne == 1) { val k1 = pool(d.readUTF()); val v1 = d.readUTF(); java.util.Collections.singletonMap(k1, if (k1 == "plot") v1.take(280) else pool(v1)) }
+                        else HashMap<String, String>(ne * 2).also { m ->
                         // lists saved before plots were kept short: shortened on the way in
                         repeat(ne) { val k = pool(d.readUTF()); val v = d.readUTF(); m[k] = if (k == "plot" && kind == "series") v.take(280) else v }
                     }

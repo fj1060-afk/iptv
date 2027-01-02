@@ -152,11 +152,11 @@ class Carousel(private val a: MainActivity) : FrameLayout(a) {
             // far cards first, the middle one last so it sits on top
             val order = (first..last).sortedByDescending { abs(it - pos) }
             for (i in order) {
-                val d = i - pos
+                val d = if (L.en) pos - i else i - pos
                 val ad = abs(d)
                 if (ad > 4.6f) continue
                 val scale = (1f - 0.16f * ad).coerceAtLeast(0.45f)
-                // next is to the left in Arabic
+                // next is to the left in Arabic, to the right in English
                 val x = cx - d * gap * (1f - 0.08f * ad.coerceAtMost(3f))
                 c.save()
                 // turn the card toward the middle: its far edge gets shorter (a plain perspective map)

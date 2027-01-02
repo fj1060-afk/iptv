@@ -14,6 +14,13 @@ object Merge {
     )
     private val NOISE = Regex("$B(?:hevc|h\\.?265|h\\.?264|x265|\\d{2,3}\\s*fps|fps|raw|ᴿᴬᵂ|vip|backup|bk|multi[\\s-]*audio)$E", RegexOption.IGNORE_CASE)
     private val PUNCT = Regex("[|:()\\[\\]{}\\-_.•◉●★☆✦⭐#*/\\\\+]+")
+    private val SPACES = Regex("\\s+")
+    private val ARROWS = Regex("(?<=[▸►▶•])|(?=[▸►▶•])")
+    private val EMPTY_BR = Regex("[\\(\\[]\\s*[\\)\\]]")
+    private val END = Regex("\\s*[|\\-•◉&+:]+\\s*$")
+    private val COUNTRY = Regex("^[A-Za-z]{2,3}\\s*[:|\\-]\\s*(?=\\S)")
+    private val TAG_SPLIT = Regex("[\\s&+]+")
+    private val CAT_END = Regex("\\s*[&+|\\-]+\\s*$")
     private val TRAIL = setOf(
         "f", "fhd", "hd", "sd", "uhd", "4k", "8k", "raw", "be", "vip", "nm", "tk", "m", "backup", "bk",
         "hevc", "h265", "h.265", "h264", "hq", "lq", "&", "+", "and", "-", "|",
@@ -32,6 +39,7 @@ object Merge {
     private fun nfkc(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC)
 
     private fun isTagChar(cp: Int): Boolean {
+        if (cp < 0xB2 || cp in 0x600..0x6FF) return false
         val t = Character.getType(cp)
         if (t != Character.MODIFIER_LETTER.toInt() && t != Character.OTHER_NUMBER.toInt()) return false
         val s = String(Character.toChars(cp))
@@ -40,6 +48,7 @@ object Merge {
 
     /** "THMANYAH ᴮᴱ ⱽᴵᴾ" -> ("THMANYAH  ", ["BE", "VIP"]) */
     fun splitTags(name: String): Pair<String, List<String>> {
+        if (name.none { it.code >= 0xB2 && it.code !in 0x600..0x6FF }) return name to emptyList()
         val out = StringBuilder(); val tags = ArrayList<String>(); var cur = StringBuilder()
         var i = 0
         while (i < name.length) {
@@ -58,11 +67,11 @@ object Merge {
 
     private fun stripTrailing(text: String): Pair<String, List<String>> {
         val parts = ArrayList<String>(); val dropped = ArrayList<String>()
-        for (part in text.split(Regex("(?<=[▸►▶•])|(?=[▸►▶•])"))) {
+        for (part in text.split(ARROWS)) {
             if (part.length == 1 && part in "▸►▶•") {
                 parts.add(part); continue
             }
-            val words = part.split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+            val words = part.split(SPACES).filter { it.isNotEmpty() }.toMutableList()
             while (words.size > 1 && words.last().lowercase().trim('(', ')', '[', ']') in TRAIL) {
                 dropped.add(0, words.removeAt(words.size - 1).trim('(', ')', '[', ']'))
             }
@@ -89,34 +98,37 @@ object Merge {
         var out = splitTags(name).first
         for ((_, rx) in Q) out = rx.replace(out, " ")
         out = NOISE.replace(out, " ")
-        out = out.replace(Regex("[\\(\\[]\\s*[\\)\\]]"), " ")
-        out = stripTrailing(out.replace(Regex("\\s+"), " ")).first
-        out = out.replace(Regex("\\s*[|\\-•◉&+:]+\\s*$"), "").trim(' ', '|', '-', '•', '&', '+', ':')
+        out = out.replace(EMPTY_BR, " ")
+        out = stripTrailing(out.replace(SPACES, " ")).first
+        out = out.replace(END, "").trim(' ', '|', '-', '•', '&', '+', ':')
         return out.ifEmpty { name.trim() }
     }
 
-    fun baseKey(name: String): String {
-        var k = noSymbols(clean(name)).trim()
-        k = k.replace(Regex("^[A-Za-z]{2,3}\\s*[:|\\-]\\s*(?=\\S)"), "")
-        return PUNCT.replace(k.lowercase(), " ").replace(Regex("\\s+"), " ").trim()
+    fun baseKey(name: String): String = keyOf(clean(name))
+
+    /** [baseKey] from a name that is clean already. */
+    private fun keyOf(cleaned: String): String {
+        var k = noSymbols(cleaned).trim()
+        k = k.replace(COUNTRY, "")
+        return PUNCT.replace(k.lowercase(), " ").replace(SPACES, " ").trim()
     }
 
     fun sourceTags(name: String): List<String> {
         val (rest, tags) = splitTags(name)
         val dropped = stripTrailing(rest).second
         val seen = ArrayList<String>()
-        for (t in tags + dropped) for (x in t.split(Regex("[\\s&+]+"))) if (x.isNotEmpty() && x !in seen) seen.add(x)
+        for (t in tags + dropped) for (x in t.split(TAG_SPLIT)) if (x.isNotEmpty() && x !in seen) seen.add(x)
         return seen
     }
 
     fun categoryDisplay(name: String): String {
-        val rest = stripTrailing(splitTags(name).first.replace(Regex("\\s+"), " ")).first
-        return rest.replace(Regex("\\s*[&+|\\-]+\\s*$"), "").trim().ifEmpty { name.trim() }
+        val rest = stripTrailing(splitTags(name).first.replace(SPACES, " ")).first
+        return rest.replace(CAT_END, "").trim().ifEmpty { name.trim() }
     }
 
     fun categoryKey(name: String): String {
-        val rest = stripTrailing(noSymbols(splitTags(name).first).replace(Regex("\\s+"), " ")).first
-        return PUNCT.replace(rest.lowercase(), " ").replace(Regex("\\s+"), " ").trim().ifEmpty { name }
+        val rest = stripTrailing(noSymbols(splitTags(name).first).replace(SPACES, " ")).first
+        return PUNCT.replace(rest.lowercase(), " ").replace(SPACES, " ").trim().ifEmpty { name }
     }
 
     /** -> (new category order, original name -> shown name). Only categories with siblings get renamed. */
@@ -157,11 +169,15 @@ object Merge {
 
     /** Copies of one channel (by category family and name) become one item with `variants`, best first. */
     fun variants(items: List<Item>, measured: Map<String, Pair<Int, Int>>): List<Item> {
+        // the names are cleaned once, by all the cores: it is most of the work of opening the app
+        val base = java.util.concurrent.ConcurrentHashMap<Item, String>(items.size * 2)
+        items.spread { it.knownTitle(clean(it.name)); base[it] = keyOf(it.title) }
+        val catKeys = HashMap<String, String>()
         val groups = LinkedHashMap<String, MutableList<Item>>()
         for (it in items) {
-            val b = baseKey(it.name)
-            val k = if (b.isNotEmpty()) categoryKey(it.cat) + "/" + b else it.key
-            groups.getOrPut(k) { ArrayList() }.add(it)
+            val b = base[it]!!
+            val k = if (b.isNotEmpty()) catKeys.getOrPut(it.cat) { categoryKey(it.cat) } + "/" + b else it.key
+            groups.getOrPut(k) { ArrayList(1) }.add(it)
         }
         val out = ArrayList<Item>(groups.size)
         for ((k, vs0) in groups) {

@@ -81,7 +81,7 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
     }) { v, c, _ ->
         v as TextView
         v.text = iso(c); v.isActivated = c == cat
-        v.setOnClickListener { select(c); grid.post { focusGrid(0) } }
+        v.setOnClickListener { select(c); grid.settled { focusGrid(0) } }
         v.setOnFocusChangeListener { _, has -> if (has) catFocus(c) }
     }
 
@@ -121,18 +121,18 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         layoutDirection = L.dir
     }
 
-    init {
-        load()
-    }
-
     private fun load() {
         msg.visibility = View.VISIBLE
-        msg.text = if (kind == "vod") "جاري تحميل الأفلام…" else "جاري تحميل المسلسلات…"
+        msg.text = loadingText()
+        Net.counted = 0
+        a.ui.removeCallbacks(countRun); a.ui.postDelayed(countRun, 500)
         a.section(kind) { s, err ->
+            a.ui.removeCallbacks(countRun)
             if (s == null) {
                 msg.text = "ما قدرنا نحمّلها.\n$err\n\nاضغط OK للمحاولة مرة ثانية"
                 msg.isFocusable = true
-                msg.setOnClickListener { msg.isFocusable = false; load() }
+                msg.setOnClickListener { waitKey = a.lastKeyAt; msg.isFocusable = false; load() }
+                arrived()
                 return@section
             }
             a.bg({
@@ -145,8 +145,27 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
                 byCat = g
                 refreshCats()
                 select(if (cats.contains(CONT)) CONT else ALL)
+                arrived()
             }
         }
+    }
+
+    /** You came in while it was loading, and have pressed nothing since: the focus goes where you were going. */
+    private var waitKey = -1L
+    private fun arrived() {
+        val go = waitKey == a.lastKeyAt && a.top === home && home.page === this
+        waitKey = -1
+        if (go) grid.settled { if (home.page === this && a.top === home) focusIn() }
+    }
+
+    /** How far it has got, while it loads. */
+    private fun loadingText(): String {
+        val n = Net.counted
+        return (if (kind == "vod") "جاري تحميل الأفلام…" else "جاري تحميل المسلسلات…") +
+            if (n > 0) "\n${String.format(java.util.Locale.US, "%,d", n)}" else ""
+    }
+    private val countRun = object : Runnable {
+        override fun run() { if (items.isEmpty()) { msg.text = loadingText(); a.ui.postDelayed(this, 500) } }
     }
 
     private fun refreshCats() {
@@ -158,12 +177,41 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
     }
 
     private var pending: String? = null
-    private val catRun = Runnable { pending?.let { if (it != cat) select(it) } }
+    private val catRun = Runnable { val c = pending; pending = null; if (c != null && c != cat) select(c) }
+    private fun applyPending() {
+        a.ui.removeCallbacks(catRun)
+        val c = pending ?: return
+        pending = null
+        if (c != cat) select(c, enter = true)
+    }
+
+    /**
+     * Down from the categories before the one in focus has opened: it opens now, and the focus goes to
+     * its first card. (It used to open a moment later, under the card just reached: the card went, and
+     * the focus fell to the tabs and opened the home page.)
+     */
+    override fun onKey(e: KeyEvent): Boolean {
+        val f = a.focused() ?: return false
+        if (f === grid && e.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER) return true   // its cards are changing
+        if (e.action != KeyEvent.ACTION_DOWN || e.keyCode != KeyEvent.KEYCODE_DPAD_DOWN) return false
+        if (f.parent !== catList) return false
+        applyPending()
+        if (shown.isEmpty()) return true                     // nothing under it: stay
+        lastFocus = 0
+        if (!grid.hasFocus()) focusGrid(0)
+        return true
+    }
+
+    override fun onHide() { a.ui.removeCallbacks(catRun); a.ui.removeCallbacks(countRun) }
+
     private fun catFocus(c: String) {
         pending = c; a.ui.removeCallbacks(catRun); a.ui.postDelayed(catRun, 220)
     }
 
-    private fun select(c: String) {
+    private fun select(c: String, enter: Boolean = false) {
+        // the cards are about to be replaced: if one has the focus, it goes to the first new one
+        val inGrid = enter || grid.hasFocus()
+        if (inGrid) { grid.isFocusable = true; grid.descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS; grid.requestFocus() }
         cat = c
         shown = when (c) {
             ALL -> items
@@ -177,6 +225,11 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         meta.text = "${iso(c)}  ·  ${shown.size}"
         msg.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         if (shown.isEmpty()) msg.text = "ما فيه شي هنا"
+        if (inGrid) grid.settled {
+            grid.descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS; grid.isFocusable = false
+            lastFocus = 0
+            if (shown.isEmpty()) catList.getChildAt(0)?.requestFocus() else focusGrid(0)
+        }
     }
 
     private fun focusGrid(i: Int) {
@@ -185,12 +238,17 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         val lm = grid.layoutManager as GridLayoutManager
         lm.findViewByPosition(idx)?.requestFocus() ?: run {
             lm.scrollToPositionWithOffset(idx, a.dp(40))
-            grid.post { lm.findViewByPosition(idx)?.requestFocus() }
+            grid.settled { lm.findViewByPosition(idx)?.requestFocus() }
         }
     }
 
     override fun focusIn() {
-        if (shown.isNotEmpty()) focusGrid(lastFocus) else catList.requestFocus()
+        when {
+            shown.isNotEmpty() -> focusGrid(lastFocus)
+            msg.isFocusable -> msg.requestFocus()                       // «try again»
+            catList.childCount > 0 -> (catList.layoutManager?.findViewByPosition(cats.indexOf(cat)) ?: catList.getChildAt(0)).requestFocus()
+            else -> { waitKey = a.lastKeyAt; home.focusNav() }         // still loading
+        }
     }
 
     private var shownPositions: Set<String>? = null
@@ -203,6 +261,8 @@ class GridPage(home: HomeScreen, val kind: String) : Page(home) {
         if (pk != shownPositions) { shownPositions = pk; refreshCats() }
         if (cat == CONT) select(CONT) else if (lastFocus in shown.indices) cards.notifyItemChanged(lastFocus)
     }
+
+    init { load() }                 // after every property above has its value
 
     override fun onBack(): Boolean {
         val f = a.focused()

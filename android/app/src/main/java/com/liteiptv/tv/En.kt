@@ -33,6 +33,8 @@ object L {
         "بحث" to "Search", "الحساب" to "Account", "الإعدادات" to "Settings", "البحث" to "Search", "المفضلة" to "Favorites",
         "دليل البرامج" to "Program guide", "الأفلام" to "Movies", "المسلسلات" to "Series", "القنوات" to "Channels",
         "كل القنوات" to "All channels", "كل التصنيفات" to "All categories", "التصنيفات" to "Categories", "الكل" to "All", "أهلاً" to "Welcome",
+        "توقيت المباريات الحقيقي" to "Real match times", "مباريات اليوم وبكرة بتوقيتها الحقيقي" to "Today's and tomorrow's matches at their real times",
+        "إعادة" to "Repeat", "نبحث…" to "Searching…", "بين الشوطين" to "Half time",
         // home
         "شاهد الآن" to "Watch now", "أكمل المشاهدة" to "Continue watching", "قنواتك المفضلة" to "Your favorite channels",
         "شاهدتها مؤخراً" to "Recently watched", "آخر القنوات" to "Recent channels", "أفلامك المفضلة" to "Your favorite movies",

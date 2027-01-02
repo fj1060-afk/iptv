@@ -35,6 +35,12 @@ class DialogScreen(a: MainActivity, icon: String, title: String, body: String,
 
     override fun onShow() { row.post { row.getChildAt(0)?.requestFocus() } }
 
+    /** The Back key is the card's own «رجوع»: a film that did not play left a black screen behind it. */
+    override fun onBack(): Boolean {
+        val b = actions.firstOrNull { it.first == "رجوع" } ?: return false
+        a.pop(); b.second(); return true
+    }
+
     override fun onKey(e: KeyEvent): Boolean {
         // the focus stays on the card
         if (e.keyCode == KeyEvent.KEYCODE_DPAD_UP || e.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return true
@@ -54,7 +60,7 @@ class SettingsPage(home: HomeScreen) : Page(home) {
 
     private val sections = listOf("المظهر", "الرئيسية", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب", "سجل المشاكل")
     private var section = 0
-    private val side = a.vbox(4)
+    private val side = a.vbox(2)
     private val headT = a.text("", 20f, C.TXT, Fonts.uiBold)
     private val rowsBox = a.vbox(6)
     private val note = a.text("", 13f, C.DIM, lines = 3)
@@ -63,19 +69,22 @@ class SettingsPage(home: HomeScreen) : Page(home) {
     override val view: View = a.vbox(12).apply {
         addView(a.text("الإعدادات", 32f, C.TXT, Fonts.uiBold), lp(MATCH, WRAP))
         val row = a.hbox(20).apply { gravity = Gravity.TOP }
-        side.panel(22); side.setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12))
+        side.panel(22); side.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8))
         for ((i, s) in sections.withIndex()) {
             side.addView(a.hbox(12).apply {
                 isFocusable = true; isClickable = true
                 background = a.focusBg(14)
-                setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
+                setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8))
                 addView(a.text(s, 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
                 // built when the focus stops on a section, not on every section it passes
                 setOnFocusChangeListener { _, has -> if (has && section != i) { section = i; a.ui.removeCallbacks(redraw); a.ui.postDelayed(redraw, 140) } }
-                setOnClickListener { rowsBox.getChildAt(0)?.requestFocus() }
+                setOnClickListener { enterRows() }
             }, lp(MATCH, WRAP))
         }
-        row.addView(side, lp(a.dp(270), WRAP))
+        // every section shows; if a large font needs more room the list scrolls with the focus
+        row.addView(android.widget.ScrollView(a).apply {
+            isVerticalScrollBarEnabled = false; isFocusable = false; addView(side, FrameLayout.LayoutParams(MATCH, WRAP))
+        }, lp(a.dp(270), WRAP))
         val content = a.vbox(8).apply { panel(22); setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16)) }
         content.addView(headT)
         content.addView(android.widget.ScrollView(a).apply {
@@ -89,24 +98,53 @@ class SettingsPage(home: HomeScreen) : Page(home) {
         layoutDirection = L.dir
     }
 
+    private var drawn = -1
     private val redraw = Runnable { draw() }
+
+    /** Into the section's first row; its rows first, if the focus has only just stopped on it. */
+    private fun enterRows() {
+        if (drawn != section) { a.ui.removeCallbacks(redraw); draw() }
+        rowsBox.getChildAt(0)?.requestFocus()
+    }
+
+    /**
+     * Between the two columns by hand: the nearest view sideways was another section (and opened it), or
+     * the last row («تسجيل الخروج») from «الحساب»; and down from the last row went to another section.
+     */
+    override fun onKey(e: KeyEvent): Boolean {
+        val k = e.keyCode
+        if (k != KeyEvent.KEYCODE_DPAD_LEFT && k != KeyEvent.KEYCODE_DPAD_RIGHT && k != KeyEvent.KEYCODE_DPAD_DOWN) return false
+        val inRows = rowsBox.hasFocus()
+        if (!inRows && !side.hasFocus()) return false
+        if (e.action != KeyEvent.ACTION_DOWN) return k != KeyEvent.KEYCODE_DPAD_DOWN
+        if (k == KeyEvent.KEYCODE_DPAD_DOWN) return inRows && rowsBox.indexOfChild(rowsBox.focusedChild) == rowsBox.childCount - 1
+        val inward = (k == KeyEvent.KEYCODE_DPAD_LEFT) != L.en
+        if (inward && !inRows) enterRows() else if (!inward && inRows) side.getChildAt(section)?.requestFocus()
+        return true
+    }
 
     private fun rowView(r: Row): View = a.hbox(10).apply {
         isFocusable = true; isClickable = true
         background = a.focusBg(13, rest = C.SURF2)
         setPadding(a.dp(16), a.dp(11), a.dp(16), a.dp(11))
         addView(a.text(r.label, 16f, C.TXT, Fonts.uiSemi, focusAware = true).inRow(), lp(0, WRAP, 1f))
-        addView(a.text(r.value, 14f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow())
+        addView(a.text(r.value, 14f, C.MUTED, focusAware = true, focusedColor = C.ON_ACC_MUTED).inRow().apply { maxWidth = a.dp(290) })
         setOnClickListener {
             val i = rowsBox.indexOfChild(this)
             r.run(); draw()
             rowsBox.getChildAt(i)?.requestFocus()
+            opened = if (a.top !== home) i else -1
+            // a question over the page comes back to this row, drawn again since
+            a.top?.let { if (it.overlay) { it.under = rowsBox.getChildAt(i); opened = -1 } }
         }
     }
 
+    /** The row that opened a page of its own: Back from there returns to it. */
+    private var opened = -1
+
     private fun draw() {
         side.let { for (i in 0 until it.childCount) it.getChildAt(i).isActivated = i == section }
-        headT.text = sections[section]
+        headT.text = sections[section]; drawn = section
         rowsBox.removeAllViews()
         val st = a.store
         val (rows, n) = when (section) {
@@ -136,10 +174,16 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                     },
                     Row("البطولات اللي تتابعها", "$n من ${Today.picks.size}") {
                         a.push(PickerScreen(a, "البطولات اللي تتابعها", Today.picks.map { it.key to it.name }, st.followPicks, multi = true) { sel ->
-                            st.followPicks = sel
+                            st.followPicks = sel; Guide.picks = sel
+                            a.sections["live"]?.items?.let { l -> Guide.refresh(l) {} }
                         })
                     },
                     Row("صور معالم المملكة", if (st.scenes) "مفعّلة" else "مطفّاة") { st.scenes = !st.scenes },
+                    Row("توقيت المباريات الحقيقي", if (st.realTimes) "مفعّل" else "مطفّى") {
+                        st.realTimes = !st.realTimes
+                        if (!st.realTimes) Guide.dropTimes()
+                        a.sections["live"]?.items?.let { l -> Guide.refresh(l) {} }
+                    },
                 ) to "مواقيت الصلاة بتقويم أم القرى، تنحسب في الجهاز بدون إنترنت. «أهم مباريات اليوم» في الرئيسية تعرض البطولات اللي تختارها، السعودية أول."
             }
             2 -> listOf(
@@ -239,7 +283,10 @@ class SettingsPage(home: HomeScreen) : Page(home) {
 
     override fun onShow() { a.hideVideo(); home.backdrop(null); draw() }
 
-    override fun focusIn() { side.getChildAt(section)?.requestFocus() }
+    override fun focusIn() {
+        val row = rowsBox.getChildAt(opened); opened = -1
+        (row ?: side.getChildAt(section))?.requestFocus()
+    }
 }
 
 

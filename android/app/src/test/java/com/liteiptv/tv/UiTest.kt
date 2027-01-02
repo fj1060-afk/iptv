@@ -81,6 +81,7 @@ class UiTest {
     fun walkThrough() {
         // a TV is driven by keys, never in touch mode; Robolectric starts in touch mode
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        Fixtures.base = "http://127.0.0.1:8765/espn"
         PhoneLink.addressOverride = "127.0.0.1"
         a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         println("touch mode: " + a.window.decorView.isInTouchMode)
@@ -265,6 +266,7 @@ class UiTest {
         shot("11_seek")
         key(KeyEvent.KEYCODE_BACK); pump(500)
         println("after player back: " + a.top?.javaClass?.simpleName)
+        assertTrue("back on the film's page", a.top is DetailScreen)
         key(KeyEvent.KEYCODE_BACK); pump(500)
         println("after detail back: " + a.top?.javaClass?.simpleName + " " + focusedText())
         // series

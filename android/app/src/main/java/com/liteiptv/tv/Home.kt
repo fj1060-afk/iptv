@@ -42,6 +42,10 @@ class HomePage(home: HomeScreen) : Page(home) {
         setOnFocusChangeListener { _, _ -> drawPrayers() }
     }
 
+    /** There while a newer version of the app is waiting. */
+    private val updateBtn = a.button("تحديث التطبيق") { Updates.found?.let { a.push(UpdateScreen(a, it)) } }.apply { visibility = View.GONE }
+    override fun onUpdate() { updateBtn.visibility = if (Updates.found != null) View.VISIBLE else View.GONE }
+
     private fun chooseCity() {
         a.push(PickerScreen(a, "مدينة مواقيت الصلاة", Today.cities.map { it.key to it.name }, setOf(a.store.prayerCity), multi = false) { sel ->
             sel.firstOrNull()?.let { a.store.prayerCity = it }
@@ -67,7 +71,8 @@ class HomePage(home: HomeScreen) : Page(home) {
         col.addView(title, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
         col.addView(meta, lp(WRAP, WRAP).apply { topMargin = a.dp(6) })
         col.addView(a.hbox(0).apply { setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4)); clipChildren = false; clipToPadding = false
-            addView(watch); addView(favBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }); addView(guideBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }) },
+            addView(watch); addView(favBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }); addView(guideBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) })
+            addView(updateBtn, lp(WRAP, WRAP).apply { marginStart = a.dp(10) }) },
             lp(WRAP, WRAP).apply { topMargin = a.dp(14) })
         col.addView(empty, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
         val top = a.hbox(20).apply { gravity = Gravity.TOP }
@@ -85,6 +90,7 @@ class HomePage(home: HomeScreen) : Page(home) {
     override fun onShow() {
         a.hideVideo()
         a.ambient.show(null)
+        onUpdate()
         build()
         a.ui.removeCallbacks(prayRun); prayRun.run()
         a.ui.removeCallbacks(gamesRun); a.ui.postDelayed(gamesRun, 3_000)

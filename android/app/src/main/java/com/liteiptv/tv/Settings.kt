@@ -58,7 +58,7 @@ fun MainActivity.ask(icon: String, title: String, body: String, vararg actions: 
 class SettingsPage(home: HomeScreen) : Page(home) {
     private class Row(val label: String, val value: String, val run: () -> Unit)
 
-    private val sections = listOf("المظهر", "الرئيسية", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب", "سجل المشاكل")
+    private val sections = listOf("المظهر", "الرئيسية", "التشغيل", "الصوت", "الترجمة", "الاتصال", "الحساب", "سجل المشاكل", "تحديث التطبيق")
     private var section = 0
     private val side = a.vbox(2)
     private val headT = a.text("", 20f, C.TXT, Fonts.uiBold)
@@ -216,7 +216,8 @@ class SettingsPage(home: HomeScreen) : Page(home) {
                 },
             ) to "القوائم تتحدّث لحالها في الخلفية كل 12 ساعة، وبهدوء وأنت تشاهد."
             6 -> accountRows()
-            else -> logRows()
+            7 -> logRows()
+            else -> updateRows()
         }
         for (r in rows) rowsBox.addView(rowView(r), lp(MATCH, WRAP))
         note.text = n
@@ -253,6 +254,25 @@ class SettingsPage(home: HomeScreen) : Page(home) {
             a.ask("", "تمسح السجل؟", "تنشال كل المشاكل المحفوظة من هذا الجهاز.", "مسح" to { Crash.clearHistory(a); draw() }, "رجوع" to {})
         })
         return l to if (h.isEmpty()) "ما فيه مشاكل محفوظة." else "يحفظ آخر 40 مشكلة: الإغلاق المفاجئ، التعليق، والقنوات والقوائم اللي ما اشتغلت. اضغط على أي وحدة وصوّر الرمز وأرسله."
+    }
+
+    private var looked = ""
+    private fun updateRows(): Pair<List<Row>, String> {
+        val n = Updates.found
+        return listOf(
+            if (n != null) Row("حدّث إلى ${n.name}", "نسخة جديدة") { a.push(UpdateScreen(a, n)) }
+            else Row("ابحث عن تحديث", looked.ifEmpty { "اضغط للفحص" }) {
+                if (looked == "نفحص…") return@Row
+                looked = "نفحص…"
+                a.lookForUpdate { err -> looked = err ?: if (Updates.found == null) "عندك آخر نسخة  ✓" else ""; onUpdate() }
+            },
+            Row("النسخة الحالية", Updates.myName(a)) {},
+        ) to (n?.notes?.ifEmpty { null } ?: "التطبيق يفحص لحاله وينبّهك لما تنزل نسخة جديدة. اشتراكك ومفضلتك يبقون بعد التحديث.")
+    }
+
+    override fun onUpdate() {
+        if (home.page !== this || section != 8 || drawn != 8) return
+        val f = rowsBox.indexOfChild(a.focused()); draw(); rowsBox.getChildAt(f)?.requestFocus()
     }
 
     private fun label(o: JSONObject): String = subLabel(o)

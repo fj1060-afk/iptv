@@ -187,6 +187,7 @@ class MainActivity : Activity() {
         root.addView(moment, flp(dp(460), WRAP, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(36), 0, dp(36), dp(36)) })
         root.addView(toastView, flp(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(36) })
         ui.postDelayed(reminderRun, 5000)
+        if (Updates.auto) ui.postDelayed(updateRun, 12_000)
         setContentView(root)
 
         // the key store can take seconds on a busy TV (just after an update): never wait for it here
@@ -264,6 +265,11 @@ class MainActivity : Activity() {
             if (home?.pageKeyNow == kind || stack.any { it is DetailScreen }) continue
             if (sections.remove(kind) != null) home?.dropPage(kind)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (top as? UpdateScreen)?.resumed()
     }
 
     override fun onStart() {
@@ -609,6 +615,39 @@ class MainActivity : Activity() {
         val l = store.reminders(); var n = 0
         val out = l.map { r -> m[r.key to r.start]?.let { s -> n++; Store.Reminder(r.key, s, maxOf(r.stop, s + 7200), r.title, r.channel, r.auto) } ?: r }
         if (n > 0) store.setReminders(out.distinctBy { it.id })
+    }
+
+    // ------------------------------------------------------------------ a newer version of the app
+    private var lookedAt = 0L
+
+    /** Every few hours asks whether there is one; then offers it on a quiet moment in the pages. */
+    private val updateRun = object : Runnable {
+        override fun run() {
+            ui.postDelayed(this, 15_000)
+            val now = System.currentTimeMillis()
+            if (now - lookedAt > Updates.EVERY_MS || now < lookedAt) { lookedAt = now; lookForUpdate { if (it != null) lookedAt = now - Updates.EVERY_MS + 1800_000L } }
+            offerUpdate()
+        }
+    }
+
+    /** done(null) when the answer came (Updates.found has it), else why not. */
+    fun lookForUpdate(done: (String?) -> Unit = {}) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { Updates.look(this@MainActivity); Updates.tidy(this@MainActivity) } }
+            (top as? HomeScreen)?.updateKnown()
+            done(r.exceptionOrNull()?.let { if (it is UserError || it is org.json.JSONException) "ما قدرنا نقرأ صفحة التحديث. جرّب بعد شوي" else "ما قدرنا نفحص التحديث. تأكد من الإنترنت" })
+        }
+    }
+
+    /** Never over a film, a question or a search, nor under a finger: an OK on its way would accept it. */
+    private fun offerUpdate() {
+        val n = Updates.found ?: return
+        val home = top as? HomeScreen ?: return
+        if (moment.open || home.pageKeyNow == "search" || android.os.SystemClock.uptimeMillis() - lastKeyAt < 4000) return
+        val (code, at) = store.updateOffered.split("|").let { (it[0].toLongOrNull() ?: 0) to (it.getOrNull(1)?.toLongOrNull() ?: 0) }
+        if (code == n.code && System.currentTimeMillis() - at in 0..86_400_000L) return
+        store.updateOffered = "${n.code}|${System.currentTimeMillis()}"
+        ask("", "نسخة جديدة: LiteIPTV ${n.name}", n.notes.ifEmpty { "اشتراكك ومفضلتك يبقون." }, "حدّث الآن" to { push(UpdateScreen(this, n)) }, "لاحقاً" to {})
     }
 
     // ------------------------------------------------------------------ «تابِع»: reminders

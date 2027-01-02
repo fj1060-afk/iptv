@@ -26,6 +26,8 @@ abstract class Page(val home: HomeScreen) {
     open fun onKey(e: KeyEvent): Boolean = false
     open fun onBack(): Boolean = false
     open fun onPlayer(state: Int, error: String?) {}
+    /** Whether there is a newer version of the app has become known. */
+    open fun onUpdate() {}
     abstract fun focusIn()
 }
 
@@ -252,6 +254,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         }
         return false
     }
+
+    fun updateKnown() { page?.onUpdate() }
 
     override fun onPlayer(state: Int, error: String?) {
         page?.onPlayer(state, error)

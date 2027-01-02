@@ -147,6 +147,10 @@ class Store(ctx: Context) {
     var realTimes: Boolean
         get() = p.getBoolean("real_times", true)
         set(v) = p.edit().putBoolean("real_times", v).apply()
+    /** The update last offered by itself, "code|when": offered again after a day, not at every start. */
+    var updateOffered: String
+        get() = p.getString("update_offered", "") ?: ""
+        set(v) = p.edit().putString("update_offered", v).apply()
     /** Channels in the subscription's order (false), or Arabic sports channels first (true). */
     var sportsFirst: Boolean
         get() = p.getBoolean("sports_first", false)

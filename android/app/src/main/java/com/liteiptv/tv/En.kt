@@ -35,6 +35,19 @@ object L {
         "كل القنوات" to "All channels", "كل التصنيفات" to "All categories", "التصنيفات" to "Categories", "الكل" to "All", "أهلاً" to "Welcome",
         "توقيت المباريات الحقيقي" to "Real match times", "مباريات اليوم وبكرة بتوقيتها الحقيقي" to "Today's and tomorrow's matches at their real times",
         "إعادة" to "Repeat", "نبحث…" to "Searching…", "بين الشوطين" to "Half time",
+        // updating
+        "تحديث التطبيق" to "App update", "ابحث عن تحديث" to "Check for updates", "عندك آخر نسخة  ✓" to "You have the latest version  ✓", "نسخة جديدة" to "New version",
+        "النسخة الحالية" to "Current version", "حدّث الآن" to "Update now", "لاحقاً" to "Later", "تثبيت" to "Install", "افتح الإعدادات" to "Open settings",
+        "اشتراكك ومفضلتك يبقون." to "Your subscription and favorites stay.", "ننزّل النسخة الجديدة…" to "Downloading the new version…",
+        "التطبيق يفحص لحاله وينبّهك لما تنزل نسخة جديدة. اشتراكك ومفضلتك يبقون بعد التحديث." to "The app checks by itself and tells you when a new version is out. Your subscription and favorites stay.",
+        "ما قدرنا ننزّل التحديث. تأكد من الإنترنت وجرّب مرة ثانية" to "We couldn't download the update. Check the internet and try again",
+        "ما قدرنا نفحص التحديث. تأكد من الإنترنت" to "We couldn't check. Check the internet", "ما قدرنا نقرأ صفحة التحديث. جرّب بعد شوي" to "We couldn't read the update page. Try again shortly",
+        "ملف التحديث غير مفهوم. جرّب بعد شوي" to "We couldn't read the update page. Try again shortly", "الملف ما وصل كامل. جرّب بعد كم دقيقة" to "The file did not arrive whole. Try again in a few minutes",
+        "مساحة الجهاز ما تكفي للتحديث. فضّي شوي وجرّب" to "Not enough space for the update. Free some and try again", "الملف مو موقّع بمفتاح التطبيق، فما ثبّتناه" to "The file is not signed with the app's key, so we did not install it",
+        "باقي خطوة وحدة (أول مرة بس): افتح الإعدادات، وفعّل LiteIPTV في «تثبيت تطبيقات غير معروفة»، ثم ارجع هنا." to "One step left (the first time only): open settings, allow LiteIPTV under “Install unknown apps”, then come back.",
+        "من إعدادات الجهاز: التطبيقات ← الأمان ← مصادر غير معروفة، وفعّل LiteIPTV، ثم ارجع هنا." to "In the device settings: Apps, Security, Unknown sources: allow LiteIPTV, then come back.",
+        "اضغط «تثبيت» أو «تحديث» في شاشة النظام، وبعدها افتح التطبيق. اشتراكك ومفضلتك يبقون." to "Press “Install” or “Update” on the system's screen, then open the app. Your subscription and favorites stay.",
+        "ما قدرنا نفتح مثبّت النظام على هذا الجهاز" to "We couldn't open the system's installer on this device",
         // home
         "شاهد الآن" to "Watch now", "أكمل المشاهدة" to "Continue watching", "قنواتك المفضلة" to "Your favorite channels",
         "شاهدتها مؤخراً" to "Recently watched", "آخر القنوات" to "Recent channels", "أفلامك المفضلة" to "Your favorite movies",
@@ -206,6 +219,8 @@ object L {
 
     /** Phrases with a name or number in them: the Arabic shape, its English, $1… carried over. */
     private val patterns: List<Pair<Regex, String>> = listOf(
+        "ننزّل النسخة الجديدة… (\\d+)%" to "Downloading the new version… $1%", "حدّث إلى (.+)" to "Update to $1",
+        "نسخة جديدة: (.+)" to "New version: $1", "تحديث LiteIPTV (.+)" to "LiteIPTV $1 update",
         "(.+) قنوات متاحة" to "$1 channels", "مواقيت الصلاة  ·  (.+)" to "Prayer times  ·  $1", "يبدأ (\\d\\d:\\d\\d)" to "Starts $1", "(\\d+) قنوات" to "$1 channels", "(\\d+) من (\\d+)" to "$1 of $2", "(\\d+) مباريات" to "$1 matches", "(\\d+) مباراة" to "$1 matches",
         "الموسم (.+)" to "Season $1", "الحلقة (.+)" to "Episode $1", "الحلقة التالية: (.+)" to "Next episode: $1",
         "وقفت عند (.+)" to "Stopped at $1", "أكمل من (.+)" to "Resume from $1", "بطولة: (.+)" to "Starring: $1",
